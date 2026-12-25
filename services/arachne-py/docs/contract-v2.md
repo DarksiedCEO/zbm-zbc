@@ -51,6 +51,7 @@ Seed with `http://shop.test/`. `--delay 0` is accepted with `--loopback-test` on
 | `render` | `NOT_NEEDED` (no script, or its template was sampled and shows nothing more), `NEEDED_OK` (something is there only after scripts ran: use `rendered_extract`), `SAMPLED_SAME`, `FAILED` (the source is all we have), `NOT_RUN` (rendering was off) |
 | `render_reach` | what the page's scripts asked for and did not get: `{refused: [{host, kind, reason, count}], refused_total, content_may_be_missing, basis}`; null when nothing was rendered. `reason`: `host` (not the site, not named in the server's HTML or not on the data list), `tracker`, `method` (not GET), `not_loaded` (pictures, fonts, streams, workers, popups), `address_too_long`, `too_many`, `frame`, `navigation`, `address`, or a fetch state in small letters (`blocked_by_robots`, ...). `basis`: `PAGE`, or `SAMPLES` when this page was not rendered because samples of its template showed nothing more, and one of those lacked something |
 | `absence_judgeable` | false: do not say that something is missing from this page, say **not judged**. It is false when scripts were not run, or ran without something that could have brought content. What **is** there can always be judged |
+| `text_dropped` | the text of this page was dropped because later crawls had not seen it for a while: `extract` is null, the hashes stay, and nothing may be said about its content |
 | `soft_404` | the page looks like the site's answer to an address that cannot exist |
 | `duplicate_of` | first URL of this crawl with the same visible text, else null |
 | `extract` | below; null when the answer is not HTML |
@@ -151,8 +152,14 @@ Ninety days (a setting) after the last crawl of a site, all its pages are delete
 raises `Deleted`; `summary.pages_deleted_at` is set and the counts of pages are null, not 0. `verify` still checks the
 hashes against the roots.
 
+A second setting, off by default, is for sites that are crawled again and again: page texts that none of the site's last N
+complete crawls (2 or more) has seen are dropped, told to the ledger as `texts_dropped`. The older crawls' records stay,
+with `text_dropped`; `links` and `links_feed` of a crawl that lost a text raise `Deleted`, `changes` say `UNSEEN` where a
+text is needed; `summary.texts_dropped` counts the pages. robots.txt texts are not dropped by it.
+
 ## What a page's scripts may load
-Scripts: from the site, and from hosts that the HTML the server sent names as the source of a script. Data (fetch, XHR):
+Scripts: from the site, from hosts that the HTML the server sent names as the source of a script, and from
+`render_script_hosts` (a setting, empty; a tracker's host such as www.googletagmanager.com can be put there). Data (fetch, XHR):
 from the site, and from `render_data_hosts` (a setting, empty). Nothing else, and a redirect counts by its target. To
 hosts beside the site at most 20 requests a page and 300 a crawl, with at most 300 characters of path and query.
 
@@ -161,6 +168,7 @@ Department `arachne`, actor `arachne`, event ids `arachne-...`: `crawl_started`,
 the crawl) and `pages_deleted`. Before Dec 25, 2026 the drafts said `seo`; no real ledger ever got them.
 
 ## Changes
+- `text_dropped`, `summary.texts_dropped`, `render_script_hosts`: added on Dec 25, 2026.
 - `render_reach`, `absence_judgeable`, `script_hosts`, `SCRIPT_ONLY`, `REFUSED`, `summary.basis`, `pages_deleted_at`, `summary.second_look`,
   `summary.render_starts` (how often Chrome was started): added on
   Dec 24, 2026. **`links_complete` became stricter** with them; no other field changed its meaning.

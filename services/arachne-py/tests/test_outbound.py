@@ -187,6 +187,17 @@ def test_a_busy_host_is_not_handed_out_and_a_clock_set_back_does_not_freeze_it(t
     c.close()
 
 
+def test_the_sites_own_delay_holds_even_when_the_one_who_asked_last_died(tmp_path):
+    now = [100_000.0]
+    c = Control(tmp_path, clock=lambda: now[0])
+    c.set_delay("h", 60)
+    now[0] += 60
+    assert c.reserve("h", 1, 10) == 0
+    now[0] += 11                                       # its turn has run out, and it never said how it went
+    assert c.reserve("h", 1, 10) == 49
+    c.close()
+
+
 def test_retry_after_is_obeyed_in_both_forms(door, site):
     assert retry_after("7", 0) == 7 and retry_after("Thu, 01 Jan 1970 00:01:00 GMT", 10) == 50
     assert retry_after("soon", 0) is None and retry_after("-3", 0) is None and retry_after("9" * 40, 0) == 999999999

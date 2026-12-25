@@ -2,7 +2,11 @@
 
 What stays is what the evidence ledger's roots were made of: the hash of every row, the batches, and the crawl's own
 line with its counts. The ledger is told first, in counts and one digest over the deleted bodies; if it cannot be told,
-nothing is deleted. Run it only under the data directory's lock."""
+nothing is deleted. Run it only under the data directory's lock.
+
+A site that is crawled again and again never gets that old. A second setting, off unless given, is for it: page texts
+that none of the site's last N complete crawls has seen are dropped. The rows of the older crawls stay, with their
+hashes."""
 
 from __future__ import annotations
 
@@ -44,7 +48,10 @@ def _due(store: TenantStore, days: int) -> dict[str, list[str]]:
 def purge(store: TenantStore, recorder: Recorder, days: int = DAYS) -> list[dict]:
     """Deletes what is due and returns what was told to the ledger. Raises LedgerRecordError when that was not possible;
     the site it was about is then untouched."""
-    return [_delete(store, recorder, site, crawls, days) for site, crawls in _due(store, checked(days)).items()]
+    if not _due(store, checked(days)):
+        return []
+    with store.turns.alone():
+        return [_delete(store, recorder, site, crawls, days) for site, crawls in _due(store, days).items()]
 
 
 def _delete(store: TenantStore, recorder: Recorder, site: str, crawls: list[str], days: int) -> dict:
@@ -70,6 +77,67 @@ def _delete(store: TenantStore, recorder: Recorder, site: str, crawls: list[str]
         recorder.record(event_id("pagesdeleted", told), "pages_deleted", "arachne", crawls[-1], told, summary)
     store.one("PRAGMA wal_checkpoint(TRUNCATE)")
     return json.loads(json.dumps(told))
+
+
+def checked_crawls(crawls: int | None) -> int | None:
+    if crawls is not None and (type(crawls) is not int or not 2 <= crawls <= 1000):
+        raise ValueError("page texts can be dropped after 2 to 1000 crawls: the last two are needed for comparing")
+    return crawls
+
+
+def _outdated(store: TenantStore, crawls: int) -> dict[str, list[str]]:
+    """site -> its crawls begun before the last ``crawls`` complete ones, that still have all their texts."""
+    sites: dict[str, list] = {}
+    for row in store.all("SELECT id, seed, state, texts_dropped FROM crawl WHERE deleted IS NULL ORDER BY created DESC,"
+                         " id DESC"):
+        sites.setdefault(urls.parse(row["seed"]).gate, []).append(row)
+    running = {r["running"] for r in store.all("SELECT running FROM site WHERE running IS NOT NULL")}
+    out = {}
+    for site, rows in sites.items():
+        complete = [i for i, r in enumerate(rows) if r["state"] == "COMPLETE"]
+        if len(complete) > crawls:                     # an unfinished crawl did not see what it did not reach
+            old = [r["id"] for r in rows[complete[crawls - 1] + 1:] if r["id"] not in running]
+            if any(not r["texts_dropped"] for r in rows if r["id"] in old):
+                out[site] = old
+    return out
+
+
+def drop_unseen_texts(store: TenantStore, recorder: Recorder, crawls: int | None) -> list[dict]:
+    """Drops the page texts that only outdated crawls of a site still refer to, and returns what the ledger was told.
+    ``None``: the setting is off."""
+    if checked_crawls(crawls) is None or not _outdated(store, crawls):
+        return []
+    with store.turns.alone():
+        told = [_drop(store, recorder, site, old, crawls) for site, old in _outdated(store, crawls).items()]
+    return [t for t in told if t]
+
+
+def _drop(store: TenantStore, recorder: Recorder, site: str, old: list[str], crawls: int) -> dict | None:
+    marks = ",".join("?" * len(old))
+    theirs = " UNION ".join(f"SELECT {c} AS sha FROM url WHERE crawl IN ({marks})" for c in _COLUMNS)
+    others = " UNION ALL ".join([*(f"SELECT {c} FROM url WHERE {c} IS NOT NULL AND crawl NOT IN ({marks})"
+                                   for c in _COLUMNS), "SELECT sha FROM robots WHERE sha IS NOT NULL",
+                                 "SELECT sha FROM asset"])
+    with store.tx() as con:
+        con.execute(f"DELETE FROM asset WHERE crawl IN ({marks})", old)       # scripts, kept for the crawl's own use
+        gone = con.execute(f"SELECT sha, size FROM blob WHERE sha IN ({theirs}) AND sha NOT IN ({others}) ORDER BY sha",
+                           [*old * 4, *old * 4]).fetchall()
+        digest = hashlib.sha256("".join(r["sha"] for r in gone).encode()).hexdigest()
+        con.executemany("INSERT INTO dropped VALUES(?,?)", [(digest, r["sha"]) for r in gone])
+        con.executemany("DELETE FROM blob WHERE sha=?", [(r["sha"],) for r in gone])
+        away = "(SELECT sha FROM dropped WHERE sha NOT IN (SELECT sha FROM blob))"
+        lost = " OR ".join(f"{c} IN {away}" for c in _COLUMNS)
+        for crawl in old:
+            con.execute(f"UPDATE crawl SET texts_dropped=(SELECT count(*) FROM url WHERE crawl=? AND ({lost}))"
+                        " WHERE id=?", (crawl, crawl))
+        if not gone:
+            return None
+        told = {"site_sha256": hashlib.sha256(site.encode()).hexdigest(), "crawls": old, "not_seen_for": crawls,
+                "bodies": len(gone), "bytes": sum(r["size"] for r in gone), "bodies_digest": digest}
+        summary = f"{len(gone)} page texts not seen in the last {crawls} complete crawls of a site dropped"
+        recorder.record(event_id("textsdropped", told), "texts_dropped", "arachne", old[0], told, summary)
+    store.one("PRAGMA wal_checkpoint(TRUNCATE)")
+    return told
 
 
 def forget_old_robots(control: Control, days: int = DAYS) -> None:

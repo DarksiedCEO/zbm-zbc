@@ -7,8 +7,9 @@ turn, the crawl's budget. Only GET: no form, no login, no download, no popup, an
 bytes, so rendering never asks for it again.
 
 A page is a stranger's program, and must not make us its messenger. ``Reach`` says what it may ask for: scripts from the
-site and from hosts that the HTML the server sent names as the source of a script; data from the site and from hosts an
-operator listed. Pictures, fonts and films are never loaded, style sheets are answered empty: we read nothing in them.
+site, from hosts that the HTML the server sent names as the source of a script, and from hosts an operator listed; data
+from the site and from hosts listed for data. Pictures, fonts and films are never loaded, style sheets are answered
+empty: we read nothing in them.
 A redirect is judged by its target. All else is refused and noted.
 
 Each page gets a browser context of its own, empty and thrown away afterwards: no cookie, storage or cache of one page
@@ -79,11 +80,13 @@ class RendererUnavailable(RuntimeError):
 @dataclass(frozen=True)
 class Reach:
     """Where a page's scripts may load from. ``scripts``: hosts the server's own HTML names as the source of a script;
-    ``data``: hosts the operator listed, for fetch and XHR; ``foreign``: requests to either that the crawl has left."""
+    ``data`` and ``listed``: hosts the operator listed, for fetch and XHR and for scripts; ``foreign``: requests to any
+    of them that the crawl has left."""
 
     site: tuple[str, ...]
     scripts: frozenset[str] = frozenset()
     data: frozenset[str] = frozenset()
+    listed: frozenset[str] = frozenset()
     foreign: int = 0
 
 
@@ -423,13 +426,14 @@ class _Page:
             url = urls.parse(request["url"])
         except urls.BadUrl:
             return "address"
-        if _is(url.host, TRACKERS):
+        listed = kind == "script" and url.host in self.reach.listed
+        if _is(url.host, TRACKERS) and not listed:     # a list the operator wrote goes before ours
             return "tracker"
         if self.out.requests >= REQUESTS_MAX:
             return "too_many"
         if urls.in_scope(url, list(self.reach.site)):
             return None
-        if url.host not in (self.reach.scripts if kind == "script" else self.reach.data):
+        if not listed and url.host not in (self.reach.scripts if kind == "script" else self.reach.data):
             return "host"
         if len(url.url) - url.url.index("/", 8) > FOREIGN_LENGTH:
             return "address_too_long"

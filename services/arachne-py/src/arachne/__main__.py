@@ -120,7 +120,8 @@ def _run(a: argparse.Namespace) -> int:
         return 2
     read = PageReader()
     c = Coordinator(Path(a.data), Outbound, read, lambda store: Evidence(store, Recorder(client)),
-                    Renderer() if a.render else None, retention_days=a.retention_days)
+                    Renderer() if a.render else None, retention_days=a.retention_days,
+                    drop_texts_after=a.drop_texts_after)
     for sign in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sign, lambda *_: c.stop.set())
     try:
@@ -139,7 +140,8 @@ def _purge(a: argparse.Namespace) -> int:
     lock, control = open_stores(Path(a.data))
     store = TenantStore(Path(a.data), a.tenant)
     try:
-        for told in retention.purge(store, Recorder(client), a.retention_days):
+        for told in (*retention.purge(store, Recorder(client), a.retention_days),
+                     *retention.drop_unseen_texts(store, Recorder(client), a.drop_texts_after)):
             print(json.dumps(told))
     finally:
         store.close()
@@ -194,6 +196,9 @@ def main(argv: list[str] | None = None) -> int:
     purge.add_argument("--tenant", required=True)
     for s in (run, purge):
         s.add_argument("--retention-days", type=int, default=retention.DAYS)
+        s.add_argument("--drop-texts-after", type=int, metavar="CRAWLS",
+                       help="also drop page texts that so many complete crawls of a site have not seen"
+                            " (default: never)")
     a = p.parse_args(argv)
     if a.do == "crawl" and (a.seed is None) == (a.crawl is None):
         p.error("crawl needs --seed or --crawl")

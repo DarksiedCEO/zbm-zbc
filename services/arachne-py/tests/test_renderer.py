@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from arachne import renderer
+from arachne.config import Config
 from arachne.outbound import Answer
 from arachne.reader import Reader
 from arachne.renderer import FOREIGN_MAX, Reach, Renderer, RendererUnavailable, RenderFailed
@@ -185,6 +186,30 @@ fetch('http://other.test/data').then(r => r.text()).then(t => document.body.appe
 const s = document.createElement('script'); s.src = 'http://other.test/s.js'; document.head.append(s);</script>"""
     _, pages, _ = go(rig, tmp_path, render_data_hosts=["other.test"])
     assert "listed" in pages["/"]["rendered_extract"]["text"] and asked(site, "other.test") == ["/data"]
+
+
+def test_a_script_host_the_operator_listed_needs_no_naming_and_may_be_a_tracker(rig, site, tmp_path):
+    words(site, "www.googletagmanager.com", "/gtm.js", "managed")
+    words(site, "evil.test", "/x.js", "evil")
+    site["/"] = """<h1>x</h1><script>
+for (const u of ['http://www.googletagmanager.com/gtm.js', 'http://evil.test/x.js']) {
+const s = document.createElement('script'); s.src = u; document.head.append(s); }
+fetch('http://www.googletagmanager.com/data').catch(() => 0);</script>"""
+    out = []
+
+    def fetch(url, *_):
+        out.append(url.url)
+        return Answer("OK", 200, {"content-type": "text/javascript"}, b"document.body.append(' managed ')")
+    reach = Reach(("shop.test",), listed=frozenset(["www.googletagmanager.com"]), foreign=9)
+    body = site.pages["shop.test", "/"].encode()
+    got = RENDERER.render(HOME + "/", body, {}, fetch, lambda: None, 10 ** 6, 60.0, reach)
+    assert b"managed" in got.html and out == ["http://www.googletagmanager.com/gtm.js"]
+    refused = {(r["host"], r["kind"], r["reason"]) for r in got.note()["refused"]}
+    assert refused == {("evil.test", "script", "host"), ("www.googletagmanager.com", "data", "tracker")}
+    assert Config().render_script_hosts == ()
+    words(site, "evil.test", "/x.js", "listed")
+    _, pages, _ = go(rig, tmp_path, render_script_hosts=["evil.test"])
+    assert "listed" in pages["/"]["rendered_extract"]["text"]
 
 
 MESSENGER = """<h1>secret words</h1><img src="http://other.test/logo.png">

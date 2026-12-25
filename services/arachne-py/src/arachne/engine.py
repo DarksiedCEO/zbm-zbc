@@ -79,8 +79,8 @@ class Crawl:
         self.store, self.door, self.id, self.read = store, door, crawl, read
         self.evidence, self.renderer, self.fault = evidence, renderer, fault
         row = store.crawl(crawl)
-        if row["deleted"] is not None:
-            raise ValueError("the pages of this crawl were deleted; start a new one")
+        if row["deleted"] is not None or row["texts_dropped"]:
+            raise ValueError("pages of this crawl were deleted; start a new one")
         self.config = Config(**json.loads(row["config"]))
         self.hosts = json.loads(row["hosts"])
         self.seed = urls.parse(row["seed"])
@@ -125,6 +125,10 @@ class Crawl:
 
     def step(self) -> float | None:
         """0: did something. More: nothing to do for that many seconds. None: this crawl has stopped or is complete."""
+        with self.store.turns.working():
+            return self._step()
+
+    def _step(self) -> float | None:
         row = self.store.crawl(self.id)
         if not self.permitted:
             return self._stop("REFUSED", "NO_BASIS")
@@ -316,7 +320,7 @@ class Crawl:
         if self.previous is None or row["kind"] != "PAGE":
             return None
         old = self.store.row(self.previous, row["key"])
-        good = old is not None and old["state"] == "DONE" and old["status"] == 200 and old["raw_sha"] is not None
+        good = old is not None and old["state"] == "DONE" and old["status"] == 200 and self.store.has(old["raw_sha"])
         return old if good else None
 
     @staticmethod
@@ -500,7 +504,7 @@ class Crawl:
         if self._template_is_plain(row["template"], raw):
             return self._settled(row, raw, self._not_needed(row, raw), "RENDER")
         before = self._before(row)
-        if row["outcome"] == "CARRIED" and before is not None and before["rendered_sha"]:
+        if row["outcome"] == "CARRIED" and before is not None and self.store.has(before["rendered_sha"]):
             return self._rendered(row, raw, self.store.get(before["rendered_sha"]), None,
                                   json.loads(before["reach"] or "null"))
         if row["read_attempts"] > READ_TRIES or self.renderer is None:
@@ -524,7 +528,7 @@ class Crawl:
         ``named``: hosts that the HTML the server sent names as the source of a script."""
         spent = json.loads(self.store.crawl(self.id)["purposes"]).get("render_foreign", 0)
         reach = Reach(tuple(self.hosts), frozenset(named), frozenset(self.config.render_data_hosts),
-                      max(0, self.config.max_foreign_scripts - spent))
+                      frozenset(self.config.render_script_hosts), max(0, self.config.max_foreign_scripts - spent))
 
         def fetch(url: Url, extra: dict, script: bool, wait_s: float) -> Answer:
             kept = self.store.asset(self.id, url.key) if script else None

@@ -31,7 +31,8 @@ CREATE TABLE IF NOT EXISTS crawl(
   renders INTEGER NOT NULL DEFAULT 0, urls_dropped INTEGER NOT NULL DEFAULT 0, repeated INTEGER NOT NULL DEFAULT 0,
   strikes INTEGER NOT NULL DEFAULT 0, probe_sketch TEXT, soft_404 INTEGER NOT NULL DEFAULT 0,
   lastmod_trusted INTEGER, last_done INTEGER NOT NULL DEFAULT 0,
-  deleted REAL, browsers INTEGER NOT NULL DEFAULT 0) STRICT;
+  deleted REAL, browsers INTEGER NOT NULL DEFAULT 0,
+  texts_dropped INTEGER NOT NULL DEFAULT 0) STRICT;
 CREATE TABLE IF NOT EXISTS url(
   crawl TEXT NOT NULL REFERENCES crawl(id), key TEXT NOT NULL, seq INTEGER NOT NULL, url TEXT NOT NULL,
   gate TEXT NOT NULL, kind TEXT NOT NULL, state TEXT NOT NULL, reason TEXT, priority INTEGER NOT NULL,
@@ -62,6 +63,9 @@ CREATE TABLE IF NOT EXISTS pattern(
 CREATE TABLE IF NOT EXISTS robots(
   crawl TEXT NOT NULL, origin TEXT NOT NULL, fetched_at REAL NOT NULL, url TEXT NOT NULL, state TEXT NOT NULL,
   status INTEGER, sha TEXT, PRIMARY KEY(crawl, origin, fetched_at)) STRICT;
+CREATE TABLE IF NOT EXISTS dropped(
+  digest TEXT NOT NULL, sha TEXT NOT NULL, PRIMARY KEY(digest, sha)) STRICT, WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS dropped_sha ON dropped(sha);
 CREATE TABLE IF NOT EXISTS deletion(
   at REAL NOT NULL, site TEXT NOT NULL, crawls INTEGER NOT NULL, rows INTEGER NOT NULL, bodies INTEGER NOT NULL,
   bytes INTEGER NOT NULL, digest TEXT NOT NULL) STRICT;
@@ -102,6 +106,37 @@ class NotFound(LookupError):
 
 class StorageFull(RuntimeError):
     pass
+
+
+class Turns:
+    """Many may work at once; one that deletes is alone. A step stores a body first and refers to it in a later commit:
+    between the two, a deletion would take the body for one that nobody needs."""
+
+    def __init__(self) -> None:
+        self.change, self.working_now, self.alone_wanted = threading.Condition(), 0, 0
+
+    @contextmanager
+    def working(self) -> Iterator[None]:
+        with self.change:
+            self.change.wait_for(lambda: self.alone_wanted == 0)
+            self.working_now += 1
+        try:
+            yield
+        finally:
+            with self.change:
+                self.working_now -= 1
+                self.change.notify_all()
+
+    @contextmanager
+    def alone(self) -> Iterator[None]:
+        with self.change:
+            self.alone_wanted += 1                     # from here on nobody new begins
+            try:
+                self.change.wait_for(lambda: self.working_now == 0)
+                yield
+            finally:
+                self.alone_wanted -= 1
+                self.change.notify_all()
 
 
 @dataclass(frozen=True)
@@ -202,6 +237,7 @@ class TenantStore(Db):
         folder.mkdir(parents=True, exist_ok=True, mode=0o700)
         super().__init__(folder / "crawl.db", SCHEMA)
         self.tenant, self.clock, self.max_bytes = tenant, clock, max_bytes
+        self.turns = Turns()
 
     # ------------------------------------------------------------------------------------------------- crawls
 
@@ -498,6 +534,9 @@ class TenantStore(Db):
                     raise StorageFull("the tenant's storage cap is reached")
                 con.execute("INSERT INTO blob VALUES(?,?,?)", (sha, len(body), zlib.compress(body, 6)))
         return sha
+
+    def has(self, sha: str | None) -> bool:
+        return sha is not None and self.one("SELECT 1 FROM blob WHERE sha=?", sha) is not None
 
     def get(self, sha: str) -> bytes:
         row = self.one("SELECT z FROM blob WHERE sha=?", sha)

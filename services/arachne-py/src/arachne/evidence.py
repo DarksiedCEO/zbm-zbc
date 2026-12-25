@@ -129,7 +129,15 @@ def problems(store: TenantStore, crawl: str) -> list[str]:
         told = store.one("SELECT hash FROM leaf WHERE crawl=? AND key=?", crawl, robots_key(row))
         if told is None or told["hash"] != robots_leaf(row):
             out.append(f"{robots_key(row)}: the row was changed")
+    for group in store.all("SELECT DISTINCT digest FROM dropped"):
+        listed = "".join(r["sha"] for r in store.all("SELECT sha FROM dropped WHERE digest=? ORDER BY sha",
+                                                     group["digest"]))
+        if hashlib.sha256(listed.encode()).hexdigest() != group["digest"]:
+            out.append(f"dropped texts {group['digest']}: the list was changed")
+    dropped = {r["sha"] for r in store.all("SELECT sha FROM dropped")}
     for sha in sorted(shas):
+        if sha in dropped and not store.has(sha):
+            continue                                   # told to the ledger as texts_dropped, under this digest
         try:
             store.get(sha)
         except Exception as exc:                       # missing, unreadable or altered: one kind of fault here

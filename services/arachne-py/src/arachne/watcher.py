@@ -40,6 +40,8 @@ def _compared(store: TenantStore, old: sqlite3.Row, new: sqlite3.Row) -> tuple[s
     body, extract = ("rendered_sha", "rendered_extract_sha") if rendered else ("raw_sha", "extract_sha")
     told = {"state": "UNCHANGED", "changed_fields": []}
     if old[body] != new[body]:
+        if any(r[extract] and not store.has(r[extract]) for r in (old, new)):
+            return "UNSEEN", []                        # a text was dropped: what changed cannot be said any more
         told = diff.change_detect(_print_of(store, old, extract), _print_of(store, new, extract), "OK")
         if told["state"] not in ("CHANGED", "UNCHANGED"):
             return "CHANGED", ["body"]                 # one of the two is not a page of text

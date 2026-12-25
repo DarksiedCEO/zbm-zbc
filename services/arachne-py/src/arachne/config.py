@@ -61,6 +61,7 @@ class Config:
     render_isolation: str = "crawl"        # "page": a new Chrome process for every page
     render_seconds: int = 45               # for one page, waiting for the host's turn included
     render_data_hosts: tuple[str, ...] = ()    # hosts beside the site that a page's scripts may read data from
+    render_script_hosts: tuple[str, ...] = ()  # hosts that scripts may come from without being named, trackers too
     max_foreign_scripts: int = 300         # requests that rendering makes to other hosts, in the whole crawl
     check_external: bool = False
     check_assets: bool = False
@@ -78,11 +79,12 @@ class Config:
                 raise ValueError(f"{f.name} must be true or false")
         if self.render_isolation not in ("crawl", "page"):
             raise ValueError("render_isolation is \"crawl\" or \"page\"")
-        names = self.render_data_hosts
-        if not isinstance(names, (list, tuple)) or len(names) > 50 or not all(
-                isinstance(n, str) and re.fullmatch(r"(?=.{4,253}$)[a-z0-9-]+(\.[a-z0-9-]+)+", n) for n in names):
-            raise ValueError("render_data_hosts must be plain host names in small letters, at most 50")
-        object.__setattr__(self, "render_data_hosts", tuple(names))
+        for key in ("render_data_hosts", "render_script_hosts"):
+            names = getattr(self, key)
+            if not isinstance(names, (list, tuple)) or len(names) > 50 or not all(
+                    isinstance(n, str) and re.fullmatch(r"(?=.{4,253}$)[a-z0-9-]+(\.[a-z0-9-]+)+", n) for n in names):
+                raise ValueError(f"{key} must be plain host names in small letters, at most 50")
+            object.__setattr__(self, key, tuple(names))
         _agreement("site_basis", self.site_basis, {"listed_by", "terms_read_at"})
         if self.site_basis and not re.fullmatch(_WHEN, self.site_basis["terms_read_at"]):
             raise ValueError("site_basis: terms_read_at must be a UTC time")

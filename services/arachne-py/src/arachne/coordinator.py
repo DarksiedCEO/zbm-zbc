@@ -105,11 +105,13 @@ class Coordinator:
 
     def __init__(self, data_dir: Path, door: Callable[..., Outbound], read: Callable,
                  evidence: Callable[[TenantStore], Evidence | None], renderer: object | None = None,
-                 crawls_max: int = 20, retention_days: int = retention.DAYS, clock: Callable[[], float] = time.time):
+                 crawls_max: int = 20, retention_days: int = retention.DAYS,
+                 drop_texts_after: int | None = None, clock: Callable[[], float] = time.time):
         self.dir, self.read, self.evidence, self.renderer = Path(data_dir), read, evidence, renderer
         self.lock_file, self.control = open_stores(self.dir)
         self.door, self.crawls_max, self.clock = door(self.control), crawls_max, clock
         self.retention_days, self.next_purge = retention.checked(retention_days), 0.0
+        self.drop_texts_after = retention.checked_crawls(drop_texts_after)
         self.lock, self.stop = threading.RLock(), threading.Event()
         self.schedules: dict[str, Schedule] = {}
         self.running: dict[tuple[str, str], Running] = {}
@@ -225,6 +227,7 @@ class Coordinator:
             if evidence is not None:
                 with contextlib.suppress(LedgerRecordError):
                     retention.purge(schedule.store, evidence.recorder, self.retention_days)
+                    retention.drop_unseen_texts(schedule.store, evidence.recorder, self.drop_texts_after)
 
     # -------------------------------------------------------------------------------------------------- running
 
