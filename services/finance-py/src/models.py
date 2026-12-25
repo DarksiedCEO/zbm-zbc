@@ -453,6 +453,11 @@ class StripeCheckoutRequest(Strict):
     request_id: Id
 
 
+class PageReplace(Strict):
+    request_id: Id
+    reason: Literal["WRONG_ADDRESS"]
+
+
 class StripeEventIn(Strict):
     """A Stripe webhook as the gateway received it: the RAW body (exactly the bytes Stripe signed, as text) and the
     ``Stripe-Signature`` header. Finance verifies it; the gateway never parses or edits the body."""

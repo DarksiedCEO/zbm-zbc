@@ -82,9 +82,15 @@ W3-2 / W3-5).
 
 - `POST /fin/v1/invoices`: one line for a SOW the client accepted, at the price Legal reads from it. Andre still issues it.
 - `POST /fin/v1/invoices/{id}/stripe-checkout`: the payment page, only for its own invoice, never once money was seen on it.
-- `GET /fin/v1/invoices/{id}/audit-status`: money seen and taken back, an open dispute, a hold (no reason), the page and the
-  status, from one moment. Read `held`, `taken_back` and `dispute` before `status`: a refunded or charged-back invoice reads
-  `issued` again, a disputed one still reads `paid`. 503 means nobody knows yet, never "no".
+- `GET /fin/v1/invoices/{id}/audit-status`: **act only on `deliver_ok`**. True only if exactly the price is here now and
+  nothing is open, held, pending, unread or unclear, AND Stripe, asked at that moment, says the same as the journal.
+  `state` says why not: `none`, `on_its_way`, `here`, `part`, `extra`, `disputed`, `gone`, `unclear` (causes in `unclear`;
+  a break tells Andre). `stripe`: `ok`, `busy`, `failed`, `disagrees`, `not_needed`. 503 means nobody knows yet, never "no".
+
+What is here is computed only from the journal (`src/money_now.py`, `src/svc_money.py`), each movement under its own Stripe
+or bank identity. The same account decides for every caller whether an invoice is paid and whether a page may exist.
+`POST /fin/v1/receipts/{id}/movements` (Andre only) books ONE movement Finance is missing: a Stripe one only if Stripe shows
+it now, a bank one under the hash of the bank's reference; money in by hand is shown as `by_hand` and opens a break.
 
 It never approves, voids or refunds (403). `src/svc_audit_desk.py`, `tests/test_audit_desk_*.py`. Not deployed: no token for
 this caller is set anywhere.

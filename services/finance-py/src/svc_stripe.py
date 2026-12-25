@@ -253,6 +253,10 @@ class StripeMixin:
             ent = None                               # never an old answer: the page open now, or a new one
         else:
             key, h, ent = self._idem(principal, request_id, f"stripe-checkout/{invoice_id}", invoice_id)
+        return self._checkout_page(principal, request_id, invoice_id, key, h, ent)
+
+    def _checkout_page(self, principal: str, request_id: str, invoice_id: str, key: tuple, h: str,
+                       ent: Optional[dict]) -> dict:
         self._checkout_gate(principal, request_id, invoice_id)
         if principal == "audit_desk":
             self._desk_sow_still_stands(request_id, invoice_id)
@@ -261,6 +265,43 @@ class StripeMixin:
             self._checkout_recheck(principal, request_id, invoice_id, resp)
         self._checkout_last_look(principal, request_id, invoice_id, resp)
         return resp
+
+    def replace_page(self, request_id: str, invoice_id: str) -> dict:
+        """The page's link went to a wrong address: the pages open when this was first asked are closed at Stripe, before
+        anything else is asked; only then a new one, under every rule of ``stripe-checkout``. Asked again with the same
+        id it closes no page made since, and gives the page open now."""
+        key, h = self._desk_checkout_key(request_id, invoice_id, "stripe-checkout-replace")
+        with self._stripe_turn("checkout: replace a page"):
+            self._settle_page_try("audit_desk", request_id, invoice_id)       # a page whose making was never answered
+            with self.lock:
+                inv = self._desk_invoice(invoice_id)
+                asked = inv.get("page_replaced") or {}
+                if request_id not in asked:
+                    op = Op(self, f"desk-replace|{request_id}", ACTOR, invoice_id)
+                    asked = {**asked, request_id: sorted(s["session_id"] for s in self._invoice_pages(invoice_id)
+                                                         if self._page_state(s) == "open")}
+                    op.put("invoices", invoice_id, {**inv, "page_replaced": asked})
+                    self._commit(op)
+                todo = [i for i in asked[request_id] if self._page_state(self.db["stripe_sessions"][i]) == "open"]
+            g = Gather(self, f"desk-replace|{request_id}|{iso(self._now())}", ACTOR, invoice_id)
+            paid = False
+            for sid in todo:
+                a = self._expire_page(g, sid)
+                if not (a.available and a.found and a.status in ("expired", "complete")):
+                    raise Unavailable("Stripe did not say that the old page is closed; no new page, ask again",
+                                      ledger_event_ids=g.events)
+                with self.lock:
+                    op = Op(self, f"desk-replace|{request_id}|{sid}", ACTOR, invoice_id, g)
+                    done = {"status": a.status, "payment_intent": a.payment_intent} if a.status == "complete" else \
+                        {"status": "expired", "expired_at": iso(self._now())}
+                    op.put("stripe_sessions", sid, {**self.db["stripe_sessions"][sid], **done})
+                    self._commit(op)
+                paid = paid or a.status == "complete"
+        if paid:
+            raise Conflict("the client already paid on the page; no new page")
+        with self.lock:
+            self._desk_payable(invoice_id)
+        return {**self._checkout_page("audit_desk", request_id, invoice_id, key, h, None), "replaced": asked[request_id]}
 
     def _checkout_last_look(self, principal: str, request_id: str, invoice_id: str, resp: dict) -> None:
         """M18: the money rule once more after the last outside call, right before the page is handed out: money by wire, a

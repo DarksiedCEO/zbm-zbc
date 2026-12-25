@@ -16,7 +16,7 @@ from test_stripe_incoming import checkout, keys, make, send, sent  # noqa: F401 
 PRICE = "750.00"
 FIELDS = {"invoice_id", "client_id", "entity", "kind", "status", "total", "currency", "content_sha256", "legal_ref",
           "deliver_ok", "state", "unclear", "stripe", "here", "money_seen", "unapplied", "refunded", "charged_back",
-          "failed_after_success", "by_hand", "dispute", "past_dispute", "held", "page"}
+          "failed_after_success", "by_hand", "dispute", "past_dispute", "held", "page", "settled", "settled_after"}
 
 
 @pytest.fixture
@@ -443,7 +443,8 @@ def test_everything_survives_a_restart(tmp_path, keys):  # noqa: F811
 
 
 ROUTES = {("GET", "/fin/v1/invoices/{invoice_id}/audit-status"), ("POST", "/fin/v1/invoices"),
-          ("POST", "/fin/v1/invoices/{invoice_id}/stripe-checkout")}
+          ("POST", "/fin/v1/invoices/{invoice_id}/stripe-checkout"),
+          ("POST", "/fin/v1/invoices/{invoice_id}/stripe-checkout/replace"), ("GET", "/fin/v1/audit-desk/drafts/{request_id}")}
 
 
 def test_audit_desk_reaches_its_own_routes_and_nothing_else():

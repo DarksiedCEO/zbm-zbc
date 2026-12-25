@@ -257,8 +257,8 @@ PAYOUT_RAIL_EVENTS_ROUTE = re.compile(r"/fin/v1/rails/(?:%s)/events" % "|".join(
 # names does not admit them, so no route that forgot to name its callers and no Andre-only route can answer them
 # anything but 403.
 #   - seo_02 (AEGIS SEO Wave 3 M2): the narrow invoice status read.
-#   - audit_desk (the audit job): drafts the invoice of an accepted SOW, makes its payment page, reads its status
-#     (its own invoices only). It never approves, voids or refunds.
+#   - audit_desk (the audit job): drafts the invoice of an accepted SOW, makes or replaces its payment page,
+#     reads its status and whether a draft request made an invoice (its own invoices only). It never approves, voids or refunds.
 #   - rail_gateway (ADR 0023, AEGIS A1 M1): the internet-facing stripe-gateway's caller; Stripe webhooks only. It
 #     used to reach every ``caller()`` route (invoices, treasury, breaks, audit export, payables) and the dispute
 #     opener.
@@ -270,7 +270,8 @@ NAMED_ROUTES: dict[str, tuple[tuple[str, re.Pattern], ...]] = {
     "rail_gateway": (("POST", STRIPE_EVENTS_ROUTE),),
     "payout_rail_gateway": (("POST", PAYOUT_RAIL_EVENTS_ROUTE),),
     "audit_desk": (("GET", AUDIT_STATUS_ROUTE), ("POST", re.compile(r"/fin/v1/invoices")),
-                   ("POST", re.compile(r"/fin/v1/invoices/[A-Za-z0-9._:-]{1,128}/stripe-checkout"))),
+                   ("POST", re.compile(r"/fin/v1/invoices/[A-Za-z0-9._:-]{1,128}/stripe-checkout(/replace)?")),
+                   ("GET", re.compile(r"/fin/v1/audit-desk/drafts/[A-Za-z0-9._:-]{1,128}"))),
     "ops_cron": (("POST", re.compile(r"/fin/v1/jobs/stripe-sessions/run")),),
     "ops_alerts": (("POST", re.compile(r"/fin/v1/ops/observations/run")),),
 }
@@ -566,6 +567,11 @@ def create_app(service: Service, settings: config_mod.Settings) -> FastAPI:
         the status, all from one moment, for an invoice this caller drafted (any other: 404)."""
         return svc.audit_status(_id(invoice_id))
 
+    @app.get("/fin/v1/audit-desk/drafts/{request_id}", dependencies=auth)
+    def audit_desk_draft(request_id: str, _: str = Depends(caller("audit_desk"))) -> dict:
+        """Did this draft request make an invoice? 503 while it is being worked on."""
+        return svc.desk_draft_lookup(_id(request_id))
+
     @app.get("/fin/v1/invoices/{invoice_id}", dependencies=auth)
     def invoice_get(invoice_id: str, who: str = Depends(andre_or_any_caller("invoices/get"))) -> dict:
         return svc.get_invoice(_id(invoice_id), full=who == "andre")
@@ -666,6 +672,12 @@ def create_app(service: Service, settings: config_mod.Settings) -> FastAPI:
                         who: str = Depends(andre_or_caller("stripe/checkout", "onboarding", "audit_desk")),
                         req: m.StripeCheckoutRequest = Depends(body(m.StripeCheckoutRequest))) -> dict:
         return svc.stripe_checkout(who, req.request_id, _id(invoice_id))
+
+    @app.post("/fin/v1/invoices/{invoice_id}/stripe-checkout/replace", dependencies=auth)
+    def stripe_checkout_replace(invoice_id: str, _: str = Depends(caller("audit_desk")),
+                                req: m.PageReplace = Depends(body(m.PageReplace))) -> dict:
+        """The link went to a wrong address: close the open page at Stripe, then make a new one."""
+        return svc.replace_page(req.request_id, _id(invoice_id))
 
     @app.get("/fin/v1/invoices/{invoice_id}/stripe-checkout", dependencies=auth)
     def stripe_checkout_view(invoice_id: str, _: str = Depends(andre_or_caller("stripe/checkout", "onboarding"))) -> dict:

@@ -637,3 +637,30 @@ def test_m23_a_payment_belongs_to_the_invoice_of_its_page(st):
     is_not_ok(st, b, "gone")
     pay(st, andre_page(st, b))
     is_ok(st, b)
+
+
+def test_an_unknown_checkout_paid_without_a_charge_opens_its_break_once_and_again_after_it_was_resolved(st):
+    sid, pi = "cs_test_unknown1", "pi_unknown1"
+    st.sim.sessions[sid] = {"id": sid, "object": "checkout.session", "status": "complete", "payment_intent": pi,
+                            "livemode": False}
+    st.sim.pis[pi] = {"id": pi, "object": "payment_intent", "status": "succeeded", "amount_received": CENTS,
+                      "currency": "usd", "metadata": {}, "livemode": False, "latest_charge": None}
+
+    def said():
+        r = st.ok(send(st, "checkout.session.completed", {"id": sid, "object": "checkout.session"}))
+        assert r["status"] == "unknown_session_break"
+        return [b for b in st.svc.db["breaks"].values() if b["leg"] == "stripe_unknown_session"]
+
+    def resolve(b):
+        st.ok(st.post(f"/fin/v1/breaks/{b['break_id']}/resolution", {
+            "request_id": rid(), "explanation_code": "unknown", "evidence": [{"ref": "review", "sha256": "a" * 64}]},
+            andre=ANDRE_TOKEN))
+    st.sim.pis[pi]["status"] = "processing"
+    b, = said()
+    resolve(b)
+    st.sim.pis[pi]["status"] = "succeeded"                                      # paid now, and still without its charge
+    for _ in range(2):
+        b, = said()
+        assert b["status"] == "open" and b["payment_state"] == "succeeded"
+    opened = [e for e in st.ledger.events if e["event_type"] == "break_opened" and e["payload"].get("break_id") == b["break_id"]]
+    assert len(opened) == 2 and not st.svc.db["receipts"]                       # once for each state, not for each event

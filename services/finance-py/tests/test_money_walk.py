@@ -15,6 +15,7 @@ import pytest
 
 from helpers import ANDRE_TOKEN, rid
 from test_audit_desk_requests import issued
+from test_audit_desk_replace import replace
 from test_audit_desk_status import status
 from test_money_ways_out import settle
 from test_redteam_round2 import CENTS, durable, page
@@ -22,7 +23,7 @@ from test_stripe_incoming import keys, send  # noqa: F401  (keys: a fixture)
 
 STEPS = 45
 # each of the last four found a defect when it was first run
-SEEDS = [*range(int(os.environ.get("WALK_FROM", "0")), int(os.environ.get("WALK_TO", "12"))), 27, 30, 45, 56]
+SEEDS = [*range(int(os.environ.get("WALK_FROM", "0")), int(os.environ.get("WALK_TO", "12"))), 27, 30, 45, 56, *range(1000, 1006)]
 
 
 def usd(cents):
@@ -66,7 +67,7 @@ class Walk:
     def __init__(self, tmp_path, keys, seed):
         self.r, self.tmp, self.keys = random.Random(seed), tmp_path, keys
         self.hr, self.w, self.queue, self.log = durable(tmp_path, keys), World(), [], []
-        self.iid = issued(self.hr)
+        self.iid, self.replaces = issued(self.hr), seed >= 1000                 # (the earlier seeds stay as they were)
 
     @property
     def sim(self):
@@ -81,7 +82,13 @@ class Walk:
     def do_page(self):
         who = self.r.choice(("audit_desk", "onboarding", "andre"))
         before = self.w.here, self.w.open, any(p["on_way"] for p in self.w.pay.values())
-        r = page(self.hr, self.iid, **({"andre": ANDRE_TOKEN} if who == "andre" else {"caller": who}))
+        if self.replaces and who == "audit_desk":
+            who = "replace"
+            self.sim.fail_next = [500] * self.r.choice((0, 0, 1, 3))
+            r = replace(self.hr, self.iid)
+            self.sim.fail_next = []
+        else:
+            r = page(self.hr, self.iid, **({"andre": ANDRE_TOKEN} if who == "andre" else {"caller": who}))
         self.log[-1] += f" {who} {r.status_code}"
         if r.status_code == 200 and self.known():
             assert before == (0, False, False), ("a page beside money", before)
@@ -250,6 +257,7 @@ class Walk:
             self.log[-1] += f" -> {s['state']} {s['here']} {s['deliver_ok']}"
             if s["deliver_ok"]:
                 assert (self.w.here, self.w.open) == (CENTS, False), "a false yes"
+            assert not s["settled"], "money moved days ago, not months"
 
     # --- the walk ----------------------------------------------------------------------------------------------------
 

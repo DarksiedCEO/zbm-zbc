@@ -9,6 +9,9 @@ again), and an open dispute leaves it ``paid``.
 
 from __future__ import annotations
 
+from contextlib import contextmanager
+from datetime import date, timedelta
+
 import money as M
 import reasons as R
 from clock import iso, parse_iso
@@ -22,6 +25,15 @@ ACTOR = "intel_02_receivables"
 # the one line of an audit invoice, by the SOW it is for
 SOW_LINES = {"sow_revenue_recovery": "revenue_recovery_services", "sow_seo_audit": "seo_audit_services"}
 DUE_DAYS = 15
+# How long after a payment, in days, its money can still move without us (read 2026-12-24):
+#   card: disputes come "usually within 120 days", the networks allow up to 540 from the payment
+#     (docs.stripe.com/disputes/how-disputes-work, stripe.com/resources/more/chargeback-time-limits-in-the-uk)
+#   bank debit: 60 calendar days on a personal account, 2 business days on a business one
+#     (docs.stripe.com/payments/ach-direct-debit); a transfer into our bank gets the same 60 (nacha.org).
+#     10 more for settlement and holidays: our own margin. Late returns outside these days exist and are not covered
+#   a refund can fail up to 30 days from its post date (docs.stripe.com/refunds), plus our margin of 10
+#   a lost dispute can be reversed at any time ("weeks or months", no limit given): 180 is our own choice
+CARD_DAYS, BANK_DAYS, REFUND_DAYS, DISPUTE_DAYS = 540, 70, 40, 180
 
 
 def _version(ref: dict) -> str:
@@ -81,6 +93,33 @@ class AuditDeskMixin:
         self._one_bill_per_order(rid("inv", AUDIT_DESK, request_id), AUDIT_DESK, body["client_id"], ref, sow_number)
         return None
 
+    @contextmanager
+    def _desk_drafting(self, request_id: str):
+        """While a draft of the desk is being worked on nobody is told that there is none."""
+        busy = self.__dict__.setdefault("_desk_busy", {})
+        with self.lock:
+            busy[request_id] = busy.get(request_id, 0) + 1
+        try:
+            yield
+        finally:
+            with self.lock:
+                busy[request_id] -= 1
+                if not busy[request_id]:
+                    del busy[request_id]
+
+    def desk_draft_lookup(self, request_id: str) -> dict:
+        """Is there an invoice for this request id of the desk? A pure read, under the lock that drafts."""
+        with self.lock:
+            if self.closed:
+                raise Unavailable("Finance is stopping; ask again")
+            inv = self.db["invoices"].get(rid("inv", AUDIT_DESK, request_id))
+            if inv is not None:
+                return {"request_id": request_id, "found": True, "invoice_id": inv["invoice_id"],
+                        "content_sha256": inv["content_sha256"]}
+            if self.__dict__.get("_desk_busy", {}).get(request_id):
+                raise Unavailable("this draft is being worked on now; ask again")
+            return {"request_id": request_id, "found": False}
+
     def _desk_draft_check(self, request_id: str, body: dict) -> tuple[dict | None, str | None]:
         """(the invoice this request already made, or None; the order number Legal has for the SOW)."""
         problems = self._desk_shape(body)
@@ -116,10 +155,10 @@ class AuditDeskMixin:
 
     # --- the payment page -----------------------------------------------------------------------------------------
 
-    def _desk_checkout_key(self, request_id: str, invoice_id: str) -> tuple[tuple, str]:
+    def _desk_checkout_key(self, request_id: str, invoice_id: str, route: str = "stripe-checkout") -> tuple[tuple, str]:
         """Only for its own invoice; the same request id never means another invoice. No age limit: Finance keeps one
         live page per invoice, so asking again is always safe."""
-        key, h = (AUDIT_DESK, request_id), sha({"route": f"stripe-checkout/{invoice_id}", "body": invoice_id})
+        key, h = (AUDIT_DESK, request_id), sha({"route": f"{route}/{invoice_id}", "body": invoice_id})
         with self.lock:
             self._desk_invoice(invoice_id)
             ent = self.idem.get(key)
@@ -224,6 +263,32 @@ class AuditDeskMixin:
                 # held, never why (AEGIS r6): the reason and the ground are Andre's
                 "held": bool(inv.get("held_compliance") or any(rc.get("held_compliance") for rc in receipts))}
 
+    def _settled_after(self, invoice_id: str) -> date | None:
+        """The last day on which money of this invoice can still move without anybody here acting, by the days above. From
+        the day each movement was booked, never earlier than it happened. Nothing ever seen: a transfer for the invoice can
+        still come; the days of a bank payment after it was drafted, issued, or its last page ended (our own choice)."""
+        days = []
+        for rc in sum(self._invoice_receipts(invoice_id), []):
+            window = BANK_DAYS if rc.get("method") == "stripe_ach" or not rc.get("stripe") else CARD_DAYS
+            for e in self._payment_entries(rc):
+                kind = (e.get("source") or {}).get("kind") or ""
+                more = DISPUTE_DAYS if "dispute" in kind else REFUND_DAYS if e["memo_code"] in ("F7r", "FH") else window
+                days.append(parse_iso(e["posted_at"]).date() + timedelta(days=more))
+        if not days and self.db["invoices"][invoice_id]["status"] != "void":
+            inv = self.db["invoices"][invoice_id]
+            asked = [inv["drafted_at"], inv.get("issued_at"), *(s["expires_at"] for s in self._invoice_pages(invoice_id))]
+            days = [parse_iso(max(x for x in asked if x)).date() + timedelta(days=BANK_DAYS)]
+        return max(days, default=None)
+
+    def _settled(self, v: dict, asked: str, after: date | None) -> bool:
+        """True: no page can be paid, nothing is open, held, pending, unread, unclear or owed back, and the days are over.
+        A void invoice on which nothing was ever paid is settled at once."""
+        inv, m = v["inv"], v["m"]
+        if v["page"] not in ("none", "ended") or inv.get("page_try") or v["dispute"] == "open" or v["held"] \
+                or v["marked"] or v["pending"] or v["causes"] or asked not in ("ok", "not_needed") or m.extra > 0:
+            return False
+        return after is None or self._today_la() > after
+
     @staticmethod
     def _desk_ok(v: dict) -> bool:
         return (v["inv"]["status"] == "paid" and v["m"].price_is_here and v["dispute"] != "open" and not v["held"]
@@ -268,7 +333,10 @@ class AuditDeskMixin:
         inv, m, state = v["inv"], v["m"], self._desk_state(v)
         if asked in ("failed", "busy") and state in ("here", "extra", "part"):
             state = "unclear"
-        return {"invoice_id": inv["invoice_id"], "client_id": inv["client_id"], "entity": inv["entity"],
+        with self.lock:
+            after = self._settled_after(invoice_id)
+        return {"settled": self._settled(v, asked, after), "settled_after": after.isoformat() if after else None,
+                "invoice_id": inv["invoice_id"], "client_id": inv["client_id"], "entity": inv["entity"],
                 "kind": inv["kind"], "status": inv["status"], "total": inv["total"], "currency": inv["currency"],
                 "content_sha256": inv["content_sha256"], "legal_ref": dict(inv["legal_ref"]),
                 "deliver_ok": self._desk_ok(v) and asked in ("ok", "not_needed"), "state": state,

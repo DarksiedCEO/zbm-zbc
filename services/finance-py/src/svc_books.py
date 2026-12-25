@@ -501,6 +501,12 @@ class BooksMixin:
     def draft_invoice(self, principal: str, request_id: str, body: dict) -> dict:
         self._refuse_test_client(body.get("client_id"))
         if principal == "audit_desk":
+            with self._desk_drafting(request_id):
+                return self._draft_invoice(principal, request_id, body)
+        return self._draft_invoice(principal, request_id, body)
+
+    def _draft_invoice(self, principal: str, request_id: str, body: dict) -> dict:
+        if principal == "audit_desk":
             known, sow_number = self._desk_draft_check(request_id, body)
             if known is not None:
                 return known
@@ -746,7 +752,8 @@ class BooksMixin:
                 raise NotFound("no such invoice")
             if full:
                 return dict(inv)
-            out = {k: v for k, v in inv.items() if k not in ("held_compliance", "held_compliance_history")}
+            out = {k: v for k, v in inv.items() if k not in ("held_compliance", "held_compliance_history",
+                                                                  "page_try", "page_replaced")}
             out["held"] = bool(inv.get("held_compliance"))
             return out
 
@@ -1006,6 +1013,8 @@ class BooksMixin:
             if rc.get("into_account") == "1060":
                 raise Conflict("a Stripe payment is never returned by hand: a failure or dispute arrives as a Stripe "
                                "event and is booked from there")
+            if rc["status"] == "returned":
+                raise Conflict("this payment is already booked as returned by the bank; nothing was booked again")
             inv = self.db["invoices"].get(rc.get("invoice_id") or "")
             if rc["status"] == "matched" and inv is not None and inv["kind"] == I2.MEDIA_KIND and rc["entity"] == "zbm":
                 op = Op(self, f"rret|{principal}|{request_id}", I2.ACTOR, receipt_id)

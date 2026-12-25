@@ -45,6 +45,7 @@ MONEY_IN_GATED = {
     ("POST", "/fin/v1/stripe/events"): "applies a Stripe payment",
     ("POST", "/fin/v1/invoices/{invoice_id}/decision"): "Andre issues an invoice",
     ("POST", "/fin/v1/invoices/{invoice_id}/stripe-checkout"): "opens a payment page",
+    ("POST", "/fin/v1/invoices/{invoice_id}/stripe-checkout/replace"): "closes a payment page and opens a new one",
 }
 NOT_CLIENT_MONEY = {
     ("POST", "/fin/v1/ops/observations/run"): "reads local breaks; private observation sidecar only, no financial Op or ledger posting",
@@ -133,6 +134,8 @@ BEHAVIOUR = {
         "test_compliance_gate_adr0024.py::test_a_refused_or_lapsed_activation_refuses_the_invoice"],
     ("POST", "/fin/v1/invoices/{invoice_id}/stripe-checkout"): [
         "test_compliance_gate_adr0024.py::test_no_stripe_page_without_a_current_allow"],
+    ("POST", "/fin/v1/invoices/{invoice_id}/stripe-checkout/replace"): [
+        "test_audit_desk_replace.py::test_no_new_page_for_a_client_compliance_refuses_and_the_old_one_is_closed"],
 }
 # the jobs route dispatches by name: these jobs move or commit client money and must each reach Compliance
 JOBS_MONEY_OUT = ("job_accrual", "job_rail_sync", "job_stripe_sessions")
