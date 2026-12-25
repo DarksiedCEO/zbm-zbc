@@ -53,9 +53,9 @@ def ended(h, uid: str, reason: str) -> None:
 def test_a_crawl_that_needs_too_much_memory_is_refused_and_the_service_goes_on(o, monkeypatch):
     uid = sent(o, [long_text(n) for n in range(200)])
     with monkeypatch.context() as m:
-        m.setattr(crawl_judge, "MEMORY_MAX", 200 * 1024 ** 2)
+        m.setattr(crawl_judge, "MEMORY_MAX", 80 * 1024 ** 2)
         o.refused(finish(o, uid), 409, "CRAWL_TOO_HEAVY")
-    ended(o, uid, "CRAWL_TOO_HEAVY")
+        ended(o, uid, "CRAWL_TOO_HEAVY")                                        # a small one is judged in 80 MB
 
 
 def test_the_same_crawl_is_judged_within_the_real_limit(o):
