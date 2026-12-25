@@ -607,13 +607,17 @@ def _without_figure(cov: dict) -> dict[str, int]:
     return dict(sorted(counts.items()))
 
 
+STATE_WORDS = {"authorized": "approved but not taken", "pending": "waiting for payment", "partially_paid": "partly paid",
+               "expired": "with an approval that ran out", "voided": "with a cancelled approval"}
+
+
 def without_figure_lines(rep: dict) -> list[str]:
     """How many orders get no dollar figure in any check, and why. The same sentences in every form of the report."""
     counts = rep.get("orders_without_figure")
     if not counts:
         return []
     n = sum(counts.values())
-    why = "; ".join(f"{v:,} {k.replace('_', ' ')} ({no_figure_reason(k, refund_bounded=True)})" for k, v in counts.items())
+    why = "; ".join(f"{v:,} {STATE_WORDS.get(k, k.replace('_', ' '))} ({no_figure_reason(k, refund_bounded=True)})" for k, v in counts.items())
     return [f"{n:,} order{' gets' if n == 1 else 's get'} no dollar figure in any check, because a figure is never "
             f"more than the money that moved: {why}."]
 

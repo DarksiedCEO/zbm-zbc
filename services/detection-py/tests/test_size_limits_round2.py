@@ -96,7 +96,8 @@ def test_l23_links_are_not_judged_against_a_list_that_was_cut():
 def test_l20_shares_are_fair_and_protect_unpaid_orders_and_dead_ends():
     def group(n, weight, agent="x"):
         return H.Group({"agent_id": agent}, "", "", "", "", weight, 0, [], [{}] * n)
-    flood, dead, unpaid = group(5000, H.COSTS), group(900, H.BLOCKS), group(700, H.LOOK, "failed-payments-v1")
+    flood, dead = group(5000, H.COSTS), group(900, H.BLOCKS, "broken-store-flows-v1")
+    unpaid = group(700, H.LOOK, "failed-payments-v1")
     assert H._shares([dead, flood, unpaid], 2000) == [667, 666, 667]
     assert H._shares([dead, flood, unpaid], 3000) == [900, 1400, 700]
     assert H._shares([dead, flood, unpaid], 0) == [0, 0, 0]

@@ -43,7 +43,7 @@ def test_nothing_of_the_stores_text_stands_in_our_own_words(where, text, tmp_pat
         assert word not in h.unescape(ours), word
     boxes = _boxes(page)
     assert boxes and all(b[0] == b[-1] == '"' and '"' not in b[1:-1] and len(b) < 400 for b in boxes)
-    assert len({b for b in boxes if b not in ('"A"', '"B"', '"Gifts"')}) == 1
+    assert len({b for b in boxes if b not in ('"A"', '"B"', '"Gifts"', '"main-menu"')}) == 1
     assert ("[shortened]" in page) == (len(text) > T.MAX_SHOWN)
     # in the Markdown report it is quoted too
     assert T.quoted(text) in re.sub(r"\\(.)", r"\1", rr_report.render_markdown(rr_report.first_report(scan))).replace(

@@ -149,3 +149,39 @@ def test_only_a_page_with_every_question_answered_says_it_is_a_real_result(tmp_p
     for i, w in enumerate((CASES["L5 no orders at all"], CASES["L4 links typed as addresses and to pages"])):
         (tmp_path / str(i)).mkdir()
         assert "real result" not in page_of(w, tmp_path / str(i), monkeypatch).text
+
+
+# --- L11, L12, L13, L19: what the page may not claim ------------------------------------------------------------------
+
+EVENING = 20 + 11 / 24          # days before AT (12:00 UTC): 01:00 UTC on November 11, still November 10 in Los Angeles
+
+
+@pytest.mark.parametrize("zone, day, says", [
+    ("America/Los_Angeles", "November 10, 2026", "All dates are in your store's time zone (America/Los_Angeles)."),
+    (None, "November 11, 2026", "All dates are in UTC, because we did not read your store's time zone."),
+    ("Mars/Base", "November 11, 2026", "All dates are in UTC, because we did not read your store's time zone.")])
+def test_l11_a_date_is_the_stores_day_or_the_page_says_it_is_not(zone, day, says, tmp_path, monkeypatch):
+    w = World((Made(1, EVENING, "PENDING", item="mug"), Made(2, EVENING - 8, item="mug"), Made(3, 1)))
+    scan = make_scan(tmp_path, monkeypatch.setattr, orders=nodes(w, AT), catalog=catalog(w))
+    if zone:
+        scan["store_coverage"]["store_timezone"] = zone
+    text = Page(rr_report_html.render_html(scan)).text
+    assert f"Ordered {day}." in text and says in text.split("The short answer")[0]
+    assert "(placed 2026-11-11 01:00 UTC, 20 days before the store read)" in text              # the full list
+    assert f"in an order of November {int(day[9:11]) + 8}, 2026" in text                      # the other date too
+
+
+def test_l12_an_order_that_may_not_be_due_is_not_called_lost(tmp_path, monkeypatch):
+    text = page_of(World((Made(1, 9, "PENDING"),)), tmp_path, monkeypatch).text
+    assert "it may not be due yet: we do not read payment terms" in text and "cancel the order" not in text
+
+
+def test_l13_a_dead_link_names_its_menu_and_does_not_claim_that_shoppers_meet_it(tmp_path, monkeypatch):
+    page = page_of(World((Made(1, 1),), (Link(1, "gone"), Link(2, "empty"))), tmp_path, monkeypatch)
+    assert page.text.count('This link in the menu "main-menu" points to a') == 2
+    assert "Shoppers cannot buy here" not in page.text and "also one your theme no longer shows" in page.text
+
+
+def test_l19_the_page_says_what_paid_can_mean(tmp_path, monkeypatch):
+    text = page_of(World((Made(1, 1, codes=2),)), tmp_path, monkeypatch).text
+    assert "paid with a gift card or store credit, and when somebody marked it as paid by hand" in text

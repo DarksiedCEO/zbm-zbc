@@ -34,10 +34,12 @@ import html
 import json
 import re
 from dataclasses import dataclass
+from datetime import timezone, tzinfo
 from decimal import Decimal
 
 import rr_report as R
 from agents.discount_misuse import ASSUMPTION as ONE_CODE_ASSUMPTION
+from zbm_schema.revenue import resolve_timezone
 from zbm_schema.shown_text import shown
 from zbm_schema.account import CUTS, QUESTIONS, Account, questions_of
 
@@ -47,6 +49,7 @@ MAX_LIST_ROWS = 2000                    # lines in the full list, all checks tog
 SHOWN_ROWS = 5                          # lines per group before the reader is sent to the full list
 MAX_TEXT_CHARS = 1100                   # longer than any cause or method text the schema allows
 NO_DOLLAR_AGENTS = frozenset(R.PAYMENT_AGENT_TITLES)
+PROTECTED = frozenset({"failed-payments-v1", "broken-store-flows-v1"})     # never cut first (H3); not $0.00 items
 
 # check -> (name for a shop owner, what it means, what the owner can do)
 CHECK_TEXT: dict[str, tuple[str, str, str]] = {
@@ -64,10 +67,12 @@ CHECK_TEXT: dict[str, tuple[str, str, str]] = {
         "Open each one in your store and see what a shopper sees."),
     "failed-payments-v1": (
         "Payments that never completed",
-        "Customers placed these orders, but the store never received the full payment. We give a count and no dollar "
-        "figure, because money that was never collected has not moved.",
+        "Customers placed these orders, but by the day of our check the store had not received the full payment. If "
+        "you "
+        "agreed on a later payment, such as an invoice or a deposit, it may not be due yet: we do not read payment "
+        "terms. We give a count and no dollar figure, because money that was not collected has not moved.",
         "Open each order in Shopify. Where a payment was approved but not taken, capture it before the approval runs "
-        "out. Otherwise ask the customer to pay, or cancel the order."),
+        "out. Where it is due, ask the customer to pay."),
     "refund-anomalies-v1": (
         "Unusual refunds",
         "These refunds stand out from the rest of your store. An amount here is an estimate of the part above your "
@@ -106,12 +111,13 @@ GROUP_TEXT: dict[str, tuple[str, str, str, str, str, int]] = {
         "Products shoppers can open but not buy", f"The page opens, but nothing on it can be bought. {_UNSEEN}",
         "Restock them, allow sales while out of stock, or take them off the store.", "product", "products", BLOCKS),
     "bsf_dead_menu_link": (
-        "Menu links that lead nowhere", "These links are in your store's menu, but shoppers who follow them cannot "
-        f"get to what they point to. {_UNSEEN}",
-        "Point each link to a live page, or remove it from the menu.", "link", "links", BLOCKS),
+        "Menu links that lead nowhere", "Shoppers who follow these links cannot get to what they point to. We read "
+        f"every menu in your store, also one your theme no longer shows, so look at the menu's name first. {_UNSEEN}",
+        "Point each link to a live page, or remove it from the menu.", "link", "links", LOOK),
     "bsf_empty_collection": (
-        "Menu links to empty collections", f"The page opens, but there is nothing on it to buy. {_UNSEEN}",
-        "Add products to the collection, or remove the link.", "link", "links", BLOCKS),
+        "Menu links to empty collections", "The page opens, but there is nothing on it to buy. We read every menu in "
+        f"your store, also one your theme no longer shows, so look at the menu's name first. {_UNSEEN}",
+        "Add products to the collection, or remove the link.", "link", "links", LOOK),
     "bsf_zero_price_variant": (
         "Items on sale for $0.00", "Anyone can order these for nothing. We do not know how many were ordered this "
         "way, so we give no dollar figure.",
@@ -194,8 +200,20 @@ def _n(k: int, one: str, many: str | None = None) -> str:
     return f"{k:,} {one if k == 1 else many or one + 's'}"
 
 
-def _day(ts: object) -> str | None:
+def _zone(cov: dict) -> tuple[tzinfo, str]:
+    """(the zone every date of the page is told in, the sentence that says so). The store's own when the read gives it
+    (``store_timezone``, an IANA name we know); else UTC, and the reader is told what that can do to a date (L11)."""
+    name = cov.get("store_timezone")
+    zone = resolve_timezone(name) if isinstance(name, str) else None
+    if zone is not None:
+        return zone, f"All dates are in your store's time zone ({name})."
+    return timezone.utc, ("All dates are in UTC, because we did not read your store's time zone. A date can be one day "
+                          "off from the one you see in Shopify.")
+
+
+def _day(ts: object, zone: tzinfo = timezone.utc) -> str | None:
     d = R._dt(ts)
+    d = d.astimezone(zone) if d else None
     return f"{d:%B} {d.day}, {d.year}" if d else None
 
 
@@ -221,13 +239,15 @@ _STACKED = re.compile(r'[0-9]+ discount codes on one order \(("[^"]*"(?:, "[^"]*
                       re.DOTALL)
 # broken_store_flows.py's sentences. The link's text is the store's own and may hold anything, so it is taken up to
 # the LAST place our own words can start: what follows it is only handles, ids and our words.
-_LINK = re.compile(r'The navigation link "([^"]*)" \(menu [^"]*, level [0-9]\) points to (product|collection) '
+_LINK = re.compile(r'The navigation link "([^"]*)" \(menu ([^",]*), level [0-9]\) points to (product|collection) '
                    r"([A-Za-z0-9-]+), which ([^\"]*)", re.DOTALL)
 _UNBUYABLE = re.compile(r"Product ([a-z0-9-]+) is (live on the Online Store|linked from the store navigation) but "
                         r"cannot be added to a cart: (.*) \(([0-9]+) variant\(s\)\)\.")
 _FREE = re.compile(r"Variant [a-z0-9-]+ of product ([a-z0-9-]+) is available for sale at \$0\.00: .*")
-_PLACED = re.compile(r"\(placed ([0-9]{4}-[0-9]{2}-[0-9]{2}) UTC, [0-9]+ days before the store read\)")
-_PAID_TOO = re.compile(r"a paid order of the same items placed ([0-9]{4}-[0-9]{2}-[0-9]{2}) UTC was matched")
+_PLACED = re.compile(r"\(placed ([0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}) UTC, [0-9]+ days before the store "
+                     r"read\)")
+_PAID_TOO = re.compile(r"a paid order of the same items placed ([0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}) UTC "
+                       r"was matched")
 _ALSO_UNPAID = re.compile(r" Also unpaid, with the same items: ([0-9]+(?:, [0-9]+)*)\.")
 _LINK_STATE = (("is DRAFT:", "is still a draft"), ("is ARCHIVED:", "is archived"),
                ("is not published to the Online Store:", "is not published to your online store"))
@@ -277,19 +297,20 @@ def _from_address(handle: str) -> str | None:
     return re.sub("-+", " ", handle).strip().capitalize() or None
 
 
-def _told_payment(cause: str, method: str) -> str | None:
+def _told_payment(cause: str, method: str, zone: tzinfo) -> str | None:
     known = next((v for k, v in _PAYMENT_TEXT.items() if cause.startswith(k)), None)
     placed = _PLACED.search(cause)
     if not known or not placed:
         return None
-    out = [f"Ordered {_day(placed.group(1) + 'T00:00:00Z')}.", known]
+    out = [f"Ordered {_day(placed.group(1).replace(' ', 'T') + ':00Z', zone)}.", known]
     out += [v for k, v in _PAYMENT_NOTE.items() if method.startswith(k)]
     more = _ALSO_UNPAID.search(cause)
     if more:
         out.append(f"Also unpaid, with the same items: {more[1]}.")
     paid = _PAID_TOO.search(cause)
     if paid:
-        out.append(f"The same items were paid for in an order of {_day(paid.group(1) + 'T00:00:00Z')}, so check "
+        when = _day(paid.group(1).replace(" ", "T") + ":00Z", zone)
+        out.append(f"The same items were paid for in an order of {when}, so check "
                    "before you act.")
     return " ".join(out)
 
@@ -303,21 +324,22 @@ def _tell(row: dict, method: str) -> Told:
         return Told(ident, "", f"Codes {m[1]} gave {m[2]} together. The best single code would have given {m[3]} at "
                                "most.") if m else own
     if row["agent_id"] in R.PAYMENT_AGENT_TITLES:
-        text = _told_payment(cause, method)
+        text = _told_payment(cause, method, row.get("zone", timezone.utc))
         return Told(ident, "", text) if text else own
     if method in ("bsf_dead_menu_link", "bsf_empty_collection"):
         m = _LINK.fullmatch(cause)
         if not m:
             return own
         name = f'"{m[1]}"' if m[1].strip() else "A link without text"
-        kind, rest = m[2], m[4]
+        kind, rest = m[3], m[5]
+        where = f'in the menu "{m[2]}"' if m[2] != "(unnamed menu)" else "in a menu without a name"
         state = next((v for k, v in _LINK_STATE if rest.startswith(k)), None)
         if method == "bsf_empty_collection":
-            text = "This menu link points to a collection with no products in it."
+            text = f"This link {where} points to a collection with no products in it."
         elif rest.startswith("is not in the store's"):
-            text = f"This menu link points to a {kind} that is not in your store, so there is nothing to buy."
+            text = f"This link {where} points to a {kind} that is not in your store, so there is nothing to buy."
         elif state:
-            text = f"This menu link points to a {kind} that {state}, so shoppers cannot open it."
+            text = f"This link {where} points to a {kind} that {state}, so shoppers cannot open it."
         else:
             return own
         return Told(name, ident, text)
@@ -451,7 +473,7 @@ def _shares(groups: list[Group], rows: int) -> list[int]:
         return []
     needs = [len(g.rows) for g in groups]
     got = [min(n, rows // len(groups)) for n in needs]
-    first = [g.weight == BLOCKS or g.agent["agent_id"] in R.PAYMENT_AGENT_TITLES for g in groups]
+    first = [g.agent["agent_id"] in PROTECTED and g.weight != COSTS for g in groups]
     for turn in (True, False):
         more = _fill([n - k if f is turn else 0 for n, k, f in zip(needs, got, first)], rows - sum(got))
         got = [k + m for k, m in zip(got, more)]
@@ -557,10 +579,11 @@ def _and(parts: list[str]) -> str:
     return ", ".join(parts[:-1]) + (" and " if len(parts) > 1 else "") + parts[-1]
 
 
-def _period(rep: dict) -> str:
+def _period(rep: dict, zone: tzinfo) -> str:
     w = rep["window"]
-    start = _day(w.get("requested_start") if rep["window_basis"] == "requested_window" else w.get("oldest_order_read"))
-    end = _day(rep["taken_at"])
+    first = w.get("requested_start") if rep["window_basis"] == "requested_window" else w.get("oldest_order_read")
+    start = _day(first, zone)
+    end = _day(rep["taken_at"], zone)
     if start and end:
         return f"Orders from {start} to {end}" + (f" ({_n(rep['window_days'], 'day')})" if rep["window_days"] else "")
     return f"Store read on {end}" if end else "The dates of the orders read are not known"
@@ -597,7 +620,9 @@ def _render(rep: dict, methods: dict[str, str], methodologies: dict[str, list[st
         if _amount(r):
             key = (r.get("entity_type") or "order", r["entity_id"])
             amounts[key] = amounts.get(key, 0) + 1
+    zone, zone_text = _zone(rep.get("coverage_zone") or {})
     for r in rep["findings"]:
+        r["zone"] = zone
         r["two_amounts"] = bool(_amount(r)) and amounts[(r.get("entity_type") or "order", r["entity_id"])] > 1
     found = [a for a in rep["agents"] if a["agent_id"] in rows]
     shop = f"{_t(rep['shop'], 200)}.myshopify.com"
@@ -607,7 +632,7 @@ def _render(rep: dict, methods: dict[str, str], methodologies: dict[str, list[st
         out.append('<p class="sample">Sample with made-up data. This is not a real store, and none of these amounts '
                    "are real.</p>")
     out.append(f'<header><p class="by">Z Best Media store audit</p><h1><bdi>{shop}</bdi></h1>'
-               f'<p class="soft">{_t(_period(rep))}</p></header>')
+               f'<p class="soft">{_t(_period(rep, zone))}</p><p class="soft">{_t(zone_text)}</p></header>')
     groups = _groups(rep, methods, accounts)
     shares = _shares(groups, row_cap)
     out.append("<section><h2>The short answer</h2>" + _answer(accounts))
@@ -628,7 +653,12 @@ def _render(rep: dict, methods: dict[str, str], methodologies: dict[str, list[st
                "<strong>est.</strong> is an estimate. It rests on an assumption that we state with it, and it is only "
                "right if that assumption is.</p>"
                "<p>We never add up amounts from different checks, and we do not stretch them to a year. Where the "
-               "data cannot support an amount, we give none.</p>")
+               "data cannot support an amount, we give none.</p>"
+               "<p>Shopify calls an order paid also when it was paid with a gift card or store credit, and when "
+               "somebody "
+               "marked it as paid by hand. We cannot tell these from money that came in, so an amount here can be "
+               "about "
+               "such an order.</p>")
     notes = [f"<li><strong>{_t(_name(a['agent_id']))}.</strong> {' '.join(_t(m) for m in methodologies[a['agent_id']])}"
              "</li>" for a in found if _totals(a)]
     if notes:
@@ -682,6 +712,7 @@ def render_html(scan: dict, *, sample: bool = False, max_bytes: int = MAX_HTML_B
     may be made from. ``sample``: marks the page as made-up data (the CLI only; no route sets it)."""
     rep = R.first_report(scan)
     accounts = R.scan_accounts(scan)
+    rep["coverage_zone"] = {"store_timezone": scan["store_coverage"].get("store_timezone")}
     rep["taken_at"] = scan["store_coverage"].get("taken_at")
     if not all(isinstance(rep[k], str) and rep[k] for k in ("scan_id", "shop", "snapshot_id")):
         raise R.ReportInputError("the scan does not name itself, its store or its store read")
