@@ -40,6 +40,7 @@ FACTS = {
     "claims": {"health": False},
 }
 LINE = {"sow_revenue_recovery": "revenue_recovery_services", "sow_seo_audit": "seo_audit_services"}
+PAY_MAILS = ("payment_page", "reminder_payment")
 DRAFT = {"client_id", "entity", "kind", "due_days", "payment_methods", "legal_ref", "lines"}
 
 
@@ -183,6 +184,11 @@ class World:
         others = [s for s in self.docs.get(j.client, {}).get("sows", []) if s["sow_number"] != sow["sow_number"]]
         self.docs[j.client] = {"client_id": j.client, "rules_pinned": True, "msa": dict(MSA), "sows": [*others, sow]}
 
+    def press(self, desk, job):
+        """The client opens the newest payment mail of this job and presses the button."""
+        mine = [b for k, b in self.sent.items() if k.startswith(job) and b["kind"] in PAY_MAILS]
+        return desk.pay.start(mine[-1]["token"]) if mine else (None, None)
+
     def invoice(self, desk, job):
         return self.invoices[desk.book.jobs[job].invoice]
 
@@ -227,11 +233,7 @@ class World:
             self.connected[j.client] = True
         elif s == st.INVOICE and j.invoice and self.invoice(desk, job)["status"] == "draft":
             self.invoice(desk, job)["status"] = "issued"
-        elif (
-            s == st.PAYMENT
-            and self.invoice(desk, job)["page"] == "open"
-            and any(f"/{j.invoice}/" in b.get("url", "") for b in self.sent.values())
-        ):  # he pays when he has the mail
+        elif s == st.PAYMENT and self.press(desk, job)[0] == "page":  # he pays when he has the mail
             self.pay(self.invoice(desk, job))
         elif s == st.AUDIT:
             self.site_started.add(j.client)
@@ -315,6 +317,11 @@ def door(desk, token) -> str:
     except CannotSay:
         return "not now"
     return "unknown" if got is None else "ended" if isinstance(got, Ended) else "live"
+
+
+def pay_tokens(w) -> list[str]:
+    """Of every payment link that was mailed, in order."""
+    return list(dict.fromkeys(b["token"] for b in w.sent.values() if b["kind"] in PAY_MAILS))
 
 
 def tokens(w) -> list[str]:
@@ -465,7 +472,7 @@ class FinanceS(_S):
                 self.w.wrong.append("a page for an order on which money was seen")
             if i["page"] != "open":
                 i.update(page="open", pages=i["pages"] + 1)
-            return {"url": f"https://pay.example.com/{invoice_id}/{i['pages']}"}
+            return {"url": f"https://checkout.stripe.com/c/pay/{invoice_id}/{i['pages']}"}
 
         return self.w.step("finance.page", effect)
 
@@ -477,7 +484,7 @@ class FinanceS(_S):
             if self.w.replaced.get(request_id) != i["pages"]:
                 i.update(page="open", pages=i["pages"] + 1)
                 self.w.replaced[request_id] = i["pages"]
-            return {"url": f"https://pay.example.com/{invoice_id}/{i['pages']}"}
+            return {"url": f"https://checkout.stripe.com/c/pay/{invoice_id}/{i['pages']}"}
 
         return self.w.step("finance.replace", effect)
 
@@ -620,7 +627,7 @@ class FilesS(_S):
 
 
 def private_texts(w: World) -> list[str]:
-    return [MARKED, "Marked Name", "pay.example.com", "750.00", "350.00", "12.00", ANDRE, *tokens(w)]
+    return [MARKED, "Marked Name", "checkout.stripe.com", "750.00", "350.00", "12.00", ANDRE, *tokens(w), *pay_tokens(w)]
 
 
 __all__ = [n for n in dir() if not n.startswith("__")] + ["timedelta"]

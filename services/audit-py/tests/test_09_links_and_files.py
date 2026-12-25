@@ -245,6 +245,10 @@ BAD = {
     "image": page("x").replace(b"<main>", b'<main><img src="https://example.com/x">'),
     "two styles": page("x").replace(b"</head>", b"<style>p{}</style></head>"),
     "refresh": page("x").replace(b"</head>", b'<meta http-equiv="refresh" content="0"></head>'),
+    "refresh behind a name": page("x").replace(
+        b"</head>", b'<meta http-equiv="refresh" content="0" name=\'http-equiv="Content-Security-Policy"\'></head>'
+    ),
+    "refresh behind a bracket": page("x").replace(b"</head>", b'<meta name=">" http-equiv="refresh" content="0"></head>'),
     "no page": b"%PDF-1.7",
     "empty": b"",
     "too large": page("x" * report_page.MAX_REPORT),

@@ -13,6 +13,8 @@ Routes (anything else: the uniform 404 page; any other method: 405):
   GET  /accept/{token}/document/{n}/download -> the same bytes as an attachment
   GET  /report/{token}                       -> the client's audit report behind its private link (the audit service
                                                 resolves it; the page is off, and a 404, without PORTAL_REPORT_URL)
+  GET, POST /pay/{token}, GET /pay/back      -> the payment link and the page Stripe sends the client back to (pay.py;
+                                                off and a 404 without PORTAL_REPORT_URL)
 
 Defenses:
 - every unusable token gets the SAME 404 page (malformed, unknown, expired, revoked, used, documents changed): the
@@ -57,6 +59,7 @@ import render as V
 from config import Settings
 from legal_client import AcceptOutcome, Gone, LegalClient, LegalUnavailable, PortalView
 from mail import Attachment, ConfirmationMailer, ConfirmationMessage, NotWiredMailer
+from pay import PayClient, PayPages
 from ratelimit import DeadLinks, Limiter, Once
 from report_client import NoReport, ReportClient, ReportUnavailable
 
@@ -120,8 +123,9 @@ class PortalApp:
     def __init__(self, settings: Settings, legal: LegalClient, mailer: Optional[ConfirmationMailer] = None,
                  clock: Callable[[], float] = time.time, monotonic: Callable[[], float] = time.monotonic,
                  mail_postal_line: Optional[str] = None, mail_next_step: Optional[str] = None,
-                 reports: Optional[ReportClient] = None):
+                 reports: Optional[ReportClient] = None, pay: Optional[PayClient] = None):
         self.reports = reports if settings.report_link_key else None
+        self.pay = PayPages(self, settings, pay, monotonic) if pay and settings.report_link_key else None
         self.s, self.legal, self.mailer = settings, legal, mailer or NotWiredMailer()
         if not isinstance(self.mailer, NotWiredMailer) and not (mail_postal_line and mail_next_step):
             raise RuntimeError("a confirmation mailer needs ZBM's postal line and the next-step sentence (Part D)")
@@ -193,6 +197,12 @@ class PortalApp:
         client = scope.get("client") or ("unknown", 0)
         return str(client[0])[:64]
 
+    def ip_key(self, scope) -> str:
+        return _mac(self.s.evidence_key, "rl-ip", rate_key(self._client_ip(scope)))
+
+    def link_key(self, token: str) -> str:
+        return _mac(self.s.evidence_key, "rl-token", token)
+
     @staticmethod
     def _header(scope, name: bytes) -> Optional[str]:
         for k, v in scope.get("headers", ()):
@@ -220,6 +230,8 @@ class PortalApp:
         m_rep = REPORT_RE.match(path)
         if m_rep and self.reports:
             return ("report", *await self._report(scope, method, m_rep.group(1)))
+        if self.pay and path.startswith("/pay/"):
+            return await self.pay.handle(scope, receive, method, path)
         m_doc, m_acc = DOC_RE.match(path), ACCEPT_RE.match(path)
         if not (m_doc or m_acc):
             return ("other", *self._page(404, V.NOT_FOUND))
@@ -586,4 +598,5 @@ def create_app(settings: Settings, legal: Optional[LegalClient] = None,
     legal = legal or LegalClient(settings.legal_url, settings.legal_service_token, settings.legal_caller_token,
                                  timeout=settings.legal_timeout_s)
     reports = ReportClient(settings.report_url, settings.report_token) if settings.report_url else None
-    return PortalApp(settings, legal, mailer, reports=reports)
+    pay = PayClient(settings.report_url, settings.report_token) if settings.report_url else None
+    return PortalApp(settings, legal, mailer, reports=reports, pay=pay)

@@ -20,6 +20,7 @@ from founder import FounderGate
 from journal import Journal
 from ledger import Ledger, canonical
 from links import ReportLinks
+from pay_link import PayLinks, seen
 from ports import Neighbours, No, Silent
 from settings import Settings
 from store import DataDirLock, RecordLog
@@ -63,7 +64,12 @@ class AuditDesk:
         except BaseException:
             self._dir_lock.release()
             raise
-        self.worker = Worker(self.journal, self.book, near, self.links, killed, settings)
+
+        def worker() -> Worker:
+            return Worker(self.journal, self.book, near, self.links, killed, settings)
+
+        self.worker = worker()
+        self.pay = PayLinks(self.worker, worker)
         self._one_worker = threading.Lock()
 
     def close(self) -> None:
@@ -311,6 +317,7 @@ class AuditDesk:
             "ends_with": act(j.state, j.finding is not None),
             "report_sha256": j.report_sha,
             "address_corrected": j.addresses,
+            "payment": seen(j),
         }
 
     def health(self) -> dict:

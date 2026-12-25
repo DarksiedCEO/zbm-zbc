@@ -141,12 +141,14 @@ def test_8_money_seen_never_goes_back(w):
     desk, job = at(w, "PAYMENT")
     inv = w.invoice(desk, job)
     run(w, desk)
+    assert w.press(desk, job)[0] == "page"
     inv.update(money_seen=True)
     run(w, desk)
     inv.update(money_seen=False, page="ended")
     pages = w.count["finance.page"]
     run(w, desk, minutes=60 * 24, times=20)
     j = desk.book.jobs[job]
+    assert w.press(desk, job) == ("ended", None)
     assert j.money_seen and j.state == "PAYMENT" and w.count["finance.page"] == pages
     desk.cancel(job)
     run(w, desk)
@@ -159,6 +161,7 @@ def test_8_money_seen_never_goes_back(w):
 def test_cancelled_but_paid_on_the_open_page(w):
     desk, job = at(w, "PAYMENT")
     run(w, desk)
+    assert w.press(desk, job)[0] == "page"
     desk.cancel(job)
     desk.tick()
     assert desk.book.jobs[job].state == "CLOSING"
@@ -446,6 +449,9 @@ def test_a_refusal_is_not_tried_again_until_andre_says_so(w, state, name, hold):
     desk, job = at(w, state)
     w.faults[name] = ["no REFUSED_THERE"]
     before = w.count.get(name, 0)
+    if state == "PAYMENT":  # there the client asks, not the worker
+        desk.tick()
+        assert w.press(desk, job) == w.press(desk, job) == ("not_now", None)
     run(w, desk, times=6)
     j = desk.book.jobs[job]
     assert (j.state, j.hold, j.hold_detail) == (state, hold, "REFUSED_THERE") and w.count[name] == before + 1
@@ -526,6 +532,7 @@ def test_a_client_who_does_nothing_is_reminded_and_the_job_closes_after_14_days(
 def test_a_bank_payment_on_its_way_is_waited_for(w):
     desk, job = at(w, "PAYMENT")
     run(w, desk)
+    assert w.press(desk, job)[0] == "page"
     w.invoice(desk, job)["page"] = "being_paid"
     run(w, desk, minutes=60 * 24, times=20)
     assert desk.book.jobs[job].state == "PAYMENT" and len(mails(w, "payment_page")) == 1
@@ -534,12 +541,14 @@ def test_a_bank_payment_on_its_way_is_waited_for(w):
     assert desk.book.jobs[job].state not in ("PAYMENT", "CLOSING")
 
 
-def test_an_ended_page_is_replaced_by_one_new_page_and_one_new_notice(w):
+def test_an_ended_page_is_replaced_by_one_new_page_when_the_client_asks_and_the_link_stays(w):
     desk, job = at(w, "PAYMENT")
     run(w, desk)
+    assert w.press(desk, job)[0] == "page"
     w.invoice(desk, job)["page"] = "ended"
     run(w, desk, times=3)
-    assert w.invoice(desk, job)["pages"] == 2 and len(mails(w, "payment_page")) == 2
+    assert w.invoice(desk, job)["pages"] == 1 and len(mails(w, "payment_page")) == 1
+    assert w.press(desk, job)[0] == "page" and w.invoice(desk, job)["pages"] == 2
 
 
 def test_a_dispute_after_delivery_stops_the_deletion(w):
@@ -862,6 +871,7 @@ def test_unclear_money_never_ends_a_job_and_andre_hears_of_it(w, state):
 def test_money_on_its_way_is_waited_for_past_the_deadline(w):
     desk, job = at(w, "PAYMENT")
     run(w, desk)
+    assert w.press(desk, job)[0] == "page"
     w.invoice(desk, job)["says"] = {"state": "on_its_way", "page": "ended"}
     pages = w.count["finance.page"]
     run(w, desk, minutes=60 * 24, times=20)
@@ -942,6 +952,7 @@ def test_the_price_is_here_but_finance_does_not_say_yes(w):
     """For example a refund that is still pending: the job stays in PAYMENT and Andre hears of it."""
     desk, job = at(w, "PAYMENT")
     run(w, desk)
+    assert w.press(desk, job)[0] == "page"
     inv, pages = w.invoice(desk, job), w.count["finance.page"]
     w.pay(inv)
     inv["says"] = {"deliver_ok": False}
@@ -1134,6 +1145,7 @@ def test_a_report_that_went_to_a_wrong_address_gets_a_new_link_after_all_gates(w
 def test_a_page_that_went_to_a_wrong_address_is_replaced_before_the_right_one_gets_a_mail(w, built):
     desk, job = at(w, "PAYMENT")
     run(w, desk)
+    assert w.press(desk, job)[0] == "page"
     correct(desk, job, desk.book.jobs[job].n, RIGHT, "TYPING_ERROR")
     if not built:
         w.always["finance.replace"] = "no NO_SUCH_CALL"
@@ -1142,7 +1154,7 @@ def test_a_page_that_went_to_a_wrong_address_is_replaced_before_the_right_one_ge
     assert "ADDRESS_NEEDS_NEW_PAGE" in j.alerts
     if built:
         assert [b["to"] for b in sent][1:] == [RIGHT] and w.invoice(desk, job)["pages"] == 2
-        assert sent[0]["url"] != sent[1]["url"] and w.count["finance.replace"] == 1
+        assert sent[0]["token"] != sent[1]["token"] and w.count["finance.replace"] == 1
     else:
         assert len(sent) == 1 and (j.hold, j.hold_detail) == ("PAGE_REFUSED", "NO_SUCH_CALL")
 

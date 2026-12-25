@@ -37,10 +37,24 @@ approves, pays, refunds or signs.
 11. **No wait without an end that a person sees** (`src/ways_out.py`). `health` is red when nothing lands in the log for 90 minutes when
     a due look waits for 10, or when no look comes to its end for 10. In an outage a silent neighbour is asked once in a round. Only the
     standing worker asks for a restart (`restart: true`); every other red is for a person: a new process would find the same outage.
+12. **The payment link** (`src/pay_link.py`). The client gets one link of ours, with the same life rule as in 9: it works while the job
+    is in PAYMENT, not stopped or cancelled, no money was seen and the address is unchanged. Mails go out on day 0, 1, 3 and 7. Opening
+    the link asks nobody. Only the button on the portal's page asks: a look of its own, under a lock per job, with the gates and Finance's
+    answer of that moment. Finance keeps one open page per invoice; the request's number goes up only when the page before has ended. The
+    address of a payment page is handed out and never kept. Routes: `src/pay_desk.py`; pages: client-portal-py `src/pay.py`.
+    Finance's return address after a payment (`FIN_STRIPE_SUCCESS_URL` and `FIN_STRIPE_CANCEL_URL`) is the portal's `/pay/back`, which
+    has no token and claims nothing. Two kinds of mail, `payment_page` (the first) and `reminder_payment`, both `{to, kind, token}`: the
+    mail service builds `https://<portal>/pay/<token>`; there is no `url`.
+    A press that finds or may bring money makes the looks frequent for some hours; an opening does not.
+    **A payment page that is open already** is not closed by a stop, a cancel, the deadline or the kill switch: Finance is not told of
+    them, and Stripe ends the page after 23 hours. Money paid until then is found and goes to REFUND_DUE (after `CLOSED_BY_ANDRE` it is a
+    finding; under the kill switch the job holds with it). When Compliance withdraws ALLOW, Finance's hourly job closes the page. An
+    invoice that ever had a page cannot be voided at Finance, so such a job in CLOSING ends only by Andre's stop with a reason. Open
+    decision: a route at Finance that closes the pages, and a void once they are closed unpaid.
 
 ## Wiring in this version
-`open_desk` (`src/assemble.py`) opens one data folder in one process: `KeptFiles` (real), `ReportDesk` (the portal's
-route, an ASGI app to mount in the same process) and `AuditDesk` (`src/desk.py`: `take`, `cancel`, `act`,
+`open_desk` (`src/assemble.py`) opens one data folder in one process: `KeptFiles` (real), `PortalDesk` (the portal's
+three routes, an ASGI app to mount in the same process) and `AuditDesk` (`src/desk.py`: `take`, `cancel`, `act`,
 `correct_address`, `nudge`, `tick`, `view`, `health`).
 `AuditDesk` opens the log and the lock (`store.py`), checks the log against the ledger (`journal.py`), rebuilds the jobs (`book.py`) and
 runs `Worker` (`worker.py`), which calls the neighbours in `ports.py` through the two audits in `plugs.py` and the local parts in

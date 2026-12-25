@@ -32,7 +32,13 @@ def _same(a: str, b: str) -> bool:
                                hashlib.sha256(b.encode("utf-8", "replace")).digest())
 
 
+def no(status: int, word: str, **more):
+    return status, [], json.dumps(more or {"detail": word}).encode(), word
+
+
 class ReportDesk:
+    names = {PATH: "report_open"}  # for the log
+
     def __init__(self, links: ReportLinks, portal_token: str):
         if not _SECRET.match(portal_token):
             raise ValueError("the portal's token must be 32 or more printable characters")
@@ -57,7 +63,7 @@ class ReportDesk:
                     "headers": headers + ctype + [(b"cache-control", b"no-store"),
                                                   (b"content-length", str(len(body)).encode())]})
         await send({"type": "http.response.body", "body": body})
-        log.info("report_open %d %s", status, word)
+        log.info("%s %d %s", self.names.get(scope["path"], "other"), status, word)
 
     async def _body(self, receive) -> bytes | None:
         data = b""
@@ -72,30 +78,38 @@ class ReportDesk:
                 if not msg.get("more_body"):
                     return data
 
-    async def _answer(self, scope, receive):
-        def no(status: int, word: str, **more):
-            return status, [], json.dumps(more or {"detail": word}).encode(), word
-
+    def _refused(self, scope, path: str):
+        """The answer to a caller who may not ask here, or None."""
         auth = [v.decode("latin-1") for k, v in scope["headers"] if k == b"authorization"]
         if len(auth) != 1 or not _same(auth[0], f"Bearer {self._token}"):
             return no(401, "unauthorized")
-        if scope["path"] != PATH:
+        if scope["path"] != path:
             return no(404, "no such route")
-        if scope["method"] != "POST":
-            return no(405, "method")
+        return no(405, "method") if scope["method"] != "POST" else None
+
+    async def _request(self, receive, **fields: type):
+        """The body with exactly these fields, or the answer to give instead."""
         try:
             raw = await self._body(receive)
         except TimeoutError:
-            return no(408, "slow body")
+            return None, no(408, "slow body")
         try:
             req = json.loads(raw or b"")
-            token, opened = req["token"], req["opened"]
-            if set(req) != {"token", "opened"} or not isinstance(token, str) or not isinstance(opened, bool):
+            if set(req) != set(fields) or any(type(req[k]) is not t for k, t in fields.items()):
                 raise ValueError
         except (ValueError, KeyError, TypeError, RecursionError):
-            return no(422, "not a request")
+            return None, no(422, "not a request")
+        return req, None
+
+    async def _answer(self, scope, receive):
+        refused = self._refused(scope, PATH)
+        if refused:
+            return refused
+        req, bad = await self._request(receive, token=str, opened=bool)
+        if bad:
+            return bad
         try:
-            got = await asyncio.to_thread(self._links.open, token, count=opened)
+            got = await asyncio.to_thread(self._links.open, req["token"], count=req["opened"])
         except CannotSay as exc:
             log.warning("cannot say: %s", exc)      # our own fixed words
             return no(503, "cannot say")
