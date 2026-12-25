@@ -163,6 +163,17 @@ def test_p10_lost_is_open_until_that_much_went_back(st):  # noqa: F811
     assert s["dispute"] == "none" and s["past_dispute"] == "lost"
 
 
+def test_p10_what_left_before_the_dispute_does_not_count_for_it(st):  # noqa: F811
+    iid, rct = wired(st, today(st))
+    st.ok(settle(st, rct, "out", "30.00", bank=ref(2)), 201)
+    st.clock.advance(minutes=5)
+    ends(st, hand_dispute(st, iid, "70.00"), "lost")
+    st.ok(settle(st, rct, "out", "40.00", bank=ref(3)), 201)                    # 70 in all, but only 40 since
+    is_not_ok(st, iid, "disputed")
+    st.ok(settle(st, rct, "out", "30.00", bank=ref(4)), 201)
+    assert is_not_ok(st, iid)["dispute"] == "none"
+
+
 def test_p10_one_return_does_not_pay_two_lost_disputes(st):  # noqa: F811
     iid, rct = wired(st, today(st))
     for did in (hand_dispute(st, iid), hand_dispute(st, iid)):

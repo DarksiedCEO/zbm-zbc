@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import pytest
 
+from service import QuietGather
 from stripe_sim import SimStripe
 from test_audit_desk_requests import issued, pay_page
 from test_audit_desk_status import completed, dispute_event, paid, status
@@ -79,7 +80,8 @@ def test_news_that_cannot_be_recorded_is_not_used_and_not_forgotten(st):  # noqa
     assert len(st.svc.entries) == entries
     n = len(st.ledger.events)
     is_not_ok(st, iid, "gone")
-    assert "crossing_stripe_answered" in types(st, n)
+    new = [e["payload"]["action"] for e in st.ledger.events[n:] if e["event_type"] == "crossing_stripe_answered"]
+    assert sorted(new) == ["payment", "refunds"]                                # the one that failed to be recorded too
 
 
 @pytest.mark.parametrize("path", ["/v1/payment_intents/", "/v1/refunds", "/v1/disputes"])
@@ -185,3 +187,14 @@ def test_the_silence_of_a_day_is_counted_once(st):  # noqa: F811
     e, = [e for e in st.ledger.events if e["event_type"] == "stripe_reads_counted"]
     assert e["payload"]["asked"] == asked + 3 and e["payload"]["no_answer"] == 1
     assert e["payload"]["by_subject"] == [[iid, asked + 3, 1]]
+
+
+def test_only_a_named_read_is_quiet(st):  # noqa: F811
+    """The gatherer itself: whatever is not on the list of reads is recorded before it is made, also at Stripe."""
+    n, seen = len(st.ledger.events), []
+    g = QuietGather(st.svc, "op-quiet-1", "intel_02_receivables", "inv-x")
+    for port, action in (("stripe", "expire"), ("stripe", "create_checkout"), ("stripe", "something_new")):
+        m = len(st.ledger.events)
+        g.call(port, action, ("x",), lambda m=m: seen.append(len(st.ledger.events) - m), None)
+    assert len(seen) == 3 and min(seen) >= 1
+    assert "crossing_stripe_answered" not in types(st, n)
