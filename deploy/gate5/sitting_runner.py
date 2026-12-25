@@ -287,6 +287,10 @@ def refused_with(code, more):
 
 MOST_ROWS, MOST_ITEMS, MOST_TEXT, MOST_WORD = 120, 30, 1500, 200  # lines of a refusal; entries of a list or object in it; characters of a text, and of one in a list
 
+class Whole(dict):
+    """Round 25 (rt-puppeteer R24-PUP-1): an object the operator is told to copy. It is never shortened: a shortened one would be another object, and refused for ever. The export's own schema
+    and the longest value a decision takes (freeze_plan.DECISION_TEXT_MAX) bound it."""
+
 def limited(x, most=MOST_TEXT):
     if type(x) is str:
         return x if len(x) <= most else x[:most - 100] + '...[CUT:%d]...' % (len(x) - most + 20) + x[-80:]
@@ -3449,6 +3453,14 @@ def approved_changes():
     return {(c['service'], c['field']): (c['value'], d['id']) for d in decisions() if d['status'] == 'RESOLVED'
             for c in d.get('admission_changes', ())}
 
+def may_be_named(change):
+    """Whether the file of decisions takes this object at all: asked of its own check, so that nobody is told to add one that is refused there (round 25)."""
+    try:
+        freeze_plan.check_admission_changes({'id': 'D00-new', 'admission_changes': [change]}, set())
+        return True
+    except freeze_plan.Refused:
+        return False
+
 def changes_since(now, end):
     """Round 19 (class D; approved by Andre 2026-12-23): production now against sitting 1's recorded end state. Every difference must
     be named, with exactly its new value, by a RESOLVED decision; any other refuses and prints the entry to record. A value the
@@ -3465,8 +3477,9 @@ def changes_since(now, end):
             unnamed.append({'service': place, 'field': field, 'value': value})
     if unnamed:
         raise refused_with('ADMISSION_UNNAMED_CHANGE:%d:%s:%s' % (len(unnamed), unnamed[0]['service'], labels_text([unnamed[0]['field']])), [
-            {'changed_since_sitting1_without_a_decision': u, 'how': 'take a new export: this one does not report the value, and a value that '
-             'is not reported cannot be approved' if u['value'] is None else 'if Andre approves exactly this change, add this object to '
+            {'changed_since_sitting1_without_a_decision': Whole(u) if may_be_named(u) else u, 'how': 'take a new export: this one does not report the value, and a value that '
+             'is not reported cannot be approved' if u['value'] is None else 'no decision can hold this change as it is (its value is too long, or has characters a decision may not have): put it back as '
+             'sitting 1 left it, or call the coordinator' if not may_be_named(u) else 'if Andre approves exactly this change, add this object to '
              'admission_changes of a RESOLVED decision in open_decisions.json, then freeze the admission plan again; otherwise put it '
              'back as sitting 1 left it'} for u in unnamed])
     lines += ['approved by %s but not found in production: %s %s' % (by, *k) for k, (_, by) in sorted(approved.items()) if k not in seen]
@@ -6091,7 +6104,7 @@ def stop(d):
         try:
             return _stop(d)
         except Interrupted:
-            raise Refused('INTERRUPTED_NOTHING_STOPPED') from None  # round 24: here too; after the typed answer the signals wait
+            raise left_the_question(d, None, 'INTERRUPTED_NOTHING_STOPPED') from None  # round 24: here too; after the typed answer the signals wait
         except Refused as e:
             if str(e).split(':')[0] not in ('RUN_LOCKED', 'RUN_DIR_UNREADABLE', 'STOP_FILE_UNREADABLE'):
                 raise
@@ -6099,7 +6112,22 @@ def stop(d):
                 with signals_trapped():
                     return stop_without_the_records(d, str(e))  # the run directory is another command's, away, or cannot be opened
             except Interrupted:
-                raise Refused('INTERRUPTED_NOTHING_STOPPED') from None  # at the question: after it the signals wait
+                raise left_the_question(d, None, 'INTERRUPTED_NOTHING_STOPPED') from None  # before its question
+
+def left_the_question(d, who, code):
+    """Round 25 (rt-splitsecond R24-S1): the refusal of a `stop` that was left at its question, or before it: this command stopped nothing, but another `stop` or a STOP file may have. That is
+    looked at once more, and said, so that nobody believes that his first stop did not work."""
+    try:
+        sighting = stop_sighted(d, 'STOP_SEEN', who=who)
+    except Refused:
+        return refused_with(code, [{'how': credential_plan.how_of(code), 'an_earlier_stop': 'whether one holds could not be read now: `status` says it'}])
+    if sighting is None:
+        return Refused(code)
+    lines, everyone = whose_stop(who, sighting, {}) if who is not None else ({}, True)
+    if not everyone:  # it holds one of two runs, or whom it holds could not be asked: said by name, and not as if it were this one
+        return refused_with(code, [{**lines, 'how': credential_plan.how_of(code)}])
+    held = sorted({x for layers in (sighting.layers, *sighting.held.values()) for x in layers})
+    return refused_with('THE_EARLIER_STOP_HOLDS:' + code.split('_')[0], [{'stop_held_by': held, 'how': credential_plan.how_of('THE_EARLIER_STOP_HOLDS')}])
 
 def _stop(d):
     """R4-Q2: `stop` with the run directory. Under the lock, once the key store works again: anchor a record that is
@@ -6174,8 +6202,13 @@ def stop_without_the_records(d, code):
                      'the key store gave no answer in time, or refused. Type the phrase to stop the run now, without it' if silent else
                      'this run cannot go on as it is. If this is not the Mac and the user it was begun with, or if you have the missing files: go back to them. Otherwise stop it '
                      'here and contact the coordinator'}))
-    with interruptible():
-        confirm('STOP ' + (' '.join(ids) or dir_id(d)[:8]))
+    try:
+        with interruptible():
+            confirm('STOP ' + (' '.join(ids) or dir_id(d)[:8]))
+    except Interrupted:
+        raise left_the_question(d, who, 'INTERRUPTED_NOTHING_STOPPED') from None  # after the question the signals wait
+    except Refused as e:
+        raise left_the_question(d, who, str(e)) from None
     sighted = stop_sighted(d, 'STOP_COMMAND', decided='STOP_COMMAND', who=who)
     held_by = latches(d, who, ks, sighted)
     # The file goes into the run's own directory at its place, and with one whose run could not be asked: not into a copy, nor into what is proven to stand at a run's place for a while.

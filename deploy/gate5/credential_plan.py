@@ -600,6 +600,8 @@ HOW=(
   'coordinator','EVIDENCE_MAY_CONTAIN_SECRET BASELINE_MAY_CONTAIN_SECRET BASELINE_CREDENTIAL'),
  ('the program could not finish because of an error of the disk or the system. Nothing was announced as done. Give `status`, and if it shows nothing new, the same command again','NOT_DONE'),
  ('the window or the program that shows the text is gone. Open a terminal and give `status`: it says how the step stands','CANNOT_PRINT'),
+ ('this command stopped nothing new: it was left at its question. But the run IS being stopped, by an earlier `stop` or a STOP file, and that holds. Another command that still runs ends the run at its next '
+  'look. When it has ended, give `stop` once more: it writes the records','THE_EARLIER_STOP_HOLDS'),
  # --- round 25
  ('the time in committed_at is the time of a deployment, which is made after the commit. Do not deploy anything for this. Take the time of the commit from the activity of the production environment on '
   'Railway, correct the file and give the same command again','COMMITTED_AT_IS_THE_TIME_OF_A_DEPLOYMENT'),

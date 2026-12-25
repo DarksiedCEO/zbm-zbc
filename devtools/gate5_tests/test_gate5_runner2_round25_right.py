@@ -24,6 +24,86 @@ import test_gate5_runner2_round20_landed as landed  # noqa: E402
 STEPS = landed.STEPS
 
 
+class AStopThatHolds(landed.Landed):
+    test_every_operator_step = test_decisions = None
+
+    def left(self, how):
+        def ask(phrase):
+            raise sr.Interrupted(2) if how == "Ctrl-C" else sr.Refused("NOT_APPROVED")
+        out = io.StringIO()
+        with patch.object(sr, "confirm", ask), contextlib.redirect_stdout(out), self.assertRaises(sr.Refused) as e:
+            sr.main(["stop", "--run", str(self.run)])
+        return str(e.exception), json.dumps(c.screen(str(e.exception), getattr(e.exception, "more", ())))
+
+    def test_left_at_its_question_beside_another_command(self):
+        """rt-splitsecond race_stop_denied: the first `stop` held, the second was mistyped, and the screen said that nothing was stopped."""
+        for how, code in (("mistyped", "NOT_APPROVED"), ("Ctrl-C", "INTERRUPTED_NOTHING_STOPPED")):
+            self.fresh_run()
+            self.history(*STEPS[:STEPS.index("backup-proof")])
+            with patch.object(sr, "_stop", side_effect=sr.Refused("RUN_LOCKED")):  # another process holds the run: its refusal, not its lock
+                self.assertEqual(self.left(how)[0], code)  # control: nobody has stopped it
+                self.assertIs(sr.status(self.run)["stopped"], False)
+                with patch.object(sr, "confirm", lambda p: None), contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(sr.main(["stop", "--run", str(self.run)]), 3)
+                got, words = self.left(how)
+            self.assertRegex(got, "^THE_EARLIER_STOP_HOLDS:(NOT|INTERRUPTED)$")
+            self.assertIn("the run IS being stopped", words)
+            self.assertIn("STOP_FILE", words)
+            self.assertIs(sr.status(self.run)["stopped"], True)
+
+    def test_interrupted_before_the_question(self):
+        self.fresh_run()
+        self.history(*STEPS[:2])
+        for stopped, code in ((False, "INTERRUPTED_NOTHING_STOPPED"), (True, "THE_EARLIER_STOP_HOLDS:INTERRUPTED")):
+            if stopped:
+                (self.run / "STOP").write_text("")
+            with patch.object(sr, "_stop", side_effect=sr.Interrupted(2)):
+                self.assertEqual(self.left("Ctrl-C")[0], code)
+
+    def test_one_that_holds_only_one_of_two_runs(self):
+        """It is said by name; the other run is not called stopped."""
+        a, b = "a" * 32, "b" * 32
+        with patch.object(sr, "stop_sighted", lambda *x, **k: sr.Sighting(True, ("MARKER",), {a: ("MARKER",)})):
+            e = sr.left_the_question(self.root, sr.Owners(place=a, own=b), "NOT_APPROVED")
+            self.assertEqual(str(e), "NOT_APPROVED")
+            self.assertEqual((e.more[0]["stop_held_for"], e.more[0]["not_stopped"]["runs"]), ({"a" * 8: ["MARKER"]}, ["b" * 8]))
+            self.assertEqual(str(sr.left_the_question(self.root, sr.Owners(place=a, own=a), "NOT_APPROVED")), "THE_EARLIER_STOP_HOLDS:NOT")
+
+    def test_whether_one_holds_could_not_be_read(self):
+        self.fresh_run()
+        self.history(*STEPS[:2])
+        with patch.object(sr, "_stop", side_effect=sr.Refused("RUN_LOCKED")), patch.object(sr, "stop_sighted", side_effect=sr.Refused(sr.STOP_UNREADABLE)):
+            got, words = self.left("mistyped")
+        self.assertEqual(got, "NOT_APPROVED")
+        self.assertIn("whether one holds could not be read now", words)
+        self.assertIn("type the phrase exactly", words)
+
+
+class AnObjectToCopy(end.Admission):
+    def test_it_is_whole(self):
+        """rt-puppeteer a3_object: the object to add to the decisions was cut at 30 entries and 200 characters; copied as it stood it was refused for ever."""
+        for n, pad, taken in ((30, 0, True), (31, 0, True), (64, 24, True), (64, 255, False)):  # the last is one the export takes and a decision does not
+            value = {"builder": "DOCKERFILE", "watchPatterns": [("services/seo/part-%04d/*" % i).ljust(pad, "x") for i in range(n)]}
+            self.rows = [{"id": "D01-a", "status": "RESOLVED", "blocks": []}]
+            production = self.production(end.put("seo", "config", "build", value))
+            code, _ = self.freeze(production)
+            self.assertRegex(code, "^ADMISSION_UNNAMED_CHANGE:1:seo:")
+            line = json.loads(json.dumps(self.refusal.more[0]))
+            told = line["changed_since_sitting1_without_a_decision"]
+            self.assertEqual(("add this object" in line["how"], "no decision can hold this change" in line["how"]), (taken, not taken))
+            if not taken:
+                with self.assertRaisesRegex(Exception, "DECISIONS_ADMISSION_CHANGES"):  # the reason: it is refused where it is written
+                    self.decide((told["service"], told["field"], value))
+                continue
+            self.assertEqual((told["value"], "[CUT" in json.dumps(line)), (value, False))
+            self.decide((told["service"], told["field"], told["value"]))
+            self.assertIsNone(self.freeze(production)[0])
+
+
+for _n in [n for n in dir(AnObjectToCopy) if n.startswith("test_") and n not in vars(AnObjectToCopy)]:
+    setattr(AnObjectToCopy, _n, None)
+
+
 class TheReaders(unittest.TestCase):
     def program(self, name, *argv, limit=None):
         cap = (lambda: resource.setrlimit(resource.RLIMIT_AS, (limit, limit))) if limit else None

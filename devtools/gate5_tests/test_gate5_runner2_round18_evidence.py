@@ -280,7 +280,7 @@ class Order(Base):
 
 COPIES = {
     # evidence: the parts of an object whose closed schema was checked just before, each handed to the check of that part
-    "stop_without_the_records": 2, "whose_stop": 2, "sitting1_is_stopped": 1, "clock_not_before": 1, "Command.how_it_stands": 1,  # what is printed
+    "stop_without_the_records": 2, "left_the_question": 1, "whose_stop": 2, "sitting1_is_stopped": 1, "clock_not_before": 1, "Command.how_it_stands": 1,  # what is printed
     "onetime_not_lost": 1,  # the claims of one run, less those its prepared bytes account for
     "stop_sighted": 1,  # the names of markers, each once
     "_verify_kind": 9, "images_before_check": 4, "held_images": 1,
