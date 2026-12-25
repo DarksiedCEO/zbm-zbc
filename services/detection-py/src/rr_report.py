@@ -988,7 +988,8 @@ def _payment_lines(pc: dict | None) -> list[str]:
 
 def report_from_file(path: str, rechecks_path: str | None = None, first: bool = False) -> tuple[dict, str]:
     """(report, Markdown) from a scan result file and, optionally, a file holding a JSON list of re-check results.
-    ``first``: the first client audit's scope (``first_report``), which has no re-checks."""
+    ``first``: the first client audit's scope (``first_report``), which has no re-checks. An audit's scan must say what
+    its checks judged: without its accounts, or with some that do not fit it, there is no report."""
     if first and rechecks_path is not None:
         raise ReportInputError("the first audit has no re-checks")
     with open(path, "rb") as f:
@@ -997,6 +998,8 @@ def report_from_file(path: str, rechecks_path: str | None = None, first: bool = 
     if rechecks_path is not None:
         with open(rechecks_path, "rb") as f:
             rechecks = json.loads(f.read())
+    if first or (isinstance(scan, dict) and scan.get("accounts")):
+        scan_accounts(scan)
     rep = first_report(scan) if first else build_report(scan, rechecks)
     return rep, render_markdown(rep)
 
