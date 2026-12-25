@@ -3,6 +3,8 @@
 import json
 import os
 import random
+import threading
+from datetime import timedelta
 
 import pytest
 import states as st
@@ -157,7 +159,11 @@ def test_4_every_single_answer_is_lost_once(tmp_path):
             the_same_end(w, desk, job)
 
 
+LOCAL = ("ledger.record", "files.put", "files.delete_job", "files.trim_job")
 FAULTY = CALLS + [
+    "files.trim_job",
+    "finance.find",
+    "finance.replace",
     "detection.status",
     "detection.sync",
     "orchestrator.scan",
@@ -173,15 +179,11 @@ def random_life(tmp_path, seed):
     desk = w.desk()
     clients = ["shop-1", "shop-2"]
     jobs: list[str] = []
+    since: dict[str, object] = {}  # job -> the true time at which the client could first have his report, or the end
     for turn in range(150):
         for name in FAULTY:
             if r.random() < 0.04:
-                w.faults[name] = [
-                    r.choice(
-                        ["silent", "lost", "lost"]
-                        + (["no NOT_NOW"] if name not in ("ledger.record", "files.put", "files.delete_job") else [])
-                    )
-                ]
+                w.faults[name] = [r.choice(["silent", "lost", "lost"] + (["no NOT_NOW"] if name not in LOCAL else []))]
         try:
             if r.random() < 0.10:
                 w.kill_at = len(w.points) + r.randint(1, 25)
@@ -205,7 +207,8 @@ def random_life(tmp_path, seed):
                     desk.cancel(job)
                 elif x < 0.04 and not j.ended:
                     what = "continue" if j.hold and r.random() < 0.5 else r.choice(["stop", "reject"])
-                    tap(desk, what, job, j.n, sha256=j.report_sha, reason="A_GOOD_REASON")
+                    more = {"sha256": j.report_sha} if what == "reject" else {}
+                    tap(desk, what, job, j.n, reason="A_GOOD_REASON", **more)
                 elif x < 0.12 and inv and inv["money_seen"] and inv["taken_back"] != "full":
                     r.choice(
                         [
@@ -226,6 +229,12 @@ def random_life(tmp_path, seed):
                     w.killed_jobs ^= {job}
                 elif j.hold and x < 0.4:
                     tap(desk, "continue", job, j.n)
+                elif x > 0.98 and j.finding:
+                    tap(desk, "seen", job, j.n)
+            if r.random() < 0.04:  # the wall clock jumps; time itself does not
+                w.clock.at += timedelta(minutes=r.choice([-(10**6), -30, 30, 60 * 24 * 100, 10**6]))
+            elif r.random() < 0.5:
+                w.clock.at = w.clock.true + timedelta(seconds=r.randint(-120, 120))
             desk.tick()
         except Killed:
             w.kill_at = None
@@ -236,10 +245,11 @@ def random_life(tmp_path, seed):
                 desk = _start(w)
         except (Refused, Unavailable):
             pass
-        check(w, desk)
+        check(w, desk, since)
         w.clock.advance(minutes=r.choice([1, 30, 61, 61, 61, 61, 60 * 24, 60 * 24 * 3, 60 * 24 * 9]))
     w.kill_at = None
     w.faults.clear()
+    w.clock.at = w.clock.true
     desk.close()
     desk = _start(w)
     again = Book()
@@ -260,10 +270,10 @@ def _start(w):
 
 
 # what health may honestly say in a life with a silent ledger and turns without a tick
-HONEST = ("NOT_CHECKED_YET", "WORKER_STANDS", "NOTHING_LANDS")
+HONEST = ("NOT_CHECKED_YET", "CLOCK_UNSURE", "A_LOOK_IS_OVERDUE", "WORKER_STANDS", "NOTHING_LANDS")
 
 
-def check(w, desk):
+def check(w, desk, since=None):
     health = desk.health()  # a start with a silent ledger is honest: it does nothing and says so
     assert health["errors"] == {} and health["why"] in (None, *HONEST), health
     assert w.wrong == []
@@ -279,6 +289,18 @@ def check(w, desk):
             assert j.id in delivered
         if j.wiped:
             assert not [k for k in w.kept if k[0] == j.id]
+        elif j.trimmed:
+            assert {k[1] for k in w.kept if k[0] == j.id} <= {"report"}
+        if since is not None and (j.delivered or j.ended):
+            began = since.setdefault(j.id, w.clock.true)
+            if j.trimmed or j.wiped:  # nothing goes early, whatever the wall clock said
+                assert w.clock.true - began >= timedelta(days=89), j.id
+    if desk.journal.checked and desk.worker.time.sure:
+        for token in tokens(w):
+            j, live = desk.links.job_of(token)
+            fresh = j.link.expires_at > w.clock.now()
+            assert door(desk, token) == ("live" if live and fresh else "not now" if live else "ended")
+            assert not (live and j.stopped)
 
 
 @pytest.mark.parametrize("block", range(6))
@@ -353,3 +375,49 @@ def test_3_killed_at_every_point_of_a_correction_after_delivery(tmp_path):
         where = f"{i}: {plain.points[i - 1]}"
         assert to[1:] == ["right@example.com"] and len(live) == 1 and w.wrong == [], where
         assert live == [mails(w, "report_is_ready")[1]["token"]], where
+
+
+@pytest.mark.parametrize("seed", range(6))
+def test_6_andre_and_the_worker_at_the_same_time(tmp_path, seed):
+    """The worker runs in its own thread while people act. Whatever the order: no error, no act lost, and nothing goes
+    out
+    after an accepted stop."""
+    r = random.Random(seed)
+    w = World(tmp_path / str(seed))
+    desk = w.desk()
+    jobs = [desk.take(order(f"order-{seed}-{n:04}", client=f"shop-{n}")) for n in range(4)]
+    done, wrong, stopped = threading.Event(), [], {}
+
+    def work():
+        while not done.is_set():
+            try:
+                desk.tick()
+            except BaseException as exc:  # noqa: BLE001 - the test looks at it
+                wrong.append(repr(exc))
+                return
+
+    t = threading.Thread(target=work)
+    t.start()
+    try:
+        for turn in range(400):
+            job = r.choice(jobs)
+            j = desk.book.jobs[job]
+            try:
+                if r.random() < 0.02 and not j.stopped and j.state != "DELIVERED":
+                    tap(desk, "stop", job, j.n, reason="A_GOOD_REASON")
+                    stopped[job] = (len([x for x in w.live if x[0] == job]), len(w.sent))
+                else:
+                    w.people(desk, job)
+            except Refused:
+                pass  # the screen was old: the worker was quicker
+            w.clock.advance(minutes=r.choice([1, 11, 61]))
+    finally:
+        done.set()
+        t.join(30)
+    assert wrong == [] and not t.is_alive() and desk.health()["errors"] == {} and w.wrong == []
+    for job, (live, _) in stopped.items():
+        j = desk.book.jobs[job]
+        assert j.stopped and not j.link_lives and len([x for x in w.live if x[0] == job]) == live
+    assert desk.log.verify()
+    desk.close()
+    w.desk().close()
