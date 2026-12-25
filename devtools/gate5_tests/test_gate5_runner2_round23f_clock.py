@@ -5,6 +5,7 @@ import json
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 TESTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(TESTS.parents[1] / "deploy/gate5"))
@@ -38,10 +39,11 @@ class AheadForOneCommand(operator.Sitting):
         self.clock_ahead = 0
         self.production.wait(minutes=5)
         self.assertEqual(self.state(), (7, False))
-        self.assertEqual(self.close("merge", self.close_file("merge")), WHICH)
+        heard, real = [], sr.refused_with
+        with patch.object(sr, "refused_with", lambda code, more: (heard.append(more), real(code, more))[1]):
+            self.assertEqual(self.close("merge", self.close_file("merge")), WHICH)
+        rows = heard[-1]
         self.assertEqual(self.state(), (7, False))
-        run = sr.open_run(self.run, self.plan)[0]
-        rows = said(dt.datetime.fromisoformat(run.chain[-1]["at"]), sr.limits_of(run), self.production.at)[1]
         self.assertEqual([r["if_you_wait"] for r in rows[3:]], ["closed-configuration must be closed within 6 hours of the last full comparison"])
         until = dt.datetime.fromisoformat(rows[2]["wait_until"]["utc"].replace("Z", "+00:00"))
         self.production.at = until
