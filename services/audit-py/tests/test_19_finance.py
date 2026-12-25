@@ -79,6 +79,11 @@ def test_a_200_that_cannot_be_read_is_never_a_yes(call, raw):
 
 
 @pytest.mark.parametrize("call", CALLS)
+def test_an_answer_without_end_is_cut_off(call):
+    assert says(call, 200, {"more": "x" * F.ANSWER_MAX}) == (Silent, "TOO_LONG")
+
+
+@pytest.mark.parametrize("call", CALLS)
 @pytest.mark.parametrize("status", [400, 401, 403, 404, 405, 408, 413, 415, 429, 431])
 def test_a_wrong_setting_says_nothing_about_money(call, status):
     want = (Silent, f"FINANCE_ANSWERS_{status}")
