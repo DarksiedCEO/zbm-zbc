@@ -2211,25 +2211,33 @@ class RegistryLock:
     def __enter__(self):
         reg = registry_dir()
         self.fd = None
-        if self.create and not exists(reg):
-            need(keystore().get_registry(registry_id()) is None, 'EVIDENCE_REGISTRY_MISSING')  # round 22 (L9): never an empty one in the place of one that was moved away
-        if self.create:
+        if not exists(reg):
+            if not self.create:
+                return self  # round 7 (status): nothing to lock and nothing created; registry_state reads the anchor
+            # Round 23 (N22, rt-splitsecond race_first_claim): there is nothing of the registry to lock yet, so whether there is one, and whether the key store knows
+            # one, is asked under a lock on the directory it is made in: the first claim of another run is not seen half done.
+            above = self.locked(reg.parent)
             try:
-                os.mkdir(reg, 0o700)
-            except FileExistsError:
-                pass
-        elif not exists(reg):
-            return self  # round 7 (status): nothing to lock and nothing created; registry_state reads the anchor
+                if not exists(reg):
+                    need(keystore().get_registry(registry_id()) is None, 'EVIDENCE_REGISTRY_MISSING')  # round 22 (L9): never an empty one in the place of one that was moved away
+                    os.mkdir(reg, 0o700)
+            finally:
+                os.close(above)
         need(is_kind(reg, stat.S_ISDIR), 'EVIDENCE_REGISTRY')
-        self.fd = os.open(reg, os.O_RDONLY | os.O_DIRECTORY)
+        self.fd = self.locked(reg)
+        return self
+    @staticmethod
+    def locked(d):
+        """A descriptor of the directory that holds an exclusive lock on it."""
+        fd = os.open(d, os.O_RDONLY | os.O_DIRECTORY)
         deadline = time.monotonic() + REGISTRY_LOCK_WAIT_SECONDS
         while True:
             try:
-                fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                return self
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return fd
             except BlockingIOError:
                 if time.monotonic() >= deadline:
-                    os.close(self.fd)
+                    os.close(fd)
                     raise Refused('EVIDENCE_REGISTRY_BUSY') from None
                 time.sleep(0.05)
     def __exit__(self, *exc):
@@ -2294,11 +2302,13 @@ def registry_state(ks, heal=True):
     if total > a_n and heal:
         try:
             anchor_registry(ks, total, h)
-        except Refused:
+        except (Refused, OSError):
             pass  # still at most one past the anchor: claim_evidence adds no second one
     return markers, total, h, a_n
 
 def anchor_registry(ks, total, h):
+    if total == 1:  # round 23 (N18, rt-blackout q3): before the key store first knows a registry, the entry of its directory is on disk too, whoever made it
+        fsync_dir(registry_dir().parent)
     ks.set_registry(registry_id(), '%d:%s' % (total, h))
 
 def evidence_claims(ks):
