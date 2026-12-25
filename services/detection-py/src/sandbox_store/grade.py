@@ -45,7 +45,7 @@ DETECTED = MappingProxyType({
 EXPECTED_MISSES = MappingProxyType({
     "menu_item_to_unpublished_collection": (
         "the catalog read has no collection publication state: Shopify's Collection has no onlineStoreUrl, and the "
-        "publish state needs read_publications, which the PROPOSED ADR 0020 amendment does not ask for (Lane A "
+        "publish state needs read_publications, which the ADR 0020 amendment of Dec 25 2026 does not ask for (Lane A "
         "question Q-A2); BSF-2 sees only an EMPTY linked collection, and this one has products"),
     "collection_lists_unpublished_product": (
         "the catalog read keeps no collection membership, and BSF-3/BSF-4 look only at products a link can open; "

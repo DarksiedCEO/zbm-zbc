@@ -11,7 +11,7 @@ Rules:
     orders query of orders_query.py: main's text plus only the field groups whose switches are on) and the token
     exchange;
     the granted scopes are checked before any order is read, and a credential with a write scope or any scope beyond
-    ``read_orders`` / ``read_all_orders`` is refused. A session built with ``catalog_reads=True`` (the PROPOSED ADR
+    ``read_orders`` / ``read_all_orders`` is refused. A session built with ``catalog_reads=True`` (the accepted ADR
     0020 amendment, off by default) also allows, and then requires, ``read_products`` and
     ``read_online_store_navigation``, and may send the three catalog query constants; write scopes stay refused;
   - bounded: per-response size cap, per-request timeout within the deadline, at most ``max_throttle_retries`` waits
@@ -45,7 +45,7 @@ from .typed_link import drop_addresses, own_hosts
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 ALLOWED_SCOPES = frozenset({"read_orders", "read_all_orders"})
 REQUIRED_SCOPES = frozenset({"read_orders"})
-# docs/adr/0020-amendment-draft-read-catalog.md (PROPOSED): only for a session with catalog reads switched on.
+# docs/adr/0020-amendment-draft-read-catalog.md: only for a session with catalog reads switched on.
 CATALOG_SCOPES = frozenset({"read_products", "read_online_store_navigation"})
 READ_ORDERS_WINDOW_DAYS = 60            # S10: read_orders alone covers orders created in the last 60 days
 MIN_THROTTLE_WAIT_S = 1.0               # S7: "The recommended backoff time is one second"
@@ -136,6 +136,14 @@ class OrdersRead:
     # Only for a read of more than one step: from when to when it was read, and whether what changed was seen.
     over_time: Optional[dict] = None
     shop_timezone: Optional[str] = None                 # as Shopify gives it, unchecked; None: not asked, or refused
+
+
+@dataclass(frozen=True)
+class OrderSample:
+    """A few orders of the window, for the answer before anybody pays (service.measure). Used and dropped."""
+    orders: list                       # list[m.OrderNode], each once
+    points_per_order: Optional[float]  # what Shopify charged for one, on average; None: there was none
+    fields_refused: tuple              # as in OrdersRead
 
 
 def _free_share(cost: Optional[m.Cost]) -> float:
@@ -447,6 +455,31 @@ class ShopifySession:
                           fields_refused=tuple(sorted(set(given_up) & set(oq.AUDIT_GROUPS))), over_time=over_time,
                           shop_timezone=self.shop_timezone)
 
+    def sample_orders(self, *, now: datetime, lookback_days: int, count: int, most: int, max_cost_points: float,
+                      shipping_fee: bool = False, with_customer: bool = False) -> OrderSample:
+        """``most`` of the window's ``count`` orders, one a page and spread over the window's days, or all of them when
+        there are no more: asked exactly as the read will ask, for what Shopify refuses, what an order of this store
+        costs, and whether it is one. ``preflight`` must have run."""
+        asked = oq.groups_for_switches(shipping_fee=shipping_fee, customer=with_customer, audit=True)
+        start, _, _ = self._window(now, lookback_days)
+        since = f"created_at:>='{_instant(start)}'"
+        places = most if count > most else 1
+        nodes, refused, before = {}, set(), self.stats.cost_points
+        brought = 0
+        for k in range(places):
+            q = since if k == 0 else f"{since} created_at:<='{_instant(now - (now - start) * k / places)}'"
+            read = _unkept(now)
+            read.part(ORDERS).size = 1
+            self._read_order_pages(read, ORDERS, q, asked - refused, max_orders=1 if places > 1 else most,
+                                   max_cost_points=max_cost_points, max_pages=2 * most)
+            refused |= set(read.notes.get("given_up", {}))
+            found = _order_nodes(read)
+            brought += len(found)
+            nodes |= {n.legacyResourceId: n for n in found}
+        points = (self.stats.cost_points - before) / brought if brought else None
+        return OrderSample(orders=list(nodes.values()), points_per_order=points,
+                           fields_refused=tuple(sorted(refused & set(oq.AUDIT_GROUPS))))
+
     @property
     def _sees_all_orders(self) -> bool:
         return "read_all_orders" in self.stats.granted_scopes
@@ -635,7 +668,7 @@ class ShopifySession:
             return safe, None
         return m.ORDERS_PAGE_SIZE, safe
 
-    # ---- catalog and navigation (PROPOSED amendment; only with catalog_reads) -------------------------------
+    # ---- catalog and navigation (ADR 0020 section 4; only with catalog_reads) ------------------------------
 
     def _read_connection(self, query: str, model, field_name: str, *, page_size: int, max_items: int,
                          max_cost_points: float, max_pages: int = 1000,
@@ -766,8 +799,8 @@ def _parse(model, raw, *, dumped: bool = False):
 def check_scopes(granted: set, *, catalog: bool = False) -> None:
     """Refuse anything but the minimum read scopes (ADR 0020 section 4).
 
-    ``catalog`` False (the default, and the only mode ADR 0020 approves): exactly the order scopes. ``catalog`` True
-    (PROPOSED amendment, switched on per connection and globally): the order scopes plus ``read_products`` and
+    ``catalog`` False (the default): exactly the order scopes. ``catalog`` True
+    (amended Dec 25 2026; switched on per connection and globally): the order scopes plus ``read_products`` and
     ``read_online_store_navigation``, both required. A ``write_`` scope is refused in both modes, before anything
     else."""
     if any(s.startswith("write_") for s in granted):

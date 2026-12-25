@@ -43,6 +43,13 @@ def test_no_document_still_calls_the_catalog_amendment_a_proposal():
         for hit in re.finditer(re.escape(AMENDMENT), text):
             if stale.search(text[max(0, hit.start() - 90):hit.end() + 90]):
                 found.append(str(path.relative_to(ROOT)))
+    for folder in ("detection-py/src", "orchestrator-go/internal"):         # nor does a comment in the code
+        for path in sorted((ROOT / "services" / folder).rglob("*")):
+            if path.suffix in (".py", ".go") and re.search(
+                    r"PROPOSED[^.]{0,30}catalog|catalog[^.]{0,40}PROPOSED|PROPOSED amendment|"
+                    r"read-catalog.md\W+PROPOSED",
+                    words(path)):
+                found.append(str(path.relative_to(ROOT)))
     assert found == []
 
 

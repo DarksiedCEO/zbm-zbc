@@ -462,7 +462,7 @@ func (o *Orchestrator) RunFullScan(ctx context.Context, req ScanRequest) (*ScanR
 	}
 
 	// Lane A (docs/rr/broken-store-flows.md): a store snapshot that carries
-	// a catalog (PROPOSED ADR 0020 amendment, off by default) also runs the
+	// a catalog (ADR 0020 amendment, off by default) also runs the
 	// broken-store-flows agent on it, as one request (not batched: links are
 	// checked against the whole catalog). Without a catalog the agent does
 	// not run at all, so fixture scans and catalog-less store scans run the

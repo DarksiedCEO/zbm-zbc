@@ -71,6 +71,19 @@ def sales(n: int, *, days: float = 59.0, at: datetime = NOW, unpaid: int = 25, s
                  codes=2 if k % stacked == 1 else 0, **more) for k in range(1, n + 1)]
 
 
+# One product and one menu link: the least a store must have for an audit (service.measure).
+GOODS = {
+    "products": [{"legacyResourceId": "1", "handle": "mug", "status": "ACTIVE",
+                  "onlineStoreUrl": "https://acme-store.myshopify.com/products/mug", "variants": {
+                      "pageInfo": {"hasNextPage": False}, "nodes": [
+                          {"legacyResourceId": "11", "availableForSale": True, "price": "9.00",
+                           "inventoryPolicy": "DENY"}]}}],
+    "collections": [],
+    "menus": [{"handle": "main", "items": [{"id": "gid://shopify/MenuItem/1", "title": "Mug", "type": "PRODUCT",
+                                            "resourceId": "gid://shopify/Product/1", "url": "/products/mug",
+                                            "items": []}]}]}
+
+
 @dataclass
 class Metered(FakeShopify):
     orders: list[Sale]

@@ -38,7 +38,7 @@ type StoreSnapshot struct {
 	Coverage   json.RawMessage `json:"coverage"`
 	// Catalog is the store's minimised catalog and navigation (Lane A,
 	// docs/rr/broken-store-flows.md), present only when detection-py read
-	// it (the PROPOSED ADR 0020 catalog amendment, off by default). The
+	// it (the ADR 0020 catalog amendment, off by default). The
 	// orchestrator does not interpret it: it is passed, unchanged, to
 	// /agents/broken-store-flows/detect, which validates it.
 	Catalog json.RawMessage `json:"catalog,omitempty"`

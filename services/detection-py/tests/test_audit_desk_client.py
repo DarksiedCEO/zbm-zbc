@@ -16,6 +16,7 @@ from fastapi.testclient import TestClient
 import api as shared
 import svc_identity
 from _counting_shopify import CountingShopify
+from _metered_shopify import GOODS
 from _report_html_fx import make_scan
 from _store_fakes import (
     NOW, TOKEN, AllowCompliance, Clock, MemoryLedger, conn, order, write_connections, write_secret)
@@ -49,7 +50,7 @@ def shop_of(folder, secret, **budget) -> dict:
 
 
 def a_shop(orders) -> CountingShopify:
-    return CountingShopify(orders=orders, scopes=RIGHTS)
+    return CountingShopify(orders=orders, scopes=RIGHTS, catalogs={"acme-store": GOODS})
 
 
 @pytest.fixture

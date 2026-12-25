@@ -1,4 +1,4 @@
-"""Lane A: the read-only catalog/navigation read path (docs/adr/0020-amendment-draft-read-catalog.md, PROPOSED).
+"""Lane A: the read-only catalog/navigation read path (docs/adr/0020-amendment-draft-read-catalog.md).
 
 Fake GraphQL only (tests/_store_fakes.py FakeShopify, catalog fixtures in tests/fixtures/): no network, no clock.
 What is pinned here: catalog reads are OFF unless BOTH switches are on; with them off nothing changes (the token
