@@ -150,7 +150,7 @@ def refused(signs=(), **kw):
     ({}, ()), ({"money_or_goods": True}, ("bought", "hidden_sponsorship")),
     ({"money_or_goods": True, "disclosed_on_the_page": True}, ("bought", "hidden_sponsorship")),
     ({"money_or_goods": True, "marked_sponsored": True}, ("bought", "hidden_sponsorship")),
-    ({"money_or_goods": True, "disclosed_on_the_page": True, "marked_sponsored": True}, ()),
+    ({"money_or_goods": True, "disclosed_on_the_page": True, "marked_sponsored": True}, ("bought",)),
     ({"in_return": True}, ("exchange",)), ({"site_in_a_network": True}, ("network",)),
     ({"signs": ("sells links",)}, ("network",)), ({"in_bulk_or_by_program": True}, ("spam",)),
     ({"comment_forum_or_profile": True}, ("spam",)), ({"anchor": "best plumber Las Vegas"}, ("exact_match",)),

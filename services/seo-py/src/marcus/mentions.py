@@ -43,6 +43,7 @@ class Citation:
     verdict: str                       # citation_audit.VERDICTS
     differences: tuple[str, ...]
     proposed: dict[str, object]        # the owner's own values, for him to approve
+    status_said: str | None            # open or closed as the entry itself says it; None: nobody read it
     proof: Proof
 
 
@@ -118,7 +119,8 @@ def citations(sites: Sites, client: Client, record: dict, competitors: Iterable[
                 other += 1
                 continue
             his[t.page.domain] = his.get(t.page.domain, 0) + 1
-            found.append(Citation(t.page, v.verdict, tuple(v.differences), dict(v.proposed), t.proof))
+            found.append(Citation(t.page, v.verdict, tuple(v.differences), dict(v.proposed),
+                                  text.clean(x.get("status")).text or None, t.proof))
     named = {t.page.domain for t in sites.store.texts() if any(
         _name_line(n) in _name_line(f"{t.title.text} | {t.body.text}") for n in client.names)}
     missing = tuple((d, tuple(sorted(by)), proof) for d, (by, proof) in sorted(listed.items())

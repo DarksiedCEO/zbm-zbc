@@ -48,7 +48,7 @@ contractor contractors emergency licensed trusted leading quality hire number on
 """.split())
 
 REFUSED = MappingProxyType({
-    "bought": "a link given for money or goods, unless it is an open sponsorship marked as one",
+    "bought": "a link given for money or goods, open or hidden",
     "network": "a link from a network of sites run to give links, or from a site with seller signs",
     "exchange": "a link given in return for a link",
     "spam": "links placed in bulk, by a program, or in comments, forums and profiles",
@@ -289,8 +289,10 @@ def refusals(proposal: Proposal, client: Client, seller_signs: tuple[str, ...]) 
     on every link: an empty answer is no approval."""
     p, hit = proposal, set()
     asked = [f.name for f in fields(p) if f.name not in ("anchor", "disclosed_on_the_page", "marked_sponsored")]
-    if p.money_or_goods is True and not (p.disclosed_on_the_page is True and p.marked_sponsored is True):
-        hit |= {"bought", "hidden_sponsorship"}
+    if p.money_or_goods is True:
+        hit.add("bought")
+        if not (p.disclosed_on_the_page is True and p.marked_sponsored is True):
+            hit.add("hidden_sponsorship")
     if any(type(getattr(p, name)) is not bool for name in asked):
         hit.add("not_answered")
     if p.in_return is True:

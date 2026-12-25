@@ -10,7 +10,8 @@ Fit: the words of the link itself (its anchor and the address it points to) must
 and a page of his that we read must speak of that service. What the page around the link is about is not enough: a page
 of plumbing links with a dead link on water softeners says nothing for a client who does not sell them. Words that
 neither the service nor the client's area explains are listed: a person looks at them before anything is offered.
-A dead link to the client's own site is his to repair at home; nobody has to be asked.
+A sponsored link is left out: to take its place would be to buy one. A dead link to the client's own site is his to
+repair at home; nobody has to be asked, and a directory that calls him closed does not make his pages gone.
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ from datetime import date
 
 import nap
 from marcus import text
+from marcus.kinds import kind
 from marcus.sites import Client, Sites, generic
 from marcus.store import Link, PageText, Proof, TargetCheck
 
@@ -143,10 +145,10 @@ def find(sites: Sites, client: Client, competitors: Iterable[str]) -> Replacemen
     pages = _own_pages(sites, client)
     fits, no_fit, own = [], [], []
     for x in sorted(sites.store.all_links(), key=lambda x: (x.page.key, x.target.key)):
-        broken = dead.get(x.target.key) or closed.get(x.target.domain)
+        broken = dead.get(x.target.key) or (closed.get(x.target.domain) if x.target.domain != client.domain else None)
         if broken is None or x.gone_on is not None or x.page.domain in (x.target.domain, client.domain) or \
                 x.page.domain in rivals or all(s.place == "comment" for s in x.latest) or \
-                sites.seller_signs(x.page.domain):
+                kind(x).name == "sponsorship" or sites.seller_signs(x.page.domain):
             continue
         if x.target.domain == client.domain:
             own.append((x, broken))

@@ -99,6 +99,11 @@ def test_an_unknown_kind_gets_no_advice_and_a_title_that_gives_orders_no_theme()
     assert (p.kind, p.how_to_copy, p.themes) == ("not known", None, ())
 
 
+def test_a_sponsorship_is_shown_but_never_a_play_to_copy():
+    (p,) = book(mh.look(mh.page("https://a.example.org/sponsors", LINK))).plays
+    assert (p.kind, p.how_to_copy) == ("sponsorship", None)
+
+
 def test_the_client_has_no_playbook_against_himself():
     with pytest.raises(ValueError):
         playbook.read(Sites(mh.store()), CLIENT, mh.CLIENT)

@@ -23,6 +23,7 @@ MOST_ROWS = 20
 NO_PROMISE = ("These are chances to earn links, in the order we would work on them. We promise no ranking, no traffic "
               "and no answer from any site. Nobody has been contacted.")
 NOT_DONE = "A link counts as won only after a later look has seen it."
+NOT_COPIED = "We buy no links, so we do not copy this."
 WITHHELD_PATH = "(rest of the address withheld)"
 
 
@@ -95,6 +96,10 @@ def _proof(p: Proof) -> str:
     return f"seen {p.seen_on.isoformat()}, {client_report.md(p.source)} {client_report.md_code(p.dataset)}{kept}"
 
 
+def _said(c: mentions.Citation) -> str:
+    return f"; the entry itself says: {shown(c.status_said)}" if "status" in c.differences and c.status_said else ""
+
+
 def _more(rows: list[str], total: int) -> list[str]:
     return [*rows, *([f"- and {total - MOST_ROWS} more, not shown here"] if total > MOST_ROWS else []), ""]
 
@@ -117,12 +122,12 @@ def markdown(s: Section) -> str:
                      len(s.gap.refused))
     out += ["### How your competitors earned links", ""]
     for b in s.playbooks:
-        good = [p for p in b.plays if p.how_to_copy is not None][:5]
+        good = [p for p in b.plays if p.how_to_copy is not None or p.kind == "sponsorship"][:5]
         out += [f"**{code(b.competitor)}**", ""]
         for p in good:
             when = "at a time we do not know" if p.month == playbook.UNDATED else f"in {p.month}"
             theme = f"; shared subject: {', '.join(shown(t) for t in p.themes)}" if p.themes else ""
-            out.append(f"- {len(p.sites)} {p.kind} site(s) {when}{theme}. {p.how_to_copy}")
+            out.append(f"- {len(p.sites)} {p.kind} site(s) {when}{theme}. {p.how_to_copy or NOT_COPIED}")
             url, d, proof = p.links[0]
             out.append(f"  - For example {shown_address(url)} ({md(d.note)}), {_proof(proof)}")
         out += [*([] if good else ["- nothing we can explain yet"]), ""]
@@ -133,6 +138,7 @@ def markdown(s: Section) -> str:
         rows.append(f"- {shown_address(x.link.page.url)} has a link that {md(x.broken.why)}. It was about "
                     f"{md(x.service)}; your page {shown_address(x.client_page.url)} covers that.")
         rows.append(f"  - Proof: {_proof(x.link.proof)}; the lost page: {shown_address(x.link.target.url)}")
+        rows += [f"  - Shown by {shown_address(url)}, {_proof(p)}" for url, p in x.broken.proofs]
         if x.unexplained:
             rows.append(f"  - Check first, the link also says: {', '.join(shown(w) for w in x.unexplained[:10])}")
     out += _more(rows or ["- none that fits what you offer"], len(r.fits))
@@ -146,9 +152,12 @@ def markdown(s: Section) -> str:
     out += ["### Your entries in directories", ""]
     c = s.citations
     wrong = [x for x in c.found if x.verdict != "correct"]
-    out += [f"Entries read: {len(c.found)}, correct: {len(c.found) - len(wrong)}.", ""]
+    out += [f"Entries read: {len(c.found)}, correct in what we could compare: {len(c.found) - len(wrong)}.", ""]
+    if silent := sum(x.status_said is None for x in c.found):
+        out += [f"For {silent} of them we did not read whether the entry is marked open or closed.", ""]
     out += _more([f"- {shown_address(x.page.url)}: {md(x.verdict.replace('_', ' '))}; differs in "
-                  f"{md(', '.join(x.differences) or 'nothing we can compare')} ({_proof(x.proof)})"
+                  f"{md(', '.join(x.differences) or 'nothing we can compare')}"
+                  f"{_said(x)} ({_proof(x.proof)})"
                   for x in wrong[:MOST_ROWS]], len(wrong))
     out += _more([f"- {code(d)} lists {len(by)} of your competitors; we read no entry of yours there; check before "
                   f"asking ({_proof(p)})" for d, by, p in c.missing[:MOST_ROWS]], len(c.missing))

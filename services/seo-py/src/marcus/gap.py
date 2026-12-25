@@ -9,7 +9,8 @@ any source. Ranked by four parts, each 0 to 1 with its reason:
   winning    how open this kind of page is to a new entry, more competitors, and how fresh the sighting is
 
 The order is ours: it sorts work, it predicts no ranking and no answer. A part that is not known counts as 0 in the
-order and is shown as not known. Sites with seller signs are not opportunities: they are listed as refused, with why.
+order and is shown as not known. Sites with seller signs, and sites whose known links to the competitors are all
+sponsorships, are not opportunities: they are listed as refused, with why.
 """
 
 from __future__ import annotations
@@ -25,9 +26,10 @@ from marcus.store import Count, Link, Proof, Referrer
 
 MIN_COMPETITORS = 2
 WEIGHTS = {"relevance": 0.4, "standing": 0.2, "local": 0.2, "winning": 0.2}
-OPEN = {"directory": 0.8, "resource": 0.6, "sponsorship": 0.5, "news": 0.3, "guest": 0.3, "unclear": 0.3,
+OPEN = {"directory": 0.8, "resource": 0.6, "sponsorship": 0.0, "news": 0.3, "guest": 0.3, "unclear": 0.3,
         "not known": 0.2}
 STALE_DAYS = 180
+SPONSORED = "its links to your competitors read as sponsorships, and we buy no links"
 
 
 @dataclass(frozen=True)
@@ -86,6 +88,8 @@ def find(sites: Sites, client: Client, competitors: Iterable[str]) -> Gap:
             continue
         if signs := sites.seller_signs(d):
             refused.append(RefusedSite(d, signs))
+        elif {kind(x).name for r in by.values() for x in r.links} == {"sponsorship"}:
+            refused.append(RefusedSite(d, (SPONSORED,)))
         else:
             good.append(_judge(sites, client, d, by))
     return Gap(tuple(sorted(good, key=lambda o: (-o.score, o.domain))), tuple(refused), counts, own)

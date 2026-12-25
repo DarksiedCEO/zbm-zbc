@@ -78,7 +78,7 @@ def test_a_client_page_that_is_gone_is_not_offered():
 
 @pytest.mark.parametrize("page", [
     source(url="https://rival-a.test/links"), source(url="https://old.example.net/links"),
-    source(url="https://desert-sky.test/links"), source(place="comment"),
+    source(url="https://desert-sky.test/links"), source(place="comment"), source(rel=["sponsored"]),
     mh.page("https://help.example.org/r", mh.link(DEAD, "Drain cleaning"), title="Buy backlinks")])
 def test_pages_of_rivals_sellers_the_same_site_and_comments_are_left_out(page):
     r = run(page, OWN)
@@ -89,6 +89,13 @@ def test_a_dead_link_to_the_clients_own_site_is_repaired_at_home():
     href = "https://desert-sky.test/old"
     r = run(source(href=href), OWN, checks=[check(on=d, url=href) for d in ("2026-12-01", "2026-12-10")])
     assert (r.fits, len(r.own)) == ((), 1)
+
+
+def test_two_directories_that_call_the_client_closed_do_not_make_his_pages_gone():
+    his = "https://desert-sky.test/"
+    entries = [mh.page(f"https://{d}.test/x", listings=[{"name": "Desert Sky", "website": his, "status":
+                                                         "permanently_closed"}]) for d in ("one", "two")]
+    assert run(source(href=his), *entries, checks=()).own == ()
 
 
 SHUT = "https://joes-drains.example.com/"

@@ -43,7 +43,7 @@ def test_every_part_shows_its_proof_source_and_date():
                   "Arachne crawl `crawl-2026-12-20`, kept page abababababab",
                   "`seller.test`: its own pages offer links", "It was about drain cleaning",
                   "Check first, the link also says: guide", "`https://town.test/story`: your name and your phone",
-                  "Entries read: 1, correct: 0.", "wrong phone; differs in phone",
+                  "Entries read: 1, correct in what we could compare: 0.", "wrong phone; differs in phone",
                 "`example.org` lists 2 of your competitors", "| 12 | 1 |", "Whether a business has closed: no"):
         assert words in m, words
     assert m == shown(full())
@@ -62,6 +62,27 @@ def test_an_export_about_a_rival_only_names_no_gap():
                    for d in (mh.A, mh.B)))
     m = shown(report.build(s, CLIENT, RECORD, [mh.A, mh.B]))
     assert "we name no gap" in m and "example.org` links to" not in m
+
+
+def test_closed_says_only_what_a_source_shows():
+    shut = [{"name": "Joe", "website": "https://joe.test/", "status": "permanently_closed"}]
+    m = shown(section(
+        mh.page("https://help.example.org/links", mh.link("https://joe.test/", "Joe: drain cleaning")),
+        mh.page("https://desert-sky.test/drains", title="Drain cleaning"),
+        mh.page("https://one.test/joe", listings=shut), mh.page("https://two.test/joe", listings=shut),
+        mh.page("https://list.test/x", listings=[entry(status="temporarily_closed")]),
+        mh.page("https://list2.test/x", listings=[entry()])))
+    assert "listed as permanently closed by one.test and two.test" in re.sub("`", "", m)
+    assert "Shown by `https://one.test/joe`, seen 2026-12-19, Arachne crawl" in m
+    assert "the entry itself says: temporarily" in m
+    assert "For 1 of them we did not read whether the entry is marked open or closed" in m
+    assert "Whether a business has closed" not in m
+
+
+def test_a_competitors_sponsorship_is_named_and_not_copied():
+    m = shown(section(mh.page("https://a.example.org/sponsors", mh.link("https://rival-a.test/"))))
+    assert "1 sponsorship site(s)" in m and "We buy no links, so we do not copy this" in m
+    assert "a link given for money or goods, open or hidden" in m and "Support a local cause" not in m
 
 
 def test_no_promise_and_never_all_links():

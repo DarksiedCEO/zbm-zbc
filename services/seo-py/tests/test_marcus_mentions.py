@@ -75,6 +75,12 @@ def test_listings_are_judged_by_the_services_own_rules():
     assert next(x for x in c.found if x.page.domain == "two.test").proposed == {"phone": RECORD["phone"]}
 
 
+def test_an_entry_keeps_the_status_its_source_shows_and_no_other():
+    c = cited(at("one.test", entry(status="temporarily_closed")), at("two.test", entry(status=None)))
+    assert {x.page.domain: (x.verdict, x.status_said) for x in c.found} == {
+        "one.test": ("closed_listing", "temporarily_closed"), "two.test": ("correct", None)}
+
+
 def test_a_namesake_elsewhere_is_another_business():
     c = cited(at("one.test", entry(street="9 Elm St", city="Reno", zip="89501", phone="(775) 555-0100", website=None)))
     assert (c.found, c.other_business) == ((), 1)

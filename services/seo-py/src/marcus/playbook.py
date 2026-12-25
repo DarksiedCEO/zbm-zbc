@@ -26,10 +26,10 @@ from marcus.store import Count, Link, Proof
 CAMPAIGN = 3
 THEMES = 3
 UNDATED = "undated"
+# no entry for a sponsorship: we buy no links, open or hidden
 COPY = {
     "news": "Give local reporters a true story of your own: a fact, a figure or an event they can check.",
     "directory": "Ask for your own entry, with the same name, address and phone as everywhere else.",
-    "sponsorship": "Support a local cause you would support anyway; the page says so and marks the link as sponsored.",
     "guest": "Offer one site a text only you can write, under your name; never the same text to many sites.",
     "resource": "Offer the page's keeper the one page of yours that helps his readers.",
 }
@@ -58,7 +58,7 @@ class Play:
     sites: tuple[str, ...]
     campaign: bool
     themes: tuple[str, ...]            # words that several of the pages share
-    how_to_copy: str | None            # None when we do not know what kind of link it is
+    how_to_copy: str | None            # None: a sponsorship, or a kind we do not know
     links: tuple[tuple[str, Dating, Proof], ...]
 
 

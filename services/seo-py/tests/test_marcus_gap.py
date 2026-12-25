@@ -125,6 +125,13 @@ def test_a_link_farm_posing_as_news_is_refused_with_its_reason(page, words):
     assert names(g) == [] and g.refused[0].domain == "example.com" and words in g.refused[0].why[0]
 
 
+def test_a_site_whose_links_are_sponsorships_is_refused_because_we_buy_none():
+    g = run(both("https://club.example.com/our-sponsors", title="Our sponsors"))
+    assert names(g) == [] and "we buy no links" in g.refused[0].why[0]
+    open_page = both("https://club.example.com/directory", title="Club directory")
+    assert names(run(both("https://club.example.com/our-sponsors", title="Our sponsors"), open_page)) == ["example.com"]
+
+
 def test_ordinary_words_do_not_make_a_seller():
     g = run(mh.page("https://a.example.com/news/", *(mh.link(f"https://rival-{x}.test/", "Visit website")
                                                      for x in "abc"), title="Where to buy cheap pipes; order links in "
