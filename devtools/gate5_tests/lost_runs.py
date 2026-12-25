@@ -13,7 +13,8 @@ LOST_RUNS = (  # (what happens, the test that shows it)
      "test_gate5_runner2_round21_looks.OneFault.test_secret_provision"),
     ("The key store takes that head, does not say so, and does not show it when asked four more times over 3.5 seconds (all within 30 seconds).",
      "test_gate5_runner2_round20_ends.HeadAnswer.test_with_and_without_an_answer"),
-    ("secret-provision: anything that ends the writer after GO before it is done; or, between its record and GO (a few milliseconds), a kill, a run directory "
+    ("secret-provision: anything that ends the writer after GO before it is done; or, between its last answer before the record and GO (one write to the key store "
+     "and a few milliseconds), the end of the writer, a kill, a run directory "
      "that cannot be looked at for 2 seconds, or a removal of the prepared bytes or a directory sync that fails four times in 3.5 seconds. The writer starts once per project, "
      "whatever happened (R6-Q1).", "test_gate5_runner2_round21_looks.Looks.test_the_sync_of_the_begin_record"),
     ("compliance-commission: the one-shot was started and did not print COMMISSIONED_CLOSED (the Ledger did not answer, the service was stopped). Its store is no "

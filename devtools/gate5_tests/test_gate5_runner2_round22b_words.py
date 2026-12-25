@@ -200,6 +200,7 @@ PROGRAMS = {
         **dict.fromkeys((
             "'WRITER_PREFLIGHT_NOTHING_BEGUN:' + str(rc)",
         ), NUMBER),
+        "'WRITER_PREFLIGHT_NOTHING_BEGUN:' + why": "one of the two literals of WriterQuestion.ask",
         **dict.fromkeys((
             "json.dumps(line)",
         ), LINES),

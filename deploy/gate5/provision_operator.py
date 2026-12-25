@@ -236,13 +236,13 @@ def execute_latched(binding,state_path,read,write,prompt,generate,ready_fd,go_fd
         say('WARNING: until this writer ends, change NO variable of these services in the Railway dashboard or with '
             'another CLI: the CLI has no compare-and-set, so a concurrent set of a name the writer writes would be '
             'overwritten without notice.')
-    os.write(ready_fd,('READY %d\n'%len(changes)).encode());os.close(ready_fd)
-    got=b''
-    while len(got)<3:
-        chunk=os.read(go_fd,3-len(got))
-        if not chunk:break
-        got+=chunk
-    os.close(go_fd)
+    os.write(ready_fd,('READY %d\n'%len(changes)).encode())
+    # Round 23 (N17): until GO the runner may ask whether this writer still lives: ASK 1, ASK 2, ... Each is answered with its own number;
+    # GO counts only as the next whole line after the last answer. Anything else, or a pipe that is closed: no write.
+    asked=0
+    while (got:=_line(go_fd))==b'ASK %d\n'%(asked+1):
+        asked+=1;os.write(ready_fd,b'HERE %d\n'%asked)
+    os.close(ready_fd);os.close(go_fd)
     need(got==b'GO\n')
     path=Path(state_path)
     try:fd=os.open(path,os.O_RDWR|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
@@ -255,6 +255,15 @@ def execute_latched(binding,state_path,read,write,prompt,generate,ready_fd,go_fd
     except BaseException:
         record_the_end(path,state)
         raise Refused('provisioning stopped; inspect names-only record; no automatic retry') from None
+
+def _line(fd):
+    """One line of the runner's, byte by byte (nothing behind it is taken); what there is of it at the end of the pipe or after 16 bytes."""
+    got=b''
+    while len(got)<16 and not got.endswith(b'\n'):
+        chunk=os.read(fd,1)
+        if not chunk:break
+        got+=chunk
+    return got
 
 def _label(slot,new):
     return slot[0]+'.'+slot[1]+(NEW_ENTRY if new else '')

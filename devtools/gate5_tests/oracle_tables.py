@@ -1673,6 +1673,7 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                     'WRITER_STOP_POLL_SECONDS': 0.1,
                     'STOP_DURING_WRITER': 'STOP_DURING_WRITER',
                     'STOP_LOOK_PATIENCE_SECONDS': 2.0,
+                    'WRITER_ANSWER_SECONDS': 5.0,
                     'READY_LINE': {'re': 'READY (0|[1-9][0-9]{0,3})\\n', 'flags': 0},
                     'WRITER_GONE_SECONDS': 2.0,
                     'WRITER_SETTLE_SECONDS': 0.3,

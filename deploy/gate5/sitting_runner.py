@@ -42,7 +42,7 @@ with open(_SELF_PATH, 'rb') as _self_file:
 # Every stdlib module this runner uses is imported here, at the top, before arguments are parsed (round 4: no lazy
 # import, e.g. zoneinfo, can resolve a module after the code manifest was checked).
 import argparse, copy, datetime as dt, errno, fcntl, hashlib, hmac, json, math, re, shutil  # noqa: E402,F401
-import importlib.abc, importlib.util, secrets, signal, stat, subprocess, time, types, unicodedata, uuid  # noqa: E402
+import importlib.abc, importlib.util, secrets, select, signal, stat, subprocess, time, types, unicodedata, uuid  # noqa: E402
 import codecs, contextlib, posixpath, textwrap  # noqa: E402
 from pathlib import Path  # noqa: E402
 from zoneinfo import ZoneInfo  # noqa: E402
@@ -2024,6 +2024,9 @@ class Run:
         name, status, f = r['step'], r['status'], self.d / ('rec-%04d.json' % seq)
         if live:
             still_here(self.d)  # round 22 (K29); a STOP or FAIL is written whatever stands at the path now
+            if _WRITER[0] is not None:
+                self._head_as_it_is()
+                writer_lives()
         self.announced = True  # until it lands
         try:
             self._anchor(seq, rsha, status)  # intent first
@@ -2075,6 +2078,18 @@ class Run:
             halt(self, name, 'RECORD_UNCERTAIN', 'RECORD_LINK_ERROR:' + link_error, revoke=status == 'PASS')
             raise Refused('RECORD_LINK_ERROR_RUN_STOPPED:' + link_error)
 
+    def _may_ask(self):
+        if isinstance(self.ks, MacKeychain):
+            with contextlib.suppress(OSError, ValueError):  # a record is written without a terminal to say it to
+                print(KEYCHAIN_MAY_ASK % self.HEAD_WRITE_SECONDS, file=sys.stderr, flush=True)
+
+    def _head_as_it_is(self):
+        """Round 23 (N17): the head is written with the value it has: whatever the keychain asks for that write it asks now, before the last look at the writer. If it
+        fails, or its end is not known, the head is what it was (there is no other value it could take), and nothing is begun."""
+        self._may_ask()
+        with key_store_deadline(self.HEAD_WRITE_SECONDS):
+            self.ks.set_head(self.m['run_id'], head_value(len(self.chain), self.chain.head_sha, self.chain[-1]['status']))
+
     ANCHOR_RETRY_SECONDS = (0.2, 0.5, 1.0, 2.0, 4.0)
 
     def _anchor(self, seq, rsha, status):
@@ -2083,9 +2098,7 @@ class Run:
         live = status not in ('FAIL', 'STOP')
         if live and _DEADLINE[0] is None:
             # Round 21 (rt-siphon landed): one total for the write and its read-backs, whatever the key store does; a STOP has halt's own.
-            if isinstance(self.ks, MacKeychain):
-                with contextlib.suppress(OSError, ValueError):  # a record is written without a terminal to say it to
-                    print(KEYCHAIN_MAY_ASK % self.HEAD_WRITE_SECONDS, file=sys.stderr, flush=True)
+            self._may_ask()
             with key_store_deadline(self.HEAD_SECONDS):
                 return self._anchor(seq, rsha, status)
         for delay in (*(() if live else self.ANCHOR_RETRY_SECONDS), None):
@@ -5622,6 +5635,7 @@ def latch_onetime(run, name):
     """Create the latch if it is free, then READ IT BACK (round 21, rt-splitsecond J30: between a look and the create another run can
     take it): the run id it holds now. create_onetime never replaces an item, so whoever reads its own id holds it for good."""
     if onetime_holder(run, name) is None:
+        writer_lives()  # round 23 (N17): after the reads, so that a password the keychain asks for is given by then
         run.ks.create_onetime(onetime_id(run, name), run.m['run_id'])
     return onetime_holder(run, name)
 
@@ -6693,6 +6707,44 @@ def _wait_watching_stop(p, timeout, stop_dir):
             if time.monotonic() >= deadline:
                 raise
 
+# Round 23 (N17, rt-blackout q1_ready_window): READY says that the writer lived then. Right before the one-time latch and right before the head that names the record the
+# runner asks it once more, over the two pipes there are: ASK <number>, and the writer, which waits for GO, answers HERE <number>. Until then nothing is begun.
+WRITER_ANSWER_SECONDS = 5.0
+_WRITER = [None]  # while on_ready runs for a writer that was started: the question to it (WriterQuestion)
+
+def writer_lives():
+    """Refuses, plainly, unless the writer this command started lives and answers now (nothing to ask where none was started)."""
+    if _WRITER[0] is not None:
+        _WRITER[0].ask()
+
+class WriterQuestion:
+    """ASK <number> to the writer, HERE <the same number> from it within WRITER_ANSWER_SECONDS. Anything else on the pipe is no answer: one that came too late
+    for the question before stands there with that question's number."""
+    def __init__(self, p, ready_r, go_w):
+        self.p, self.ready_r, self.go_w, self.n = p, ready_r, go_w, 0
+    def ask(self):
+        self.n += 1
+        want, got, end = b'HERE %d\n' % self.n, b'', time.monotonic() + WRITER_ANSWER_SECONDS
+        if self.p.poll() is not None:
+            raise self.refusal('IT_ENDED_BEFORE_ITS_START')
+        try:
+            os.write(self.go_w, b'ASK %d\n' % self.n)
+        except BrokenPipeError:
+            raise self.refusal('IT_ENDED_BEFORE_ITS_START') from None
+        while got != want:
+            if not select.select([self.ready_r], [], [], max(0.0, end - time.monotonic()))[0]:
+                raise self.refusal('IT_DOES_NOT_ANSWER')
+            chunk = os.read(self.ready_r, len(want) - len(got))
+            if not chunk:
+                raise self.refusal('IT_ENDED_BEFORE_ITS_START')
+            got += chunk
+            need(want.startswith(got), 'WRITER_READY_INVALID')
+    @staticmethod
+    def refusal(why):
+        return refused_with('WRITER_PREFLIGHT_NOTHING_BEGUN:' + why, [{
+            'writer': 'it got no GO and no value was written; the step is not begun',
+            'how': 'give the same command again, in this run (Ctrl-C and Ctrl-Z reach the writer, not the runner). It asks for the hidden values again'}])
+
 READY_LINE = re.compile(rb'READY (0|[1-9][0-9]{0,3})\n')
 
 def group_gone(pid):
@@ -6780,8 +6832,7 @@ def _wait_ready(p, timeout, stop_dir, ready_r, go_w, on_ready, write_seconds=Non
     WRITER_STOP_POLL_SECONDS); the first complete `READY <n>` line runs on_ready (signals blocked) and answers GO.
     Anything else on the pipe refuses WRITER_READY_INVALID (the caller kills the group). Round 15 (rt-blackout
     partial-write-left:3654): READY after the preflight deadline refuses WRITER_TIMEOUT before on_ready (nothing is
-    recorded, no latch, no GO); when GO is answered a new deadline starts: write_seconds(n) for the n planned writes."""
-    import select
+    recorded, no latch, no GO); round 23: while on_ready runs, writer_lives asks this writer; when GO is answered a new deadline starts: write_seconds(n) for the n planned writes."""
     deadline, watch = time.monotonic() + timeout, StopWatch(stop_dir)
     buf, answered = b'', False
     while True:
@@ -6798,7 +6849,11 @@ def _wait_ready(p, timeout, stop_dir, ready_r, go_w, on_ready, write_seconds=Non
                 need(m is not None, 'WRITER_READY_INVALID')
                 need(time.monotonic() < deadline, 'WRITER_TIMEOUT')  # round 15: never record past the deadline
                 n = int(m.group(1))
-                need(on_ready(n) is True, 'WRITER_NOT_RELEASED')
+                _WRITER[0] = WriterQuestion(p, ready_r, go_w)
+                try:
+                    need(on_ready(n) is True, 'WRITER_NOT_RELEASED')
+                finally:
+                    _WRITER[0] = None
                 deadline = time.monotonic() + (write_seconds or writer_write_seconds)(n)  # the write phase's own
                 os.write(go_w, b'GO\n')
                 answered = True

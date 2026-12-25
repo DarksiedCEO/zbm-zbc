@@ -1147,7 +1147,7 @@ This is option A, chosen by the coordinator after Andre's 05:39 PT "Fix all issu
 **secret-provision has no dead end.** Before the UNKNOWN record and the one-time latch, `begin` runs every refusal the
 writer can make from names alone (`WRITER_PRECHECK:<what>`); nothing is consumed by such a refusal. Values-level
 refusals (a malformed caller map or ledger grant, a wrongly typed value after 3 tries) are made by the writer in its
-preflight, before READY: nothing is recorded and the latch stays free. Only a refusal after READY (the full re-read
+preflight, before READY: nothing is recorded and the latch stays free. Only a refusal after GO (the full re-read
 before the first write shows a change, or a write fails) ends the step FAIL with the latch taken. [Round 15 correction
 (rt-inquisitor claim-falsified:1115): this paragraph said values-level refusals came after the latch; that stopped
 being true with R14-Q1.]
@@ -1245,8 +1245,12 @@ test_sitting_runner.test_writer_step_argv_and_proof).**
 - If the writer stops before READY (a refusal, a third wrong entry, Ctrl-C, a name that appeared in production after
   the binding), begin refuses `WRITER_PREFLIGHT_NOTHING_BEGUN:<rc>`. Nothing is recorded, no latch, no
   writer-state.json. Build a fresh inventory and binding and begin again.
-- After READY, a refusal or a stop still ends the step FAIL with the latch taken. Two cases: the full re-read before
+- After GO, a refusal or a stop still ends the step FAIL with the latch taken. Two cases: the full re-read before
   the first write shows a change, or a write fails.
+- [Round 23] Between READY and the record the runner asks the writer twice whether it still lives: right before the latch, and right before the
+  record, after whatever the keychain asks for. If the writer has ended (Ctrl-C reaches it, not the runner) or does not answer within 5 seconds
+  (Ctrl-Z), begin refuses `WRITER_PREFLIGHT_NOTHING_BEGUN:IT_ENDED_BEFORE_ITS_START` or `:IT_DOES_NOT_ANSWER`: no value is written, the step is not begun.
+  Give the same command again IN THIS RUN: the latch may be taken by then, and it holds this run only. For a new inventory export, make the binding again too.
 
 **secret-provision: fewer writer calls (R14-Q2, same yes; main-test edits to test_provision_operator and
 test_provision_operator_qualification).**
@@ -1714,9 +1718,10 @@ it again (`STEP_ALREADY_BEGUN_NO_RETRY`). `status` shows `open_step`: its action
    instant after the file is in place leaves the same bytes too: if that file is then lost before the next command, it reads as such a
    crash.
 2. The key store takes that head, does not say so, and does not show it when asked four more times over 3.5 seconds (all within 30 seconds).
-3. secret-provision: anything that ends the writer after GO before it is done; or, between its record and GO (a few milliseconds), a kill, a
-   run directory that cannot be looked at for 2 seconds, or a removal of the prepared bytes or a directory sync that fails four times in 3.5
-   seconds. The writer starts once per project, whatever happened (R6-Q1).
+3. secret-provision: anything that ends the writer after GO before it is done; or, between its last answer before the record and GO (one
+   write to the key store and a few milliseconds), the end of the writer, a kill, a run directory that cannot be looked at for 2 seconds, or
+   a removal of the prepared bytes or a directory sync that fails four times in 3.5 seconds. The writer starts once per project, whatever
+   happened (R6-Q1).
 4. compliance-commission: the one-shot was started and did not print COMMISSIONED_CLOSED (the Ledger did not answer, the service was
    stopped). Its store is no longer empty, so it refuses `EMPTY_STORE_REQUIRED` for ever. Do NOT run it again: close FAIL and contact the
    coordinator. Before you start it: the Ledger runs and is healthy.

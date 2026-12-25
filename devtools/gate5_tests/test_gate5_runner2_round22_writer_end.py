@@ -44,8 +44,12 @@ r, g = int(a[a.index('--ready-fd') + 1]), int(a[a.index('--go-fd') + 1])
 def state(word, done):
     with open(path + '.new', 'w') as f: json.dump({'status': word, 'completed_names': done, 'attempted_name': None}, f)
     os.replace(path + '.new', path)
-os.write(r, b'READY %d\n' % len(names)); os.close(r)
-if os.read(g, 3) != b'GO\n': raise SystemExit(2)
+os.write(r, b'READY %d\n' % len(names))
+with os.fdopen(g, 'rb') as asked:
+    for line in asked:
+        if line == b'GO\n': break
+        os.write(r, b'HERE' + line[3:])
+    else: raise SystemExit(2)
 unfinished, _, how = mode.rpartition(' ')
 state('UNKNOWN' if unfinished == 'not done,' else 'COMPLETE_HOLD', names[:-1] if unfinished == 'one short,' else names)
 if unfinished == 'a child stays,': subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])
