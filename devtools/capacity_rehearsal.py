@@ -29,7 +29,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SERVICES = ROOT / 'services'
 PROFILE = ROOT / 'deploy/gate5/capacity_profile.json'
 STORES = ('ledger', 'legal', 'compliance', 'finance', 'seo')
-FILE_LIMIT = 32  # cold_capture.source_inventory refuses a store with more files; pinned to it by test_capacity_rehearsal.py
+FILE_LIMIT = 512  # capacity_policy.SOURCE_FILES: the backup refuses a store with more files; pinned by test_capacity_rehearsal.py
 SHOWN = (1, 10, 50)
 CONTROL_RUNS = 28  # seven days of Compliance's own scheduler
 IDLE_DESK_DAYS = 7
@@ -92,6 +92,11 @@ class Track:
 
     def result(self, **more):
         return {'sizes': self.sizes, 'events': self.events, **more}
+
+
+def keep_ledger(work, name, *ledgers):
+    """Every event with its payload, for devtools/backup_proof.py, which starts the services again on what they wrote."""
+    (work / (name + '.ledger.json')).write_text(json.dumps([ledger.events for ledger in ledgers]))
 
 
 def filler(size, line='The parties agree to the terms of this section as they are written here.\n'):
@@ -175,10 +180,11 @@ def contract(work, clients, msa_bytes, sow_bytes):
         track.mark()
     legal.svc.close()
     finance.svc.close()
+    keep_ledger(work, 'contract', legal.ledger, finance.ledger)
     return track.result()
 
 
-def compliance(work, clients):
+def compliance(work, clients, until=0):
     """Compliance: the seed approved, one activation ruling per client; then its own scheduler's controls, seven days of them."""
     use('compliance-py')
     os.environ['COMPLIANCE_SERVICE_TOKEN'] = 'test-compliance-service-token-do-not-use'
@@ -201,7 +207,11 @@ def compliance(work, clients):
         h.clock.advance(seconds=CONTROL_INTERVAL_S)
         h.run_controls()
         idle.mark()
+    while measure(work / 'compliance')['bytes'] < until:  # for devtools/backup_proof.py: more of the same, to the size of a year
+        h.clock.advance(seconds=CONTROL_INTERVAL_S)
+        h.run_controls()
     h.svc.close()
+    keep_ledger(work, 'compliance', h.ledger)
     return track.result(idle=idle.result())
 
 
@@ -237,6 +247,7 @@ def seo(work, clients):
                 'request_id': helpers.rid(), 'format': 'html'}, caller='dashboard', andre=True))
             track.mark()
         h.svc.close()
+        keep_ledger(work, 'seo', h.ledger)
     finally:
         site.close()
     return track.result()
@@ -353,10 +364,10 @@ def calculated_ledger(stages):
     return out
 
 
-def real_ledger(stages, work, binary):
+def real_ledger(stages, work, binary, existing=False):
     """The real server on its own data directory: every event goes in through POST /ledger/events, and /ledger/verify must hold."""
     folder, port_file = work / 'ledger', work / 'ledger.port'
-    folder.mkdir()
+    folder.mkdir(exist_ok=existing)
     token = hashlib.sha256(os.urandom(32)).hexdigest()
     env = {'PATH': os.environ['PATH'], 'LEDGER_SERVICE_TOKEN': token, 'LEDGER_PORT': '0', 'LEDGER_PORT_FILE': str(port_file),
            'LEDGER_LOG_PATH': str(folder / 'ledger.jsonl'), 'LEDGER_BIND_ADDR': '127.0.0.1'}
@@ -602,6 +613,7 @@ def main():
     p.add_argument('--check', action='store_true', help='exit 1 when a client or a day writes more than its budget')
     p.add_argument('--json', action='store_true')
     p.add_argument('--worker', choices=[*WORKERS, *LANE_WORKERS], help=argparse.SUPPRESS)
+    p.add_argument('--compliance-bytes', type=int, default=0, help=argparse.SUPPRESS)
     p.add_argument('--services', type=Path, help=argparse.SUPPRESS)
     p.add_argument('--work', type=Path, help=argparse.SUPPRESS)
     a = p.parse_args()
@@ -613,7 +625,7 @@ def main():
         global SERVICES
         SERVICES = a.services or SERVICES
         no_network()
-        more = (a.msa_bytes, a.sow_bytes) if a.worker == 'contract' else ()
+        more = {'contract': (a.msa_bytes, a.sow_bytes), 'compliance': (a.compliance_bytes,)}.get(a.worker, ())
         (a.work / (a.worker + '.json')).write_text(json.dumps({**WORKERS, **LANE_WORKERS}[a.worker](a.work, a.clients, *more)))
         return 0
     result = rehearse(a.clients, a.msa_bytes, a.sow_bytes, os.environ.get('LEDGER_BIN'), dict(x.split('=', 1) for x in a.take))
