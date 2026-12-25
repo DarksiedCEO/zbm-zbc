@@ -6,7 +6,8 @@ key for ``audit_desk``. Where it does not, no audit is sold and nothing is deman
 about something that is refused before the payment anyway: they are printed and stop nothing. No text here holds a
 secret.
 
-A key can also run out while the service runs: ``POST /stores/measure`` and the paid read ask ``scan_can_ask`` each time.
+A key can also run out while the service runs: ``POST /stores/measure`` and the paid read ask ``scan_can_ask``
+each time.
 """
 
 from __future__ import annotations
