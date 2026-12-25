@@ -848,7 +848,7 @@ class Worker:
         self._alert(j, "STORE_CANNOT_BE_READ")
         try:
             if (self.why_not(j) or "").startswith("NOTHING_TO_AUDIT"):
-                self._mail(j, "no-audit", "store_has_nothing_to_audit")
+                self._mail(j, "no-audit", "store_has_nothing_to_audit", missing=size.get("missing") or [])
             else:
                 self._mail(j, "no-audit", "store_cannot_be_audited")
         except No:

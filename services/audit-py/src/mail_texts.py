@@ -44,11 +44,9 @@ CLIENT = {
     ),
     "store_has_nothing_to_audit": (
         "We cannot audit your store yet",
-        "We looked at your store before sending an invoice. Our report is about your orders, products and "
-        "menus of the last "
-        "weeks, and there is too little of that yet for a useful one. We have closed your order. You have "
-        "paid nothing, and "
-        "there is nothing to pay.",
+        "We looked at your store before sending an invoice, and there is not enough in it yet for our report: {missing}. "
+        "We have closed your order. You have paid nothing, and there is nothing to pay. You can order again when that has "
+        "changed.",
     ),
     "access_gone": (
         "Your audit needs your help: we cannot read your store any more",
@@ -101,7 +99,26 @@ def compose(kind: str, data: dict, origin: str, link_days: int) -> dict[str, str
     link = ""
     if kind in PATHS:
         link = origin + PATHS[kind] + data["token"]
-    return {"subject": subject, "text": text.format(link=link, days=_days(data.get("days", link_days))) + SIGNED}
+    return {
+        "subject": subject,
+        "text": text.format(
+            link=link, days=_days(data.get("days", link_days)), missing=_missing(data.get("missing", []))
+        )
+        + SIGNED,
+    }
+
+
+MISSING = {
+    "orders": "we found no orders of the last 60 days",
+    "products": "we found no products",
+    "menus": "we found no links in your menus",
+}
+
+
+def _missing(names: list[str]) -> str:
+    """What the store has none of. Our own words only: a name that we do not know says nothing."""
+    said = [MISSING[n] for n in MISSING if n in names]
+    return ", and ".join([", ".join(said[:-1]), said[-1]] if len(said) > 1 else said) or "a part of it is empty"
 
 
 def _days(n: int) -> str:

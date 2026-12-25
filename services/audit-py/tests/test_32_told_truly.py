@@ -840,6 +840,9 @@ def test_a_store_with_nothing_to_judge_is_closed_with_true_words(a):
     go(a, desk, 3)
     assert desk.book.jobs[job].state in ("CLOSING", "CLOSED_UNPAID") and a.invoices == {}
     assert client(a)[-1] == "We cannot audit your store yet"
+    mail = a.post.to(MARKED)[-1]["text"]
+    assert "we found no orders of the last 60 days, and we found no links in your menus." in mail
+    assert "products" not in mail and "somebody" not in mail
     text = about(a, "STORE_CANNOT_BE_READ")[0]["text"]
     assert "nothing that we could judge" in text and "NOTHING_TO_AUDIT: no orders, menus]" in text
     assert money_line.SAYS["NO_INVOICE"] in text
@@ -950,3 +953,13 @@ def test_a_right_too_many_at_the_button_is_not_told_as_one_too_few(a, reason, wo
     go(a, desk, 1)
     a.size = {"readable": "unknown", "reason": reason, "orders_in_window": None}
     assert a.press(desk, job) == (word, None)
+
+
+def test_a_store_that_became_empty_is_told_as_that_at_the_button_too(a):
+    desk, job = at(a, "PAYMENT")
+    go(a, desk, 1)
+    a.size = {"readable": "no", "reason": "NOTHING_TO_AUDIT", "orders_in_window": 0, "missing": ["orders"]}
+    assert a.press(desk, job) == ("store_no", None)
+    go(a, desk, 2)
+    (mail,) = about(a, "STORE_REFUSED_AT_PAYMENT")
+    assert "NOTHING_TO_AUDIT" in mail["text"] and a.invoice(desk, job)["pages"] == 0
