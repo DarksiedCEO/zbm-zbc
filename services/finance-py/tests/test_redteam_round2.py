@@ -288,7 +288,7 @@ def test_m5_m13_an_order_is_billed_once_whoever_drafts_and_by_whichever_link(st)
     second = "lg-acc-" + "2" * 26
     st.f["legal"].sow_prices = {ACC: SowPrice(True, True, True, PRICE, "AJ-1"),
                                 second: SowPrice(True, True, True, PRICE, "AJ-1")}
-    draft(st, body())
+    issue(st, draft(st, body())["invoice"])
     draft(st, body(legal_ref={**REF, "acceptance_id": second}), 409)            # a second link for the same SOW
     draft(st, body(legal_ref={**REF, "version": "1.2", "acceptance_id": second}), 409)      # a corrected fill, same order
     assert st.post("/fin/v1/invoices", body(), caller="onboarding").status_code == 409
@@ -297,7 +297,7 @@ def test_m5_m13_an_order_is_billed_once_whoever_drafts_and_by_whichever_link(st)
 
 
 def test_m13_the_desk_sees_onboardings_invoice(st):
-    st.ok(st.post("/fin/v1/invoices", body(), caller="onboarding"), 201)
+    issue(st, st.ok(st.post("/fin/v1/invoices", body(), caller="onboarding"), 201)["invoice"])
     draft(st, body(), 409)
     assert st.post("/fin/v1/invoices", body(), caller="onboarding").status_code == 409      # nor twice by himself
 

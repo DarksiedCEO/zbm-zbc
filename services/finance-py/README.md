@@ -81,8 +81,10 @@ W3-2 / W3-5).
 ## The audit job (`audit_desk`): six routes
 
 - `POST /fin/v1/invoices`: one line for a SOW the client accepted, at the price Legal reads from it. Andre still issues it.
-  **One order is billed once** (`src/svc_orders.py`; every caller; at the draft and again at Andre's approval): the ZBM service
-  invoices of one client, for one order and one line code, together never exceed the price Legal reads from the SOW. Same
+  **One order is billed once** (`src/svc_orders.py`; every caller): the issued ZBM service
+  invoices of one client, for one order and one line code, together never exceed the price Legal reads from the SOW. Andre's
+  approval decides, under the lock that also issues. A draft bills nobody and blocks nobody, however many there are; a new draft
+  is refused early only if an issued invoice stands in its way. The 409 names that invoice and says what to do. Same
   order = same order number, whatever its spelling; without a number, the same SOW version or acceptance. So instalments and
   other work (another line code) under one SOW are fine, a second full bill is a 409. An invoice of the audit desk is always
   the whole price and stands alone. No readable price: one invoice. Legal silent: the desk gets no draft, nobody gets an
