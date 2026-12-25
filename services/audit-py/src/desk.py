@@ -28,7 +28,7 @@ from settings import Settings
 from tell_andre import Teller
 from store import DataDirLock, RecordLog
 from ways_out import act, way
-from worker import OUR_SETUP, SOW_OF, Worker
+from worker import BY_NAME, SOW_OF, Worker
 
 MAX_OPEN = 20
 _CLIENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z")
@@ -377,7 +377,7 @@ class AuditDesk:
         if j.hold:
             causes.insert(0, j.hold)
         ways = {c: way(c) for c in causes}
-        if j.hold and j.hold_detail in OUR_SETUP:  # "INVOICE_REFUSED" would send Andre to Finance
+        if j.hold and j.hold_detail in BY_NAME:  # "INVOICE_REFUSED" would send Andre to Finance
             ways[j.hold] = way(j.hold_detail)
         return {
             "job": j.id,

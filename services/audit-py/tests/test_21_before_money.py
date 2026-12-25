@@ -14,7 +14,7 @@ import net_portal as N
 import pytest
 from net_portal import HttpPortal, Knock
 from pay_desk import PortalDesk
-from ports import Silent
+from ports import NotYet, Silent
 from report_desk import ReportDesk
 
 ORIGIN = "https://accept.zbm.example"
@@ -201,13 +201,72 @@ def test_an_answer_that_is_not_understood_is_never_a_yes(bad):
         B.money_wrong(bad, ORIGIN)
 
 
+class Near:
+    """Ready but for what the test says; it writes down how long each may take."""
+
+    def __init__(self, portal, setup=RIGHT, scan=()):
+        self.portal, self.finance, self.audits, self.limits = portal, self, {"store_audit": self}, []
+        self._setup, self._scan = setup, scan
+
+    def ready(self, limit=None):
+        self.limits.append(limit)
+        return list(self._scan)
+
+    def setup(self, limit=None):
+        self.limits.append(limit)
+        if isinstance(self._setup, Exception):
+            raise self._setup
+        return self._setup
+
+
 def test_all_faults_are_said_at_once(world):
     portal, _, _ = world(on=False)
-    said = B.wrong_before_money(portal, {**RIGHT, "events": "silent"})
-    assert said == ["PORTAL_PAGES_OFF", "STRIPE_EVENTS_SILENT"] and set(said) <= B.WRONG
-    assert not any(w in json.dumps(said) for w in ("http", ORIGIN))
+    got = B.are_we_ready(Near(portal, {**RIGHT, "events": "silent"}, ["LEDGER_REFUSED"]), "store_audit")
+    assert got.faults == ["LEDGER_REFUSED", "STRIPE_EVENTS_SILENT", "PORTAL_PAGES_OFF"] and got.silent is None
+    assert set(got.faults) <= B.FAULTS and not any(w in json.dumps(got.faults) for w in ("http", ORIGIN))
     portal, _, _ = world()
-    assert B.wrong_before_money(portal, RIGHT) == []
+    assert B.are_we_ready(Near(portal), "store_audit") == ([], None)
+
+
+@pytest.mark.parametrize(
+    "near, who, code",
+    [
+        ({"setup": Silent()}, "finance", "NO_ANSWER"),
+        ({"setup": NotYet("RULES_NOT_IN_FORCE")}, "finance", "RULES_NOT_IN_FORCE"),
+        ({"scan": ["LEDGER_SILENT"]}, "ledger", "LEDGER_SILENT"),
+    ],
+)
+def test_a_silence_has_its_name_and_hides_no_fault(world, near, who, code):
+    portal, _, _ = world(on=False)
+    faults, silent = B.are_we_ready(Near(portal, **near), "store_audit")
+    assert faults == ["PORTAL_PAGES_OFF"] and silent.args == (code, who)
+
+
+def test_the_time_is_for_all_of_it_and_who_comes_through_the_portal_proves_it(world, monkeypatch):
+    now = [5.0]
+    monkeypatch.setattr(B.time, "monotonic", lambda: now[0])
+    portal, _, _ = world(on=False)
+    near = Near(portal)
+    setup = near.setup
+
+    def slow(limit=None):
+        now[0] += 12
+        return setup(limit)
+
+    near.setup = slow
+    assert B.are_we_ready(near, "store_audit", limit=20, portal=False) == ([], None) and near.limits == [20, 20]
+    assert B.are_we_ready(near, "store_audit", limit=12.5).silent.args == ("NO_ANSWER", "portal")
+
+
+@pytest.mark.parametrize("status", [404, 503])
+def test_the_host_in_front_of_the_portal_says_nothing_about_our_settings(status):
+    """While a new version of the portal starts, its host may answer in its place: that must close no payment page."""
+    for path in ("/pay/back", "/report/"):
+        def answer(req, path=path):
+            return httpx.Response(status if req.url.path.startswith(path) else 200, json={"message": "not found"})
+
+        with pytest.raises(Silent):
+            HttpPortal(ORIGIN, KEY, Knock(), transport=httpx.MockTransport(answer)).wrong()
 
 
 def test_the_page_stripe_sends_clients_to_is_the_portals_own(portal_py):

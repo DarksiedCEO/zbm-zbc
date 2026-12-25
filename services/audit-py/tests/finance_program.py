@@ -35,9 +35,13 @@ class Finance:
     def new(self, now: str, card: str = "1") -> None:
         """Another Finance, empty, behind the same address: a start of the process takes seconds."""
         folder = Path(tempfile.mkdtemp(dir=self.folder))
-        self.x = self.si.make(self.si.keys.__wrapped__(folder), FIN_CARD_PREPAYMENTS=card)
+        back = "https://portal.example.com/pay/back"  # the portal's page, as in production
+        self.si.SUCCESS = self.si.CANCEL = back
+        env = {"FIN_STRIPE_SUCCESS_URL": back, "FIN_STRIPE_CANCEL_URL": back, "FIN_CARD_PREPAYMENTS": card}
+        self.x = self.si.make({**self.si.keys.__wrapped__(folder), **env})
         self.sim, self.legal = self.x.sim, self.x.f["legal"]
         self.legal.sow_prices = {}
+        self.reported, self.reports = set(), True
         self.time(now)
 
     async def app(self, scope, receive, send) -> None:
@@ -49,6 +53,14 @@ class Finance:
     # ---- the world outside
     def time(self, now: str) -> None:
         self.x.clock.at = datetime.fromisoformat(now)
+        for sid, doc in self.sim.sessions.items():  # Stripe reports each page that ended
+            if doc["status"] == "expired" and sid not in self.reported and self.reports and not self.sim.fail_next:
+                self.si.sent(self.x, "checkout.session.expired", {"id": sid, "object": "checkout.session"})
+                self.reported.add(sid)
+
+    def stripe_reports(self, yes: bool) -> None:
+        """False: the endpoint at Stripe has a wrong address, nothing of it arrives."""
+        self.reports = yes
 
     def accepted(self, acceptance: str, price: str | None, in_force: bool = True) -> None:
         self.legal.sow_prices[acceptance] = self.price(True, True, in_force, price)

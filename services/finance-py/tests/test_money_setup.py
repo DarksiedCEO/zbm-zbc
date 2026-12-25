@@ -60,7 +60,7 @@ def test_a_signed_event_is_ok_and_a_wrong_secret_shows_with_the_first_payment(st
     iid = issued(st)
     cs = pay_page(st, iid)["checkout"]
     st.sim.pay(cs["session_id"], method="card")
-    st.clock.advance(hours=23, minutes=1)                                   # over; the desk looks, and Stripe says paid
+    st.clock.advance(hours=23, minutes=6)                                   # over; the desk looks, and Stripe says paid
     st.ok(st.post(f"/fin/v1/invoices/{iid}/audit-status", {}, caller="audit_desk"))
     assert wrong(st).status_code == 409 and setup(st)["events"] == "never"  # one can be a late delivery
     assert wrong(st).status_code == 409 and setup(st)["events"] == "refused"
@@ -92,7 +92,7 @@ def test_a_secret_changed_at_stripe_and_not_here_shows_when_the_next_page_is_ove
     wrong(st), wrong(st)
     st.clock.advance(hours=22)
     assert setup(st)["events"] == "ok"
-    st.clock.advance(hours=1, minutes=1)
+    st.clock.advance(hours=1, minutes=6)
     assert setup(st)["events"] == "refused"
 
 
@@ -174,3 +174,23 @@ def test_no_break_where_stripe_is_not_wired():
     hr = Harness().ready()
     hr.svc.check_stripe_events()
     assert not told(hr)
+
+
+@pytest.mark.parametrize("ended", ["closed", "paid"])
+def test_a_stranger_beside_a_page_that_has_just_ended_stops_nothing(st, ended):  # noqa: F811
+    """Stripe's event is on its way for some seconds: the word would close every open page at once."""
+    iid = issued(st)
+    cs = pay_page(st, iid)["checkout"]
+    for _ in range(3):
+        wrong(st)
+    if ended == "closed":
+        st.ok(st.post(f"/fin/v1/invoices/{iid}/stripe-checkout/close", {"request_id": "c1"}, caller="audit_desk"))
+    else:                                                                   # seen at Stripe before its event came
+        page = st.svc.db["stripe_sessions"][cs["session_id"]]
+        st.svc.db["stripe_sessions"][cs["session_id"]] = {**page, "status": "complete"}
+    assert next(iter(st.svc.db["stripe_sessions"].values()))["status"] != "open"
+    assert setup(st)["events"] == "never"
+    st.clock.advance(minutes=4)
+    assert setup(st)["events"] == "never"
+    st.clock.advance(minutes=2)
+    assert setup(st)["events"] == "refused"

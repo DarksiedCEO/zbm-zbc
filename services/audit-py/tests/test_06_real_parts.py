@@ -22,6 +22,7 @@ from standins import (
     MailS,
     Neighbours,
     OrchestratorS,
+    PortalS,
     SeoS,
     SiteAudit,
     StoreAudit,
@@ -45,7 +46,7 @@ class RealWorld(World):
             "store_audit": StoreAudit(DetectionS(self), OrchestratorS(self)),
             "site_audit": SiteAudit(SeoS(self)),
         }
-        near = Neighbours(LegalS(self), ComplianceS(self), FinanceS(self), MailS(self), None, audits)
+        near = Neighbours(LegalS(self), ComplianceS(self), FinanceS(self), MailS(self), None, audits, PortalS(self))
         gate = FounderGate(ANDRE)
         self.office = o = open_desk(
             self.folder, LedgerS(self), near, gate, self.clock, PRICES, link_key=KEY, portal_token=PORTAL

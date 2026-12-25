@@ -699,5 +699,8 @@ def test_only_a_clear_answer_of_the_dry_run_counts(status, body, why):
 
 
 def test_an_orchestrator_from_before_the_dry_run_is_no_yes():
-    o = HttpOrchestrator("https://orchestrator.example", OPERATOR, answers(404))
+    o = HttpOrchestrator("https://orchestrator.example", OPERATOR, answers(404, content=b"404 page not found\n"))
     assert o.dry_run() == ["DRY_RUN_OFF"]
+    host = answers(404, json={"code": 404, "message": "Application not found"})  # in front of one that starts anew
+    with pytest.raises(Silent, match="ORCHESTRATOR_ANSWERS_404"):
+        HttpOrchestrator("https://orchestrator.example", OPERATOR, host).dry_run()

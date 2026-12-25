@@ -109,7 +109,7 @@ def main() -> None:
         "AUDIT_MAIL_FROM": mail_program.SENDER,
         "AUDIT_MAIL_REPLY_TO": mail_program.REPLY,
         "AUDIT_ANDRE_EMAIL": "andre@example.com",
-        "AUDIT_PORTAL_ORIGIN": "https://portal.example.com",
+        "AUDIT_PORTAL_ORIGIN": "https://127.0.0.1:9",
         "AUDIT_PORTAL_TOKEN": secret("portal"),
         "AUDIT_LINK_KEY": secret("link"),
         "AUDIT_SERVICE_TOKEN": secret("service"),

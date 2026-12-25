@@ -20,7 +20,7 @@ from datetime import timedelta
 from typing import TYPE_CHECKING, Any, Literal
 
 import states as st
-from at_the_button import OUR_SIDE, cannot_run, refused_there, store_says
+from at_the_button import OUR_SIDE, cannot_run, hold_for_us, refused_there, store_says
 from book import Job, PayLink
 from clock import ClockUnsure
 from errors import BrokenLog, LookAgain, Unavailable
@@ -76,10 +76,14 @@ def step(look: Worker, j: Job, s: dict) -> None:
     if last and last[0].answer is None and last[0].at and look.now() - last[0].at >= NO_PAGE_FOR:
         look._alert(j, "PAYMENT_PAGE_NOT_GIVEN")
     look._look_in = min(look._look_in, max((DEADLINE - look._age(j)) / timedelta(minutes=1), 1.0))
+    look.watch.note(look, j)
     clear_no = refused_there(look, j)
     if cannot_run(j):  # a page whose closing got no answer at the press closes now
         s = close_if_over(look, j, refused=True)
-    if clear_no or _money_word(s) is not None:  # nobody asks him for money
+    if _money_word(s) is not None:
+        return
+    hold_for_us(look, j)
+    if clear_no:  # nobody asks him for money
         return
     if j.pay is None or j.pay.address != j.addresses:
         if j.pay and s["page"] == "open":  # it shows the client's name and price, and its link went to a wrong address
@@ -155,6 +159,7 @@ def _closed(look: Worker, rid: str, j: Job) -> str:
 def before_the_looks(worker: Worker) -> None:
     """At each tick. A kill switch that was set or set back brings the look at once: it tells nobody by itself."""
     write_openings(worker)
+    worker.watch.tick(worker)
     jobs = [j.id for j in list(worker.book.jobs.values()) if j.state == st.PAYMENT]
     now = {job_id for job_id in jobs if worker.killed(job_id)}
     for job_id in now ^ worker.pay_killed:
@@ -322,6 +327,7 @@ class PayLinks:
         if said is not None:  # no page; one that is open from an earlier press goes when the store is refused
             s = close_if_over(look, j, refused=cannot_run(j))
             return _money_word(s) or said, None  # he may have paid on it in the last moment
+        self._worker.watch.open.add(j.id)  # also when the answer gets lost
         url = _page(look, j, s)
         look._fresh(j)
         if look.killed(j.id):  # set meanwhile: the worker closes the page

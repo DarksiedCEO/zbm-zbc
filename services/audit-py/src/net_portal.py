@@ -12,16 +12,23 @@ from __future__ import annotations
 
 import hashlib
 import threading
+import time
 
 import httpx
 
 import link_tag
-from net import Net
+from net import Answer, Net
 from ports import Silent
 
 BACK = "/pay/back"  # the portal's page for everybody who comes from Stripe (client-portal-py ``pay.py``)
 ASK_S = 20.0  # the portal itself gives this desk less
 PORTAL_WRONG = frozenset({"PORTAL_PAGES_OFF", "PORTAL_LINK_KEY_DIFFERS", "PORTAL_CANNOT_ASK_THE_DESK"})
+
+
+def _by_the_portal(a: Answer) -> bool:
+    """The portal's own page, by a header that all of them have. The host in front of it answers 404 and 503, too, while a
+    new version starts; that is a silence and must close no payment page."""
+    return a.headers.get("cross-origin-opener-policy") == "same-origin" and "x-robots-tag" in a.headers
 
 
 def _digest(token: str) -> bytes:
@@ -66,22 +73,24 @@ class HttpPortal:
     def close(self) -> None:
         self._net.close()
 
-    def wrong(self) -> list[str]:
+    def wrong(self, limit: float | None = None) -> list[str]:
         """What a client would find closed: a word of ``PORTAL_WRONG``, or nothing."""
-        back = self._net.ask("GET", BACK, limit=ASK_S, reasons=True).status
-        if back != 200:
-            if back == 404:  # the portal is there and has none of our pages: its three settings are missing
-                return ["PORTAL_PAGES_OFF"]
-            raise Silent(f"PORTAL_ANSWERS_{back}")
+        until = time.monotonic() + (limit or 2 * ASK_S)
+        a = self._net.ask("GET", BACK, limit=min(ASK_S, until - time.monotonic()), reasons=True)
+        if a.status == 404 and _by_the_portal(a):  # it has none of our pages: its three settings are missing
+            return ["PORTAL_PAGES_OFF"]
+        if a.status != 200:
+            raise Silent(f"PORTAL_ANSWERS_{a.status}")
         token = self._knock.made(self._key)
         try:
-            said = self._net.ask("GET", f"/report/{token}", limit=ASK_S, reasons=True).status
+            left = max(1.0, min(ASK_S, until - time.monotonic()))
+            a = self._net.ask("GET", f"/report/{token}", limit=left, reasons=True)
         finally:
             came = self._knock.came(token)
         if came:
             return []
-        if said == 404:  # refused at its own door, without a question: it holds another key
+        if a.status == 404 and _by_the_portal(a):  # refused at its own door, without a question: it holds another key
             return ["PORTAL_LINK_KEY_DIFFERS"]
-        if said == 503:  # the link was good, and its question did not reach us: address or token
+        if a.status == 503 and _by_the_portal(a):  # the link was good, and its question did not reach us: address or token
             return ["PORTAL_CANNOT_ASK_THE_DESK"]
-        raise Silent(f"PORTAL_ANSWERS_{said}")
+        raise Silent(f"PORTAL_ANSWERS_{a.status}")

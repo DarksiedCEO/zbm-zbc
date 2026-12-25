@@ -83,10 +83,16 @@ WAITS = {
     "DETECTION_REFUSED": Way("Andre has the scanner's signing key set as detection has it", HOUR),
     "DETECTION_ROUTE_REFUSED": Way("a detection that opens every check to the scanner is put in place", HOUR),
     "DETECTION_UNREADABLE": Way("scanner and detection of the same version are put in place", HOUR),
+    "PORTAL_PAGES_OFF": Way("Andre has the portal's three report settings set (PORTAL_REPORT_*)", HOUR),
+    "PORTAL_LINK_KEY_DIFFERS": Way("Andre has the portal's link key set as the desk has it", HOUR),
+    "PORTAL_CANNOT_ASK_THE_DESK": Way("Andre has the desk's address and token set right at the portal", HOUR),
+    "STRIPE_IS_OFF": Way("Andre has Stripe switched on at Finance", HOUR),
+    "STRIPE_RETURN_ADDRESS_WRONG": Way("Andre has Finance's two return addresses set to the portal's page", HOUR),
+    "STRIPE_EVENTS_REFUSED": Way("the endpoint's own secret is set at Finance, and Stripe's next event comes", HOUR),
+    "STRIPE_EVENTS_SILENT": Way("the endpoint at Stripe is set right, and Stripe's next event comes", HOUR),
     "PAYMENT_METHODS_REFUSED": Way("the client gives the right to read how an order was paid", LONG),
     "COUNT_NOT_EXACT": Way("Shopify gives an exact number of orders", HOUR),
     "CONNECTIONS_NOT_CONFIGURED": Way("Andre has detection's list of connections set up", HOUR),
-    "AUDIT_CHECKS_OFF": Way("Andre has the checks of the audit switched on at detection", HOUR),
     "STORE_CANNOT_BE_READ": Way("nothing: the order is closed before any money, and the client is told", SOON),
     "STORE_REFUSED_AT_PAYMENT": Way(
         "Andre stops the order; or a new press finds the store in order; at the latest day 14", SOON

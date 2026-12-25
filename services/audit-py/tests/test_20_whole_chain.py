@@ -3,8 +3,8 @@ orchestrator-go and the client portal as processes, this service's real desk, fi
 
 Stand-ins: Stripe (Finance's simulator behind its real adapter), Shopify (detection's fake behind its real client), the mail
 provider (behind this service's real mail client), and the evidence ledger (each service's own; ledger-rust is not part of
-this test). One joint is glue of this test and not the product: ``Edge``, the one header that the public edge writes for the
-orchestrator. The clients, Andre and the client of the shop do what they do through the services' routes.
+this test). Glue of this test and not the product is only the public edge: ``Edge`` and ``PublicWay`` write its one header
+for the orchestrator and for the portal. The clients, Andre and the client of the shop do what they do through the services' routes.
 
 The orchestrator binary: ``CHAIN_ORCHESTRATOR``, or built here with ``go build``. Without either the test fails."""
 
@@ -38,6 +38,7 @@ from mail_program import KEY, REPLY, SENDER, MailProgram
 from net_legal import HttpLegal
 from net_mail import HttpMail
 from net_orchestrator import HttpOrchestrator
+from net_portal import HttpPortal, Knock
 from plugs import StoreAudit
 from ports import Neighbours
 from standins import ANDRE, PRICES, tap
@@ -126,6 +127,20 @@ class Edge(httpx.HTTPTransport):
         return super().handle_request(request)
 
 
+class PublicWay(httpx.HTTPTransport):
+    """The portal's public address leads to the portal's process, through its edge."""
+
+    def __init__(self, portal):
+        super().__init__()
+        self._portal = portal
+
+    def handle_request(self, request: httpx.Request) -> httpx.Response:
+        assert f"{request.url.scheme}://{request.url.host}" == ORIGIN
+        request.url = httpx.URL(self._portal().facts["url"] + request.url.raw_path.decode())
+        request.headers["X-Real-IP"] = "203.0.113.9"
+        return super().handle_request(request)
+
+
 def serve(app) -> tuple[uvicorn.Server, str]:
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=0, log_level="warning", access_log=False))
     threading.Thread(target=server.run, daemon=True).start()
@@ -168,6 +183,7 @@ class House:
         self.money, self.mail, self.killed = Watched(), MailProgram(self.clock), False
         mail = HttpMail("https://mail.example", KEY, SENDER, ORIGIN, REPLY, transport=self.mail.transport())
         fi = self.finance.facts
+        knock = Knock()
         near = Neighbours(
             HttpLegal(le["url"], le["token"], le["callers"]["audit_desk"]),
             HttpCompliance(co["url"], co["token"], co["callers"]["audit_desk"]),
@@ -175,6 +191,7 @@ class House:
             mail,
             None,
             {"store_audit": StoreAudit(HttpDetection(de["url"], "chain-a", desk_key), HttpOrchestrator(url, operator, Edge()))},
+            HttpPortal(ORIGIN, LINK_KEY.encode(), knock, PublicWay(lambda: self.portal)),
         )
         ledger = HttpLedger("http://ledger.test", LEDGER_TOKEN, LedgerProgram(self.clock.now).transport())
         office = open_desk(
@@ -188,6 +205,7 @@ class House:
             portal_token=PORTAL,
             killed=lambda job: self.killed,
             andre=ANDRE_READS,
+            knock=knock,
         )
         self.stops.append(office.close)
         server, desk_url = serve(office.portal)
