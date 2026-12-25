@@ -152,6 +152,7 @@ class House:
         self.folder, self.stops = folder, []
         self.clock = FixedClock(parse_iso(start))
         self.controlled = self.clock.now()
+        self.finance: Part | None = None
         self._tell_time()
         self.legal = self._part("legal-py")
         le = self.legal.facts
@@ -245,6 +246,8 @@ class House:
         new = self.folder / "time.new"
         new.write_text(self.clock.now().isoformat())
         new.replace(self.folder / "time")
+        if self.finance is not None:
+            self.finance.reports()
         if self.clock.now() - self.controlled >= timedelta(hours=6):  # Compliance's own scheduler
             self.compliance.controls()
             self.controlled = self.clock.now()

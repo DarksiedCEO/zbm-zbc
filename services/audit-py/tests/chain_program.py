@@ -193,7 +193,16 @@ def finance() -> tuple[object, dict, Acts]:
         )
         return r.status_code
 
+    reported: set[str] = set()
+
+    def reports() -> None:
+        """Stripe tells Finance of each page that ended, as its endpoint is set up to (docs/deploy/railway.md)."""
+        for sid in [s for s, d in sim.sessions.items() if d["status"] == "expired" and s not in reported]:
+            si.sent(x, "checkout.session.expired", {"id": sid, "object": "checkout.session"})
+            reported.add(sid)
+
     acts: Acts = {
+        "reports": reports,
         "hourly": hourly,
         "release": release,
         "andre": andre,
