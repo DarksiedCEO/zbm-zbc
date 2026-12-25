@@ -229,6 +229,7 @@ class SowPrice:
     accepted: bool = False                      # this client accepted exactly this document
     in_force: bool = False
     price: Optional[str] = None                 # the SOW's own price in USD; None = Legal cannot read one
+    sow_number: Optional[str] = None            # the order it was accepted for (the acceptance link's number)
 
 
 class LegalPort(Protocol):
@@ -517,6 +518,7 @@ class StripePayment:
     failure_amount: Optional[str] = None        # signed (negative)
     failure_fee: Optional[str] = None           # signed
     amount_refunded: Optional[str] = None       # the charge's amount_refunded (>= 0; sweep X-6), None = not read
+    disputed: Optional[bool] = None             # the charge's own flag; None = no charge read
     livemode: bool = False
     reason: str = ""
 
@@ -531,6 +533,23 @@ class StripeDispute:
     amount: Optional[str] = None
     txns: tuple = ()                            # dicts: txn_id, amount (signed), fee (signed)
     livemode: bool = False
+    reason: str = ""
+
+
+@dataclass(frozen=True)
+class StripeRefunds:
+    """Every refund of one payment, oldest first. Each item: refund_id, status, amount, txn_id (the money that left) and
+    failure_txn_id (the money that came back when the refund failed), either None while Stripe has none."""
+    available: bool
+    items: tuple = ()
+    reason: str = ""
+
+
+@dataclass(frozen=True)
+class StripeDisputes:
+    """The ids of every dispute of one payment."""
+    available: bool
+    ids: tuple = ()
     reason: str = ""
 
 
@@ -561,6 +580,10 @@ class StripeIncomingPort(Protocol):
 
     def dispute(self, dispute_id: str) -> StripeDispute: ...
 
+    def refunds(self, payment_intent: str) -> StripeRefunds: ...
+
+    def disputes(self, payment_intent: str) -> StripeDisputes: ...
+
     def payout(self, payout_id: str) -> StripePayout: ...
 
     def balance(self) -> RailBalance: ...
@@ -586,6 +609,12 @@ class NotWiredStripeIncoming:
 
     def dispute(self, dispute_id):
         return StripeDispute(False, reason=self.REASON)
+
+    def refunds(self, payment_intent):
+        return StripeRefunds(False, reason=self.REASON)
+
+    def disputes(self, payment_intent):
+        return StripeDisputes(False, reason=self.REASON)
 
     def payout(self, payout_id):
         return StripePayout(False, reason=self.REASON)

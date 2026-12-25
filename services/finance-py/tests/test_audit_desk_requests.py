@@ -169,7 +169,7 @@ def test_a_request_id_never_means_another_invoice(st):
     pay_page(st, iid, request_id="aj-1-page")
     other_acc = "lg-acc-" + "2" * 26
     st.f["legal"].sow_prices[other_acc] = SowPrice(True, True, True, "750.00")
-    other = issue(st, draft(st, body(legal_ref={**REF, "acceptance_id": other_acc}))["invoice"])["invoice_id"]
+    other = issue(st, draft(st, body(legal_ref={**REF, "version": "1.2", "acceptance_id": other_acc}))["invoice"])["invoice_id"]
     pay_page(st, other, 409, request_id="aj-1-page")
 
 
@@ -192,7 +192,7 @@ def test_a_refunded_invoice_reads_issued_but_the_client_is_never_asked_to_pay_ag
     iid, pi = paid(st)
     st.sim.refund(pi)
     refunded_event(st, pi)
-    assert view(st, iid, "status", "taken_back") == ("issued", "full")
+    assert view(st, iid, "status", "state") == ("issued", "gone")
     for r in ("page-1", None):
         pay_page(st, iid, 409, request_id=r)
     assert posts(st) == 1
@@ -243,7 +243,7 @@ def test_andre_can_still_have_a_refunded_invoice_paid_again(st):
     cs = st.ok(st.post(f"/fin/v1/invoices/{iid}/stripe-checkout", {"request_id": rid()}, andre=ANDRE_TOKEN))["checkout"]
     st.sim.pay(cs["session_id"], method="card")
     completed(st, cs)
-    assert view(st, iid, "status", "taken_back", "refunded", "paid_in_full") == ("paid", "none", "750.00", True)
+    assert view(st, iid, "status", "state", "refunded", "deliver_ok") == ("paid", "here", "750.00", True)
 
 
 # --------------------------------------------------------------------------------------------- Legal's answer, read
@@ -261,12 +261,12 @@ def http_legal(answer, code=200):
 
 
 @pytest.mark.parametrize("change,want", [
-    ({}, SowPrice(True, True, True, "750.00")), ({"sows": []}, SowPrice(True)),
+    ({}, SowPrice(True, True, True, "750.00", "AJ-1")), ({"sows": []}, SowPrice(True)),
     ({"client_id": "globex-2"}, SowPrice(False)), ({"rules_pinned": False}, SowPrice(False)),
     ({"sows": None}, SowPrice(False)), ({"sows": ["x"]}, SowPrice(False)),
     ({"sows": [{**GOOD["sows"][0], "currency": "EUR"}]}, SowPrice(False)),
     ({"sows": [{**GOOD["sows"][0], "doc_sha256": "d" * 64}]}, SowPrice(True)),
-    ({"sows": [{**GOOD["sows"][0], "price": None}]}, SowPrice(True, True, True, None))])
+    ({"sows": [{**GOOD["sows"][0], "price": None}]}, SowPrice(True, True, True, None, "AJ-1"))])
 def test_legals_answer_is_read_strictly(change, want):
     assert http_legal({**GOOD, **change}).sow_price("acme-1", *REF.values()) == want
 

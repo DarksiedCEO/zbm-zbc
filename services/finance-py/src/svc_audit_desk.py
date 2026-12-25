@@ -14,32 +14,18 @@ import reasons as R
 from clock import iso, parse_iso
 from errors import Conflict, NotFound, Unavailable
 from intelligences import i02_receivables as I2
-from ports import SowPrice, StripePayment, StripeSession
+from ports import SowPrice, StripeSession
 from service import Gather, InvalidReasons, Op, Refused, rid, sha
 
 AUDIT_DESK = "audit_desk"
 ACTOR = "intel_02_receivables"
-# Stripe's final dispute states; every other state, known or new, counts as open (fail closed)
-DISPUTE_WON = ("won", "warning_closed", "prevented")
 # the one line of an audit invoice, by the SOW it is for
 SOW_LINES = {"sow_revenue_recovery": "revenue_recovery_services", "sow_seo_audit": "seo_audit_services"}
 DUE_DAYS = 15
-PAYMENT_DEAD = ("requires_payment_method", "canceled")      # AEGIS N6: a completed page whose payment then failed
 
 
-def dispute_state(d: dict) -> str:
-    """``open`` | ``won`` | ``lost`` of one ``stripe_disputes`` record. Only a dispute Stripe has decided, that Finance
-    read back and booked, and whose money is no longer withheld is closed."""
-    if d.get("unread"):
-        return "open"
-    if d.get("unbooked"):
-        back = d["status"] in DISPUTE_WON and M.D(d["unbooked_net"]) == 0 and M.D(d["held"]) == 0
-        return "won" if back else "open"
-    if not d.get("finalized") or M.D(d["held"]) != 0:
-        return "open"
-    if d["status"] == "lost":
-        return "lost"
-    return "won" if d["status"] in DISPUTE_WON else "open"
+def _version(ref: dict) -> str:
+    return ref["version"] if isinstance(ref["version"], str) else f"{ref['version']}.0"
 
 
 class AuditDeskMixin:
@@ -50,59 +36,6 @@ class AuditDeskMixin:
         if inv is None or inv.get("drafted_by") != AUDIT_DESK:
             raise NotFound("no such invoice")
         return inv
-
-    def _invoice_pages(self, invoice_id: str) -> list[dict]:
-        return [s for s in self.db["stripe_sessions"].values() if s["invoice_id"] == invoice_id]
-
-    def _invoice_receipts(self, invoice_id: str) -> tuple[list[dict], list[dict]]:
-        """(payments applied to this invoice, payments that name it but could not be applied: a second payment, a
-        method no longer allowed, ...)."""
-        pages = {s["payment_intent"] for s in self._invoice_pages(invoice_id) if s.get("payment_intent")}
-        applied, unapplied = [], []
-        for rc in self.db["receipts"].values():
-            st = rc.get("stripe") or {}
-            if rc.get("invoice_id") == invoice_id:
-                applied.append(rc)
-            elif rc.get("invoice_id") is None and (
-                    st.get("names_invoice_id") == invoice_id or st.get("payment_intent") in pages
-                    or rc.get("reference_token") == invoice_id
-                    or (rc.get("held_compliance") or {}).get("attributed_invoice_id") == invoice_id):
-                unapplied.append(rc)
-        return applied, unapplied
-
-    def _invoice_dispute(self, invoice_id: str, receipts: list[dict]) -> str:
-        pis = {(rc.get("stripe") or {}).get("payment_intent") for rc in receipts}
-        pis |= {s.get("payment_intent") for s in self._invoice_pages(invoice_id)}
-        pis.discard(None)
-        states = {dispute_state(d) for d in self.db["stripe_disputes"].values() if d.get("payment_intent") in pis}
-        # disputes Andre opened by hand on the invoice (won | lost | withdrawn ...)
-        for d in self.db["disputes"].values():
-            if d["invoice_id"] == invoice_id:
-                states.add(d["status"] if d["status"] in ("open", "lost") else "won")
-        return next((s for s in ("open", "lost", "won") if s in states), "none")
-
-    def _invoice_money(self, inv: dict, applied: list[dict], unapplied: list[dict]) -> dict:
-        refunded = charged = failed = M.ZERO
-        kept = {"applied": M.ZERO, "unapplied": M.ZERO}
-        for name, group in (("applied", applied), ("unapplied", unapplied)):
-            for rc in group:
-                amount = M.D(rc["amount"])
-                r = M.D((rc.get("stripe") or {}).get("refunded") or "0.00")
-                c = self._charged_back_total(rc, inv if name == "applied" else None)
-                f = max(M.ZERO, amount - r - c) if rc["status"] == "returned" else M.ZERO
-                refunded, charged, failed = refunded + r, charged + c, failed + f
-                kept[name] += max(M.ZERO, amount - r - c - f)
-        if refunded + charged + failed <= 0:
-            taken = "none"
-        elif kept["applied"] + kept["unapplied"] <= 0:
-            taken = "full"
-        else:
-            # paid again after a refund, or a duplicate given back: the whole price is still here
-            taken = "none" if kept["applied"] >= M.D(inv["total"]) else "part"
-        return {"money_seen": bool(applied or unapplied), "paid_in_full": bool(applied),
-                "refunded": M.fmt(M.q(refunded)), "charged_back": M.fmt(M.q(charged)),
-                "failed_after_success": M.fmt(M.q(failed)), "unapplied": M.fmt(M.q(kept["unapplied"])),
-                "taken_back": taken}
 
     # --- the draft: one line, for a SOW this client accepted, at that SOW's price ------------------------------
 
@@ -117,9 +50,23 @@ class AuditDeskMixin:
         return [] if ok else [R.item("JOURNAL_INVALID", "the audit desk drafts one ZBM service invoice: one line of "
                                      f"the SOW's own kind, quantity 1, card or ACH, due in {DUE_DAYS} days, no text")]
 
-    def _desk_known_draft(self, request_id: str, body: dict) -> dict | None:
+    def _one_bill_per_order(self, invoice_id: str, drafted_by: str, client_id: str, ref: dict,
+                            sow_number: str | None) -> None:
+        """M5, M13: an order is billed once. The same order is the same client with the same SOW document and version (a
+        second link for it is a second acceptance, not a second order), or the same order number (a corrected fill). The
+        rule holds whenever one of the two invoices is the audit desk's; a void invoice bills nothing. Under the lock."""
+        def same(x: dict) -> bool:
+            a, b = x["legal_ref"], ref
+            return a["acceptance_id"] == b["acceptance_id"] or (a["doc_id"], _version(a)) == (b["doc_id"], _version(b)) \
+                or bool(sow_number) and x.get("sow_number") == sow_number
+        if any(x["invoice_id"] != invoice_id and x["entity"] == "zbm" and x["status"] != "void"
+               and x["client_id"] == client_id and AUDIT_DESK in (x.get("drafted_by"), drafted_by) and same(x)
+               for x in self.db["invoices"].values()):
+            raise Conflict("this accepted SOW already has an invoice")
+
+    def _desk_known_draft(self, request_id: str, body: dict, sow_number: str | None = None) -> dict | None:
         """The invoice this request already made, at any time after (the job may ask again hours after a crash). Under
-        the lock. One live invoice per accepted SOW: another request for the same acceptance is refused."""
+        the lock."""
         inv = self.db["invoices"].get(rid("inv", AUDIT_DESK, request_id))
         ref = dict(body["legal_ref"])
         if inv is not None:
@@ -131,25 +78,21 @@ class AuditDeskMixin:
                 raise Conflict("request_id already used with a different body")
             return {"invoice": self.get_invoice(inv["invoice_id"], full=False), "ledger_event_ids": [],
                     "request_id": request_id}
-        if any(x.get("drafted_by") == AUDIT_DESK and x["status"] != "void"
-               and x["legal_ref"]["acceptance_id"] == ref["acceptance_id"] for x in self.db["invoices"].values()):
-            raise Conflict("this accepted SOW already has an invoice")
+        self._one_bill_per_order(rid("inv", AUDIT_DESK, request_id), AUDIT_DESK, body["client_id"], ref, sow_number)
         return None
 
-    def _desk_draft_check(self, request_id: str, body: dict) -> dict | None:
+    def _desk_draft_check(self, request_id: str, body: dict) -> tuple[dict | None, str | None]:
+        """(the invoice this request already made, or None; the order number Legal has for the SOW)."""
         problems = self._desk_shape(body)
         if problems:
             raise InvalidReasons("invoice draft refused", problems)
         with self.lock:
             known = self._desk_known_draft(request_id, body)
             if known is not None:
-                return known
+                return known, None
             self.require_rules()
-        ref, legal = body["legal_ref"], self.ports.legal
-        ver = ref["version"] if isinstance(ref["version"], str) else f"{ref['version']}.0"
-        args = (body["client_id"], ref["doc_id"], ver, ref["doc_sha256"], ref["acceptance_id"])
         g = Gather(self, f"desk-draft|{request_id}|{iso(self._now())}", ACTOR, body["client_id"])
-        ans = g.call("legal_37", "sow_price", args, lambda: legal.sow_price(*args), SowPrice(False))
+        ans = self._ask_sow(g, body["client_id"], body["legal_ref"])
         if not ans.available:
             raise Unavailable("Legal (37) cannot say what this client accepted; nothing was drafted",
                               ledger_event_ids=g.events)
@@ -165,7 +108,11 @@ class AuditDeskMixin:
                                                 f"{M.fmt(I2.lines_total(body['lines']))}")
         if why:
             raise Refused("invoice draft refused", [why], ledger_event_ids=g.events)
-        return None
+        return None, ans.sow_number
+
+    def _ask_sow(self, g: Gather, client_id: str, ref: dict) -> SowPrice:
+        legal, args = self.ports.legal, (client_id, ref["doc_id"], _version(ref), ref["doc_sha256"], ref["acceptance_id"])
+        return g.call("legal_37", "sow_price", args, lambda: legal.sow_price(*args), SowPrice(False))
 
     # --- the payment page -----------------------------------------------------------------------------------------
 
@@ -176,23 +123,52 @@ class AuditDeskMixin:
         with self.lock:
             self._desk_invoice(invoice_id)
             ent = self.idem.get(key)
-        if ent is not None and ent["h"] != h:
-            raise Conflict("request_id already used with a different body")
+            if ent is None:                          # bound to this invoice before anything else is asked (M15, M19)
+                op = Op(self, f"desk-page|{request_id}", ACTOR, invoice_id)
+                self._idem_add(op, key, h, {"invoice_id": invoice_id})
+                self._commit(op)
+            elif ent["h"] != h:
+                raise Conflict("request_id already used with a different body")
         return key, h
 
+    def _desk_sow_still_stands(self, request_id: str, invoice_id: str) -> None:
+        """M8: no payment page once the SOW is no longer in force at Legal; pages still open are closed at this request.
+        A client who has paid is not touched: he accepted while it was in force."""
+        with self.lock:
+            inv = dict(self._desk_invoice(invoice_id))
+        g = Gather(self, f"desk-sow|{request_id}|{iso(self._now())}", ACTOR, invoice_id)
+        ans = self._ask_sow(g, inv["client_id"], inv["legal_ref"])
+        if not ans.available:
+            raise Unavailable("Legal (37) cannot say whether the SOW is still in force; no page was made",
+                              ledger_event_ids=g.events)
+        if ans.accepted and ans.in_force:
+            return
+        with self._stripe_turn("checkout: close the pages of a SOW not in force"):
+            with self.lock:
+                pages = [s["session_id"] for s in self._invoice_pages(invoice_id) if s["status"] == "open"]
+            for sid in pages:
+                a = self._expire_page(g, sid)
+                if a.available and a.found and a.status in ("expired", "complete"):
+                    with self.lock:
+                        op = Op(self, f"desk-sow|{sid}", ACTOR, invoice_id, g)
+                        op.put("stripe_sessions", sid, {**self.db["stripe_sessions"][sid], "status": a.status,
+                                                        "payment_intent": a.payment_intent})
+                        self._commit(op)
+        raise Refused("no payment page for this invoice", [R.item("LEGAL_NOT_CURRENT", "the accepted SOW is no longer in "
+                                                                                       "force")], ledger_event_ids=g.events)
+
     def _desk_payable(self, invoice_id: str) -> None:
-        """A refunded or charged-back invoice reads ``issued`` again. The audit desk never asks the client to pay twice:
-        once money was seen, or while a dispute is open, only Andre decides what happens next. Under the lock."""
-        applied, unapplied = self._invoice_receipts(invoice_id)
-        if self._invoice_dispute(invoice_id, applied + unapplied) == "open":
-            raise Refused("no payment page for this invoice", [R.item("DISPUTE_OPEN", "a dispute is open on it")])
-        if applied or unapplied:
+        """The page rule for every caller is ``_page_refusal``. The audit desk never asks the client to pay twice, also
+        not after everything went back: once money was seen, only Andre decides what happens next. Under the lock."""
+        if self._money_now(self._desk_invoice(invoice_id)).seen:
             raise Conflict("money was already seen on this invoice; no new payment page")
+
+    # --- the status ------------------------------------------------------------------------------------------------
 
     def _page_state(self, s: dict) -> str | None:
         """``open`` | ``being_paid`` | ``ended``, or None when only Stripe can say."""
         pi = s.get("payment_intent")
-        if s["status"] in ("expired", "payment_failed") or (pi and rid("rct", "stripe", pi) in self.db["receipts"]):
+        if s["status"] in ("expired", "payment_failed") or self._booked(pi):
             return "ended"
         if s["status"] == "complete":
             return "being_paid" if pi else None
@@ -215,34 +191,89 @@ class AuditDeskMixin:
                 if not (a.available and a.found and a.session_id == sid and a.status in ("complete", "expired")
                         and a.livemode == self.cfg.stripe_livemode and (a.status == "expired" or a.payment_intent)):
                     raise Unavailable("Stripe has not said how a payment page of this invoice ended; ask again")
-                status = a.status
-                if status == "complete":
-                    p = g.call("stripe", "payment", (a.payment_intent,),
-                               lambda pi=a.payment_intent: port.payment(pi), StripePayment(False))
-                    if p.available and p.found and p.status in PAYMENT_DEAD and p.charge_status != "succeeded":
-                        status = "payment_failed"
                 with self.lock:
                     op = Op(self, f"audit-status|{sid}", ACTOR, invoice_id, g)
-                    op.put("stripe_sessions", sid, {**self.db["stripe_sessions"][sid], "status": status,
+                    op.put("stripe_sessions", sid, {**self.db["stripe_sessions"][sid], "status": a.status,
                                                     "payment_intent": a.payment_intent})
                     self._commit(op)
 
+    def _desk_view(self, invoice_id: str) -> dict:
+        """Everything Finance's own records say, from one moment. Under the lock."""
+        inv = self._desk_invoice(invoice_id)
+        applied, unapplied = self._invoice_receipts(invoice_id)
+        receipts = applied + unapplied
+        m = self._money_now(inv)
+        pages = {self._page_state(s) for s in self._invoice_pages(invoice_id)}
+        if None in pages:
+            raise Unavailable("a payment page of this invoice ended while it was read; ask again")
+        page = next((x for x in ("being_paid", "open", "ended") if x in pages), "none")
+        dispute = self._invoice_dispute(invoice_id, receipts)
+        causes = list(m.problems)
+        if any(rc.get("conflict") and rc["status"] not in ("refunded", "returned", "charged_back") for rc in receipts):
+            causes.append("PAYMENT_NAMES_TWO_INVOICES")
+        if inv["status"] in ("issued", "paid") and not inv.get("held_compliance") \
+                and (inv["status"] == "paid") != (m.here + m.withheld > 0):
+            causes.append("STATUS_DISAGREES")
+        if any((rc.get("stripe") or {}).get("refund_unmatched") for rc in receipts):
+            causes.append("OLD_REFUNDS_NOT_IDENTIFIED")
+        pending = any((rc.get("stripe") or {}).get("refund_pending") for rc in receipts)
+        return {"inv": inv, "m": m, "page": page, "dispute": dispute, "causes": causes, "pending": pending,
+                "marked": self._invoice_marked(invoice_id, receipts),
+                "stripe": any(rc.get("stripe") for rc in receipts) or page == "being_paid",
+                # held, never why (AEGIS r6): the reason and the ground are Andre's
+                "held": bool(inv.get("held_compliance") or any(rc.get("held_compliance") for rc in receipts))}
+
+    @staticmethod
+    def _desk_ok(v: dict) -> bool:
+        return (v["inv"]["status"] == "paid" and v["m"].price_is_here and v["dispute"] != "open" and not v["held"]
+                and not v["marked"] and not v["pending"] and not v["causes"])
+
+    @staticmethod
+    def _desk_state(v: dict) -> str:
+        m = v["m"]
+        if v["causes"] or v["marked"] and m.seen:
+            return "unclear"
+        if v["dispute"] == "open":
+            return "disputed"
+        if not m.seen:
+            return "on_its_way" if v["page"] == "being_paid" else "none"
+        if m.nothing:
+            return "gone"
+        if m.extra > 0 or m.here > m.total:
+            return "extra"
+        return "here" if m.price_is_here else "part"
+
     def audit_status(self, invoice_id: str) -> dict:
+        """The one answer the audit job acts on. ``deliver_ok`` is true only if exactly the price is here now, nothing is
+        open, held, pending, unread or unclear, AND Stripe, asked at this moment for every payment of the invoice, says
+        the same as the journal. Every loss of an event ends here."""
         with self.lock:
             self._desk_invoice(invoice_id)
         self._refresh_pages(invoice_id)
-        with self.lock:                              # every field below is from this one moment
-            inv = self._desk_invoice(invoice_id)
-            applied, unapplied = self._invoice_receipts(invoice_id)
-            pages = {self._page_state(s) for s in self._invoice_pages(invoice_id)}
-            if None in pages:
-                raise Unavailable("a payment page of this invoice ended while it was read; ask again")
-            return {"invoice_id": inv["invoice_id"], "client_id": inv["client_id"], "entity": inv["entity"],
-                    "kind": inv["kind"], "status": inv["status"], "total": inv["total"], "currency": inv["currency"],
-                    "content_sha256": inv["content_sha256"], "legal_ref": dict(inv["legal_ref"]),
-                    **self._invoice_money(inv, applied, unapplied),
-                    "dispute": self._invoice_dispute(invoice_id, applied + unapplied),
-                    # held, never why (AEGIS r6): the reason and the ground are Andre's
-                    "held": bool(inv.get("held_compliance") or any(rc.get("held_compliance")
-                                                                   for rc in applied + unapplied)),
-                    "page": next((x for x in ("being_paid", "open", "ended") if x in pages), "none")}
+        with self.lock:
+            v = self._desk_view(invoice_id)
+        asked = "not_needed"
+        if v["stripe"]:
+            asked = self._ask_stripe(invoice_id)
+            with self.lock:
+                if "STATUS_DISAGREES" in v["causes"] and asked == "ok":
+                    op = Op(self, f"restate|{invoice_id}|{iso(self._now())}", ACTOR, invoice_id)
+                    self._restate(op, invoice_id)
+                    self._commit(op)
+                v = self._desk_view(invoice_id)
+        if asked == "disagrees":
+            v["causes"].append("STRIPE_DISAGREES")
+        self._unclear_breaks(v["inv"], v["causes"])
+        inv, m, state = v["inv"], v["m"], self._desk_state(v)
+        if asked in ("failed", "busy") and state in ("here", "extra", "part"):
+            state = "unclear"
+        return {"invoice_id": inv["invoice_id"], "client_id": inv["client_id"], "entity": inv["entity"],
+                "kind": inv["kind"], "status": inv["status"], "total": inv["total"], "currency": inv["currency"],
+                "content_sha256": inv["content_sha256"], "legal_ref": dict(inv["legal_ref"]),
+                "deliver_ok": self._desk_ok(v) and asked in ("ok", "not_needed"), "state": state,
+                "unclear": sorted(set(v["causes"])), "stripe": asked, "here": M.sfmt(m.here + m.unapplied),
+                "money_seen": m.seen, "unapplied": M.sfmt(m.unapplied), "refunded": M.sfmt(m.refunded),
+                "charged_back": M.sfmt(m.charged_back), "failed_after_success": M.sfmt(m.failed), "by_hand": m.by_hand,
+                "dispute": "open" if v["dispute"] == "open" else "none",
+                "past_dispute": v["dispute"] if v["dispute"] in ("won", "lost") else "none",
+                "held": v["held"], "page": v["page"]}

@@ -501,12 +501,12 @@ class BooksMixin:
     def draft_invoice(self, principal: str, request_id: str, body: dict) -> dict:
         self._refuse_test_client(body.get("client_id"))
         if principal == "audit_desk":
-            known = self._desk_draft_check(request_id, body)
+            known, sow_number = self._desk_draft_check(request_id, body)
             if known is not None:
                 return known
         with self.lock:
             if principal == "audit_desk":
-                known = self._desk_known_draft(request_id, body)       # again, now under the lock that drafts
+                known = self._desk_known_draft(request_id, body, sow_number)     # again, under the lock that drafts
                 if known is not None:
                     return known
             key, h, ent = self._idem(principal, request_id, "invoices", body)
@@ -541,6 +541,8 @@ class BooksMixin:
             total = I2.lines_total(body["lines"])
             now = self._now()
             iid = rid("inv", principal, request_id)
+            if principal != "audit_desk":
+                self._one_bill_per_order(iid, principal, body["client_id"], body["legal_ref"], None)
             inv = {"invoice_id": iid, "entity": body["entity"], "client_id": body["client_id"],
                    "campaign_id": body.get("campaign_id"), "kind": body["kind"],
                    "lines": [{"line_code": l["line_code"], "quantity": l["quantity"], "unit_price": M.fmt(l["unit_price"]),
@@ -554,6 +556,8 @@ class BooksMixin:
                    "template_vars": body.get("template_vars"), "drafted_by": principal, "drafted_at": iso(now),
                    "status": "draft", "tax_treatment": {"status": "verified" if self.counsel_verified("FIN-CQ-11")
                                                         else "unverified", "basis_row": "FIN-CQ-11"}}
+            if principal == "audit_desk" and sow_number:
+                inv["sow_number"] = sow_number
             inv["content_sha256"] = sha({k: v for k, v in inv.items() if k not in ("status", "tax_treatment")})
             op = Op(self, f"inv|{iid}", "intel_02_receivables", iid)
             op.record(derived_id("invd", iid), "invoice_drafted", "intel_02_receivables", iid,
@@ -599,6 +603,9 @@ class BooksMixin:
                 raise Conflict("invoice changed since you read it (content_sha256 mismatch)")
             if reasons:
                 raise Refused("invoice cannot be issued", R.dedupe(reasons), ledger_event_ids=g.events)
+            if body["decision"] == "approve":
+                self._one_bill_per_order(invoice_id, inv["drafted_by"], inv["client_id"], inv["legal_ref"],
+                                         inv.get("sow_number"))
             now = self._now()
             op = Op(self, f"invdec|{request_id}", "andre", invoice_id, g)
             if body["decision"] == "reject":
@@ -650,6 +657,8 @@ class BooksMixin:
             raise Conflict("only an issued unpaid ZBM service invoice can be voided")
         history_fields = ("paid_at", "returned_at", "refunded", "charged_back", "credited", "credit_notes",
                           "refund_due", "held_compliance", "held_compliance_history")
+        if inv.get("page_try"):
+            raise Conflict("a payment page was asked for and Stripe has not answered yet")
         if any(k in inv for k in history_fields):
             raise Conflict("invoice has payment, adjustment or hold history")
         if any(b.get("leg") == "stripe_unknown_session" and b.get("status") == "open"
@@ -1001,6 +1010,12 @@ class BooksMixin:
             if rc["status"] == "matched" and inv is not None and inv["kind"] == I2.MEDIA_KIND and rc["entity"] == "zbm":
                 op = Op(self, f"rret|{principal}|{request_id}", I2.ACTOR, receipt_id)
                 out = self._media_return(op, rc, inv, body)
+                resp = self._idem_add(op, key, h, {**out, "ledger_event_ids": op.events, "request_id": request_id})
+                self._commit(op)
+                return resp
+            if rc["entity"] == "zbm" and rc.get("into_account") == "1010" and rc["status"] in ("matched", "unapplied"):
+                op = Op(self, f"rret|{principal}|{request_id}", I2.ACTOR, receipt_id)
+                out = self._bank_took_back(op, rc, inv, body)
                 resp = self._idem_add(op, key, h, {**out, "ledger_event_ids": op.events, "request_id": request_id})
                 self._commit(op)
                 return resp

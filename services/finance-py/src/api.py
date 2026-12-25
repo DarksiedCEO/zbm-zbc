@@ -648,6 +648,12 @@ def create_app(service: Service, settings: config_mod.Settings) -> FastAPI:
                        req: m.DepositReturn = Depends(body(m.DepositReturn))) -> dict:
         return svc.deposit_return(who, req.request_id, _id(receipt_id), dump(req))
 
+    @app.post("/fin/v1/receipts/{receipt_id}/movements", dependencies=auth, status_code=201)
+    def receipt_settle(receipt_id: str, _: str = Depends(andre("receipts/movements")),
+                       req: m.SettleMovement = Depends(body(m.SettleMovement))) -> dict:
+        """Andre books ONE movement of a client's money that Finance is missing, under its Stripe or bank identity."""
+        return svc.settle_movement(req.request_id, _id(receipt_id), dump(req))
+
     @app.post("/fin/v1/rails/{rail}/events", dependencies=auth)
     def rail_events(rail: str, who: str = Depends(caller("payout_rail_gateway")),
                     req: m.RailEvents = Depends(body(m.RailEvents))) -> dict:

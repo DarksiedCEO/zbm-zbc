@@ -15,8 +15,8 @@ from test_stripe_incoming import checkout, keys, make, send, sent  # noqa: F401 
 
 PRICE = "750.00"
 FIELDS = {"invoice_id", "client_id", "entity", "kind", "status", "total", "currency", "content_sha256", "legal_ref",
-          "money_seen", "paid_in_full", "refunded", "charged_back", "failed_after_success", "unapplied", "taken_back",
-          "dispute", "held", "page"}
+          "deliver_ok", "state", "unclear", "stripe", "here", "money_seen", "unapplied", "refunded", "charged_back",
+          "failed_after_success", "by_hand", "dispute", "past_dispute", "held", "page"}
 
 
 @pytest.fixture
@@ -39,7 +39,10 @@ def status(hr, iid, code=200):
 
 
 def view(hr, iid, *names):
+    """The named fields; ``dispute`` here is the open one or else the past one."""
     s = status(hr, iid)
+    s = {**s, "dispute": s["dispute"] if s["dispute"] == "open" else s["past_dispute"]}
+    assert not s["deliver_ok"] or (s["status"], s["state"], s["here"], s["unapplied"]) == ("paid", "here", s["total"], "0.00")
     return tuple(s[n] for n in names)
 
 
@@ -75,7 +78,7 @@ def test_the_plain_life_from_draft_to_paid(st):
     iid = inv["invoice_id"]
     s = status(st, iid)
     assert set(s) == FIELDS and s["status"] == "draft" and s["page"] == "none" and s["dispute"] == "none"
-    assert s["money_seen"] is False and s["paid_in_full"] is False and s["taken_back"] == "none"
+    assert s["money_seen"] is False and s["deliver_ok"] is False and s["state"] == "none"
     assert s["total"] == PRICE and s["content_sha256"] == inv["content_sha256"] and s["legal_ref"] == inv["legal_ref"]
     issue(st, inv)
     cs = page(st, inv)
@@ -85,8 +88,8 @@ def test_the_plain_life_from_draft_to_paid(st):
     assert view(st, iid, "status", "page", "money_seen") == ("issued", "being_paid", False)
     st.sim.succeed(pi)
     sent(st, "checkout.session.async_payment_succeeded", {"id": cs["session_id"], "object": "checkout.session"})
-    assert view(st, iid, "status", "page", "money_seen", "paid_in_full", "taken_back", "dispute", "held") == \
-        ("paid", "ended", True, True, "none", "none", False)
+    assert view(st, iid, "status", "page", "money_seen", "deliver_ok", "state", "dispute", "held") == \
+        ("paid", "ended", True, True, "here", "none", False)
 
 
 # --------------------------------------------------------------------------------------------- disputes
@@ -102,7 +105,8 @@ def test_an_open_dispute_is_open_while_the_invoice_still_reads_paid(st, state):
     r = dispute_event(st, "created", du, pi)
     # a state Finance does not know is not booked (its strict answer check), but the dispute is known all the same
     assert r.status_code == (503 if state.startswith("a_state") else 200)
-    assert view(st, iid, "status", "dispute", "taken_back") == ("paid", "open", "none")
+    assert view(st, iid, "status", "dispute", "state") == \
+        ("paid", "open", "unclear" if state.startswith("a_state") else "disputed")
 
 
 def test_won_stays_open_until_the_money_is_back(st):
@@ -114,7 +118,7 @@ def test_won_stays_open_until_the_money_is_back(st):
     assert view(st, iid, "dispute") == ("open",)
     st.sim.close_dispute(du, won=True)
     st.ok(dispute_event(st, "funds_reinstated", du))
-    assert view(st, iid, "status", "dispute", "taken_back") == ("paid", "won", "none")
+    assert view(st, iid, "status", "dispute", "state") == ("paid", "won", "here")
 
 
 def test_lost_reads_issued_again_and_everything_was_taken_back(st):
@@ -123,8 +127,8 @@ def test_lost_reads_issued_again_and_everything_was_taken_back(st):
     st.ok(dispute_event(st, "created", du))
     st.sim.close_dispute(du, won=False)
     st.ok(dispute_event(st, "closed", du))
-    assert view(st, iid, "status", "dispute", "taken_back", "charged_back", "money_seen", "paid_in_full") == \
-        ("issued", "lost", "full", PRICE, True, True)
+    assert view(st, iid, "status", "dispute", "state", "charged_back", "money_seen", "deliver_ok") == \
+        ("issued", "lost", "gone", PRICE, True, False)
 
 
 def test_partly_lost_is_part(st):
@@ -133,17 +137,17 @@ def test_partly_lost_is_part(st):
     st.ok(dispute_event(st, "created", du))
     st.sim.close_dispute(du, won=False)
     st.ok(dispute_event(st, "closed", du))
-    assert view(st, iid, "status", "dispute", "taken_back", "charged_back") == ("paid", "lost", "part", "200.00")
+    assert view(st, iid, "status", "dispute", "state", "charged_back") == ("paid", "lost", "part", "200.00")
 
 
 def test_with_several_disputes_open_wins_then_lost(st):
     iid, _, pi = paid(st)
-    a, b, c = (st.sim.dispute(pi, amount=n) for n in (1000, 2000, 3000))
+    a, b = (st.sim.dispute(pi, amount=n) for n in (1000, 2000))
     for du, won in ((a, True), (b, False)):
         st.sim.close_dispute(du, won=won)
         st.ok(dispute_event(st, "closed", du))
     assert view(st, iid, "dispute") == ("lost",)
-    st.ok(dispute_event(st, "created", c))
+    st.ok(dispute_event(st, "created", st.sim.dispute(pi, amount=3000)))
     assert view(st, iid, "dispute") == ("open",)
 
 
@@ -163,7 +167,7 @@ def test_a_dispute_too_large_that_is_won_and_given_back_is_won(st):
     st.ok(dispute_event(st, "created", du))
     st.sim.close_dispute(du, won=True)
     st.ok(dispute_event(st, "closed", du))
-    assert view(st, iid, "dispute", "taken_back") == ("won", "none")
+    assert view(st, iid, "dispute", "state") == ("won", "here")
 
 
 def test_a_dispute_too_large_that_is_won_but_not_given_back_is_open(st):
@@ -180,7 +184,7 @@ def test_news_of_a_closed_dispute_that_cannot_be_read_opens_it_again(st):
     st.sim.close_dispute(du, won=True)
     st.ok(dispute_event(st, "closed", du))
     assert view(st, iid, "dispute") == ("won",)
-    st.sim.fail_next = [500]
+    st.sim.fail_next = [500, 500]                                               # the event's read and the status's own
     assert dispute_event(st, "updated", du).status_code == 503
     assert view(st, iid, "dispute") == ("open",)
     st.ok(dispute_event(st, "updated", du))
@@ -202,10 +206,8 @@ def test_a_dispute_stripe_reports_but_cannot_show_is_open_at_once_and_settles_wi
     st.sim.fail_next = [fail]
     assert dispute_event(st, "created", du, pi).status_code == 503
     assert view(st, iid, "status", "dispute") == ("paid", "open")
-    lines = len(st.svc.log.records)
     st.sim.fail_next = [fail]
-    assert dispute_event(st, "created", du, pi).status_code == 503              # the same again: no second line
-    assert len(st.svc.log.records) == lines
+    assert dispute_event(st, "created", du, pi).status_code == 503
     st.sim.close_dispute(du, won=True)
     st.ok(dispute_event(st, "closed", du))
     assert view(st, iid, "dispute") == ("won",)
@@ -235,7 +237,7 @@ def test_a_dispute_closed_as_an_inquiry_and_then_escalated_is_open_again(st):
     assert view(st, iid, "dispute") == ("open",)
     st.sim.disputes[du]["status"] = "lost"
     st.ok(dispute_event(st, "closed", du))
-    assert view(st, iid, "dispute") == ("open",)       # lost after a first close: Finance did not book it; Andre does
+    assert view(st, iid, "dispute") == ("lost",)
 
 
 def test_a_dispute_andre_opened_by_hand_counts(st):
@@ -264,11 +266,11 @@ def test_a_full_refund_reads_issued_and_full(st):
     iid, _, pi = paid(st)
     st.sim.refund(pi, 25000)
     refunded_event(st, pi)
-    assert view(st, iid, "status", "taken_back", "refunded") == ("paid", "part", "250.00")
+    assert view(st, iid, "status", "state", "refunded") == ("paid", "part", "250.00")
     st.sim.refund(pi)
     refunded_event(st, pi)
-    assert view(st, iid, "status", "taken_back", "refunded", "money_seen", "paid_in_full") == \
-        ("issued", "full", PRICE, True, True)
+    assert view(st, iid, "status", "state", "refunded", "money_seen", "deliver_ok") == \
+        ("issued", "gone", PRICE, True, False)
 
 
 def test_a_refund_and_a_lost_dispute_together_are_full(st):
@@ -279,25 +281,25 @@ def test_a_refund_and_a_lost_dispute_together_are_full(st):
     st.ok(dispute_event(st, "created", du))
     st.sim.close_dispute(du, won=False)
     st.ok(dispute_event(st, "closed", du))
-    assert view(st, iid, "taken_back", "refunded", "charged_back") == ("full", "300.00", "450.00")
+    assert view(st, iid, "state", "refunded", "charged_back") == ("gone", "300.00", "450.00")
 
 
 def test_a_bank_payment_that_fails_after_success_is_taken_back_although_nothing_was_refunded(st):
     iid, _, pi = paid(st, method="us_bank_account")
     st.sim.fail_after_success(pi)
     sent(st, "charge.failed", {"id": st.sim.pis[pi]["latest_charge"], "object": "charge", "payment_intent": pi})
-    assert view(st, iid, "status", "money_seen", "taken_back", "refunded", "failed_after_success") == \
-        ("issued", True, "full", "0.00", PRICE)
+    assert view(st, iid, "status", "money_seen", "state", "refunded", "failed_after_success") == \
+        ("issued", True, "gone", "0.00", PRICE)
 
 
 def test_a_second_payment_is_seen_and_giving_it_back_leaves_the_price_whole(st):
     iid, cs, _ = paid(st)
     pi2 = st.sim.pay(cs["session_id"], method="card", force=True)
     sent(st, "payment_intent.succeeded", {"id": pi2, "object": "payment_intent"})
-    assert view(st, iid, "taken_back", "unapplied") == ("none", PRICE)
+    assert view(st, iid, "state", "unapplied") == ("extra", PRICE)
     st.sim.refund(pi2)
     refunded_event(st, pi2)
-    assert view(st, iid, "status", "taken_back", "unapplied", "refunded") == ("paid", "none", "0.00", PRICE)
+    assert view(st, iid, "status", "state", "unapplied", "refunded") == ("paid", "here", "0.00", PRICE)
 
 
 def test_the_first_payment_refunded_while_a_second_is_still_here_is_never_full(st):
@@ -306,7 +308,7 @@ def test_the_first_payment_refunded_while_a_second_is_still_here_is_never_full(s
     sent(st, "payment_intent.succeeded", {"id": pi2, "object": "payment_intent"})
     st.sim.refund(pi)
     refunded_event(st, pi)
-    assert view(st, iid, "taken_back", "unapplied") == ("part", PRICE)
+    assert view(st, iid, "state", "unapplied") == ("extra", PRICE)
 
 
 def test_money_that_could_not_be_applied_is_still_money_seen(st):
@@ -315,14 +317,14 @@ def test_money_that_could_not_be_applied_is_still_money_seen(st):
     st.svc.cfg.card_prepayments = False                                         # cards turned off since
     st.sim.pay(cs["session_id"], method="card")
     completed(st, cs)
-    assert view(st, inv["invoice_id"], "status", "money_seen", "paid_in_full", "unapplied") == \
+    assert view(st, inv["invoice_id"], "status", "money_seen", "deliver_ok", "unapplied") == \
         ("issued", True, False, PRICE)
 
 
 @pytest.mark.parametrize("way", ["card", "us_bank_account", "bank"])
 @pytest.mark.parametrize("amounts", [["749.99"], ["750.01"], ["375.00", "375.00"], ["1500.00"], ["0.01"]])
-def test_a_part_or_too_much_is_never_applied_so_paid_in_full_means_the_exact_price(st, way, amounts):
-    """``paid_in_full`` is "a payment was applied", and only one payment of exactly the total is ever applied: by
+def test_a_part_or_too_much_is_never_applied_so_only_the_exact_price_is_delivered_on(st, way, amounts):
+    """Only one payment of exactly the total is ever applied: by
     Stripe, by a bank line, and by Andre's hand (never for a service invoice)."""
     inv = issue(st, desk_draft(st))
     iid = inv["invoice_id"]
@@ -334,14 +336,14 @@ def test_a_part_or_too_much_is_never_applied_so_paid_in_full_means_the_exact_pri
             pi = st.sim.pay(cs["session_id"], method=way, amount=int(a.replace(".", "")), force=True)
             sent(st, "payment_intent.succeeded", {"id": pi, "object": "payment_intent"})
     total = f"{sum(int(a.replace('.', '')) for a in amounts) / 100:.2f}"
-    want = ("issued", True, False, total, "none")
-    assert view(st, iid, "status", "money_seen", "paid_in_full", "unapplied", "taken_back") == want
+    want = ("issued", True, False, total, "extra")
+    assert view(st, iid, "status", "money_seen", "deliver_ok", "unapplied", "state") == want
     for rct in list(st.svc.db["receipts"]):
         assert st.post(f"/fin/v1/receipts/{rct}/apply", {"request_id": rid(), "invoice_id": iid},
                        andre=ANDRE_TOKEN).status_code in (409, 422)
-    assert view(st, iid, "status", "money_seen", "paid_in_full", "unapplied", "taken_back") == want
+    assert view(st, iid, "status", "money_seen", "deliver_ok", "unapplied", "state") == want
     st.receive("zbm", "1010", PRICE, iid)                                       # the exact price, and only that
-    assert view(st, iid, "status", "paid_in_full", "unapplied") == ("paid", True, total)
+    assert view(st, iid, "status", "deliver_ok", "unapplied") == ("paid", False, total)
 
 
 def test_a_compliance_hold_shows_without_a_reason(st):

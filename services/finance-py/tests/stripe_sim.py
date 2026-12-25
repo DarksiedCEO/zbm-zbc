@@ -35,6 +35,7 @@ class SimStripe:
         self.txns: dict = {}
         self.disputes: dict = {}
         self.payouts: dict = {}
+        self.refunds: dict = {}            # re_ -> refund (its own transaction, and one more when it fails)
         self.idem: dict = {}
         self.requests: list = []
         self.fail_next: list = []          # status codes to answer the next requests with
@@ -91,10 +92,59 @@ class SimStripe:
                 if not d:
                     return self._json(404, {"error": {"code": "resource_missing"}})
                 return self._json(200, {**d, "balance_transactions": [self.txns[t] for t in d["_txns"]]})
+            if p == "/v1/refunds":
+                return self._list(self.refund_list(dict(query)["payment_intent"]))
+            if p == "/v1/disputes":
+                return self._list([{**d, "balance_transactions": [self.txns[t] for t in d["_txns"]]}
+                                   for d in reversed(self.disputes.values())
+                                   if d["payment_intent"] == dict(query)["payment_intent"]])
             if len(parts) == 3 and parts[1] == "payouts":
                 po = self.payouts.get(parts[2])
                 return self._json(200, po) if po else self._json(404, {"error": {"code": "resource_missing"}})
         return self._json(404, {"error": {"code": "resource_missing"}})
+
+    def _list(self, rows: list) -> httpx.Response:
+        return self._json(200, {"object": "list", "has_more": False, "data":
+                                [{k: v for k, v in r.items() if not k.startswith("_")} for r in rows]})
+
+    def refund_list(self, pi_id: str) -> list:
+        """Newest first. A test may set the charge's ``amount_refunded`` by hand (a refund that failed, or one more):
+        the list follows it with refunds and transactions that carry no money of their own in ``balance_cents``."""
+        mine = [r for r in self.refunds.values() if r["payment_intent"] == pi_id]
+        want = self.charges[self.pis[pi_id]["latest_charge"]]["amount_refunded"]
+        if type(want) is int:
+            for r in reversed(mine):
+                if sum(x["amount"] for x in mine if x["status"] == "succeeded") <= want:
+                    break
+                if r["status"] == "succeeded":
+                    self.bounce(r["id"], real=False)
+            gap = want - sum(x["amount"] for x in mine if x["status"] == "succeeded")
+            if gap > 0:
+                mine.append(self._new_refund(pi_id, gap, real=False))
+        return [{**r, "balance_transaction": r["_out"], "failure_balance_transaction": r["_back"]}
+                for r in reversed(mine)]
+
+    def _new_refund(self, pi_id: str, amount: int, real: bool = True) -> dict:
+        rid_ = f"re_{self.next_n():04d}sim"
+        r = {"id": rid_, "object": "refund", "amount": amount, "currency": "usd", "payment_intent": pi_id,
+             "charge": self.pis[pi_id]["latest_charge"], "status": "succeeded", "_back": None,
+             "_out": self._refund_txn(-amount, rid_, "refund", real)}
+        self.refunds[rid_] = r
+        return r
+
+    def _refund_txn(self, amount: int, source: str, typ: str, real: bool) -> dict:
+        tid = self._txn(amount, 0, source, typ)
+        return self.txns[tid] if real else self.txns.pop(tid)
+
+    def bounce(self, refund_id: str, real: bool = True) -> None:
+        """A refund that Stripe took back: the money is in the balance again, under a transaction of its own."""
+        r = self.refunds[refund_id]
+        r.update(status="failed", failure_reason="lost_or_stolen_card",
+                 _back=self._refund_txn(r["amount"], refund_id, "refund_failure", real))
+        if real:
+            ch = self.charges[r["charge"]]
+            ch["amount_refunded"] -= r["amount"]
+            ch["refunded"] = False
 
     def _create_session(self, request: httpx.Request, form: dict) -> httpx.Response:
         key = request.headers.get("idempotency-key")
@@ -175,7 +225,8 @@ class SimStripe:
         self.charges[ch_id] = {"id": ch_id, "object": "charge", "amount": amt, "currency": "usd",
                                "status": "pending", "payment_intent": pi_id, "balance_transaction": None,
                                "failure_balance_transaction": None, "livemode": self.livemode,
-                               "payment_method_details": {"type": method}, "amount_refunded": 0, "refunded": False}
+                               "payment_method_details": {"type": method}, "amount_refunded": 0, "refunded": False,
+                               "disputed": False}
         self.pis[pi_id]["latest_charge"] = ch_id
         s.update(status="complete", payment_intent=pi_id)
         if settle:
@@ -205,7 +256,7 @@ class SimStripe:
                                                                           "payment_failure_refund"))
         pi.update(status="requires_payment_method")
 
-    def refund(self, pi_id: str, amount: Optional[int] = None) -> None:
+    def refund(self, pi_id: str, amount: Optional[int] = None) -> str:
         """A refund made at Stripe (the Dashboard, not Finance): the charge's ``amount_refunded`` grows and the money
         leaves the balance (Stripe keeps its processing fee)."""
         pi = self.pis[pi_id]
@@ -213,12 +264,13 @@ class SimStripe:
         amt = ch["amount"] - ch["amount_refunded"] if amount is None else amount
         ch["amount_refunded"] += amt
         ch["refunded"] = ch["amount_refunded"] == ch["amount"]
-        self._txn(-amt, 0, ch["id"], "refund")
+        return self._new_refund(pi_id, amt)["id"]
 
     def dispute(self, pi_id: str, fee: int = 1500, amount: Optional[int] = None) -> str:
         pi = self.pis[pi_id]
         amt = pi["amount"] if amount is None else amount
         du = f"du_{self.next_n():04d}sim"
+        self.charges[pi["latest_charge"]]["disputed"] = True
         self.disputes[du] = {"id": du, "object": "dispute", "amount": amt, "currency": "usd", "status": "needs_response",
                              "payment_intent": pi_id, "charge": pi["latest_charge"], "livemode": self.livemode,
                              "_txns": [self._txn(-amt, fee, du, "adjustment")]}

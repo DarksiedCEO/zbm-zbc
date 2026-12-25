@@ -27,7 +27,8 @@ from pydantic import (AfterValidator, BaseModel, ConfigDict, Field, StringConstr
 from clock import parse_iso
 from ports import (BankBalance, BankTransfer, Certification, ClawbackPage, ClientActivation, ComplianceRuling, GLAnswer,
                    HoldsAnswer, JurisdictionAnswer, LegalAnswer, RegisterParameters, RailAccount, RailBalance, RailLookup, RailSubmit, RegisterRow, SowPrice,
-                   ReceiptDeliveryOutcome, SanctionsAnswer, StripeCheckout, StripeDispute, StripePayment, StripePayout, StripeSession,
+                   ReceiptDeliveryOutcome, SanctionsAnswer, StripeCheckout, StripeDispute, StripeDisputes, StripePayment, StripePayout,
+                   StripeRefunds, StripeSession,
                    TaxAgentAnswer, TierAnswer)
 
 DEFAULT_MAX_VIEWS = 10 ** 12
@@ -176,6 +177,7 @@ class SowPriceM(_S):
     accepted: bool
     in_force: bool
     price: Optional[Annotated[str, StringConstraints(pattern=r"^[1-9][0-9]{0,8}\.[0-9]{2}$")]] = None
+    sow_number: Optional[Annotated[str, StringConstraints(min_length=1, max_length=60)]] = None
 
 
 class RailAccountM(_S):
@@ -287,6 +289,7 @@ class StripePaymentM(_S):
     failure_amount: Optional[Money] = None
     failure_fee: Optional[Money] = None
     amount_refunded: Optional[PosMoney] = None
+    disputed: Optional[bool] = None
     livemode: bool = False
     reason: Reason = ""
 
@@ -319,6 +322,28 @@ class StripeDisputeM(_S):
         if self.found and any(getattr(self, f) is None for f in ('dispute_id', 'status', 'amount')):
             raise ValueError("a found Stripe object must carry dispute_id, status, amount")
         return self
+
+
+class StripeRefundM(_S):
+    refund_id: StripeId
+    status: Literal["pending", "requires_action", "succeeded", "failed", "canceled"]
+    amount: PosMoney
+    txn_id: Optional[StripeId]
+    txn_amount: Optional[Money]
+    failure_txn_id: Optional[StripeId]
+    failure_amount: Optional[Money]
+
+
+class StripeRefundsM(_S):
+    available: Literal[True]
+    items: tuple[StripeRefundM, ...] = Field(default=(), max_length=100)
+    reason: Reason = ""
+
+
+class StripeDisputesM(_S):
+    available: Literal[True]
+    ids: tuple[StripeId, ...] = Field(default=(), max_length=100)
+    reason: Reason = ""
 
 
 class StripePayoutM(_S):
@@ -357,7 +382,8 @@ MODELS: dict[type, type[BaseModel]] = {
     RailAccount: RailAccountM, RailSubmit: RailSubmitM, RailLookup: RailLookupM, RailBalance: BalanceM,
     BankBalance: BalanceM, BankTransfer: BankTransferM, TaxAgentAnswer: TaxAgentAnswerM, GLAnswer: GLAnswerM,
     StripeCheckout: StripeCheckoutM, StripeSession: StripeSessionM, StripePayment: StripePaymentM,
-    StripeDispute: StripeDisputeM, StripePayout: StripePayoutM,
+    StripeDispute: StripeDisputeM, StripePayout: StripePayoutM, StripeRefunds: StripeRefundsM,
+    StripeDisputes: StripeDisputesM,
 }
 # answers without an ``available`` switch: every field is always checked
 _ALWAYS = (RailSubmit, BankTransfer, StripeCheckout, ReceiptDeliveryOutcome)

@@ -586,6 +586,17 @@ class DepositReturn(Strict):
     value_date: date
 
 
+class SettleMovement(Strict):
+    """One movement of one payment, booked by Andre: a Stripe payment names Stripe's balance transaction, a bank payment
+    the hash of the bank's reference. ``evidence_sha256``: the statement or screen he read it from."""
+    request_id: Id
+    direction: Literal["in", "out"]
+    amount: PositiveMoney
+    stripe_txn: Optional[Annotated[str, Field(pattern=r"^txn_[A-Za-z0-9_]{1,120}$")]] = None
+    bank_ref_sha256: Optional[Sha] = None
+    evidence_sha256: Sha
+
+
 class CorrectionLine(Strict):
     entity: Optional[Literal["zbc", "zbm"]] = None
     account: Annotated[str, Field(pattern=r"^[0-9]{4}$")]

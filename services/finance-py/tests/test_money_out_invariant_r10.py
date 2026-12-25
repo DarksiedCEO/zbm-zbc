@@ -67,6 +67,8 @@ NOT_CLIENT_MONEY = {
     ("POST", "/fin/v1/client-receipts/{client_receipt_id}/send"): "a document",
     ("POST", "/fin/v1/receipts/{receipt_id}/return"): "records a return the BANK made (a fact); a sanctions-held "
                                                        "one is flagged OFAC (RTM-05)",
+    ("POST", "/fin/v1/receipts/{receipt_id}/movements"): "Andre books one movement that already happened (Stripe or the "
+                                                          "bank moved the money); a held one is flagged like a return",
     ("POST", "/fin/v1/rails/{rail}/events"): "records what the payout rail did",
     ("POST", "/fin/v1/disputes"): "records a Stripe dispute (Stripe moves the money)",
     ("POST", "/fin/v1/disputes/{dispute_id}/outcome"): "records a dispute outcome",
