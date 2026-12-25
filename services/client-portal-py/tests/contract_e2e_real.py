@@ -122,10 +122,10 @@ def main() -> int:
     import clock as finance_clock                           # noqa: E402
     import ports as finance_ports                           # noqa: E402
 
-    def invoice(client, ref, acc_id):
+    def invoice(client, ref, acc_id, line="creative_services"):
         inv = hr.ok(hr.post("/fin/v1/invoices", {
             "request_id": FH.rid(), "entity": "zbm", "client_id": client, "kind": "service",
-            "lines": [{"line_code": "creative_services", "quantity": 1, "unit_price": "1500.00"}],
+            "lines": [{"line_code": line, "quantity": 1, "unit_price": "500.00"}],   # an order is billed up to its price
             "payment_methods": ["ach"], "legal_ref": {**ref, "acceptance_id": acc_id}}, caller="onboarding"), 201)["invoice"]
         r = hr.post(f"/fin/v1/invoices/{inv['invoice_id']}/decision",
                     {"request_id": FH.rid(), "content_sha256": inv["content_sha256"], "decision": "approve"},
@@ -184,7 +184,7 @@ def main() -> int:
     code, body = invoice("globex-2", sow_ref, sow_acc)
     out["wrong_client_invoice"] = [code, "LEGAL_NOT_CURRENT" in json.dumps(body)]
     # tampered document hash in Finance's contract reference
-    code, body = invoice("acme-1", {**sow_ref, "doc_sha256": "f" * 64}, sow_acc)
+    code, body = invoice("acme-1", {**sow_ref, "doc_sha256": "f" * 64}, sow_acc, line="strategy_services")
     out["tampered_hash_invoice"] = [code, "LEGAL_NOT_CURRENT" in json.dumps(body)]
 
     # ---------------------------------------------------------------- 5) negatives at the link
