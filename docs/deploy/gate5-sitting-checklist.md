@@ -2023,6 +2023,7 @@ exactly `deployment_status` and `stopped_at`, both text, as in `secret-commit.be
   `GUARD_EVIDENCE_MALFORMED:NOTHING_BEGUN_CORRECT_THE_FILE_AND_GIVE_IT_AGAIN`): it is not shown, not kept, and you are asked nothing about it. The refusal names each fault, a row and a key by its
   number. **Nobody has judged such a file:** look on Railway yourself whether Compliance ran past config.load. Such a file, and a row with a word that is not accepted, leaves a record
   `guard-doubt-<n>.json` of the kind UNJUDGED: when, which step, which row or why, and the file's sha256; no text of the file. `status` and every later begin show it, also after a corrected file.
+  [Andre 2026-12-25 13:56 PT: a damaged or wrongly formed guard file is refused and recorded UNJUDGED, not asked about; it changes in this point his Q-b of 2026-12-24 13:51 PT and his rule of 2026-12-25 08:06 PT.]
   One record for the same file and step, at most 200 in a run (then the refusal says that it was not recorded). A file that is no guard at all, one that is too large, and a row that only has to wait leave none. The guard of the other step refuses `THIS_IS_THE_GUARD_OF_<step>:...`.
 - [Round 26] **Did Compliance run past config.load? Then write exactly `past config.load`. If you do not know, look at its log on Railway. If you still cannot tell, call the coordinator.**
   `stopped_at` takes exactly four words (`deployment_status`: the word Railway shows): `past config.load` (its log goes further: that must not be), `""` (Railway still works on it),
@@ -2036,6 +2037,7 @@ exactly `deployment_status` and `stopped_at`, both text, as in `secret-commit.be
   | BUILDING, DEPLOYING, INITIALIZING, QUEUED, WAITING, REMOVING | wait | wait | wait | asked back |
   | SUCCESS, SLEEPING | wait | not a row | wait | asked back |
 
+  [Andre 2026-12-25 13:56 PT; it changes his Q-f of 2026-12-24 07:09 PT: SUCCESS, SLEEPING and REMOVING beside `config.load` or `""` wait; they are no longer asked back as what must not be.]
   Not a row, and any other word, also in other letters or with a blank (`Crashed`, `config load`): `GUARD_EVIDENCE_MALFORMED:...`, with the accepted words. Wait:
   `COMPLIANCE_IS_STILL_STARTING:WAIT_AND_READ_THE_GUARD_AGAIN`: right after a deployment Railway shows such a word for a few minutes. Look again in 5 minutes. Still SUCCESS or SLEEPING after 15 minutes:
   open its log; if it goes further than config.load the row says `past config.load`. Still another of these words after 15 minutes: contact the coordinator.

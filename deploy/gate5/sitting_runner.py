@@ -5725,7 +5725,7 @@ GUARD_PLACES = {
 # Round 26 (coordinator, 2026-12-25): the one thing that matters stands first on every such screen, before any word that would be a good row.
 DID_IT_RUN_PAST = ('Did it run past config.load? Then write exactly: past config.load. If you do not know, look at its log on Railway. If you still cannot tell, call the coordinator')
 _IN_WORK = {'config.load': 'WAIT', NEVER_STARTED: 'WAIT', '': 'WAIT', PAST: 'FATAL'}
-_IT_RUNS = {'config.load': 'WAIT', NEVER_STARTED: 'UNKNOWN', '': 'WAIT', PAST: 'FATAL'}
+_IT_RUNS = {'config.load': 'WAIT', NEVER_STARTED: 'UNKNOWN', '': 'WAIT', PAST: 'FATAL'}  # this and REMOVING below: Andre, 2026-12-25 13:56 PT (they were fatal)
 _IT_ENDED = {'config.load': 'CLEAN', NEVER_STARTED: 'CLEAN', '': 'UNKNOWN', PAST: 'FATAL'}
 _NOT_BEGUN = {'config.load': 'UNKNOWN', NEVER_STARTED: 'CLEAN', '': 'UNKNOWN', PAST: 'FATAL'}
 GUARD_TABLE = {
