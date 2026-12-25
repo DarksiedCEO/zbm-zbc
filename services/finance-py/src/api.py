@@ -272,7 +272,7 @@ NAMED_ROUTES: dict[str, tuple[tuple[str, re.Pattern], ...]] = {
     "rail_gateway": (("POST", STRIPE_EVENTS_ROUTE),),
     "payout_rail_gateway": (("POST", PAYOUT_RAIL_EVENTS_ROUTE),),
     "audit_desk": (("POST", AUDIT_STATUS_ROUTE), ("POST", re.compile(r"/fin/v1/invoices")),
-                   ("POST", re.compile(r"/fin/v1/invoices/[A-Za-z0-9._:-]{1,128}/stripe-checkout(/replace)?")),
+                   ("POST", re.compile(r"/fin/v1/invoices/[A-Za-z0-9._:-]{1,128}/stripe-checkout(/replace|/close)?")),
                    ("GET", re.compile(r"/fin/v1/audit-desk/drafts/[A-Za-z0-9._:-]{1,128}"))),
     "ops_cron": (("POST", re.compile(r"/fin/v1/jobs/stripe-sessions/run")),),
     "ops_alerts": (("POST", re.compile(r"/fin/v1/ops/observations/run")),),
@@ -683,6 +683,12 @@ def create_app(service: Service, settings: config_mod.Settings) -> FastAPI:
                         req: m.StripeCheckoutRequest = Depends(body(m.StripeCheckoutRequest))) -> dict:
         return svc.stripe_checkout(who, req.request_id, _id(invoice_id))
 
+    @app.post("/fin/v1/invoices/{invoice_id}/stripe-checkout/close", dependencies=auth)
+    def stripe_checkout_close(invoice_id: str, _: str = Depends(caller("audit_desk")),
+                              req: m.RunRequest = Depends(body(m.RunRequest))) -> dict:
+        """The order is over: close every open page of this invoice at Stripe. Nothing else."""
+        return svc.close_pages(req.request_id, _id(invoice_id))
+
     @app.post("/fin/v1/invoices/{invoice_id}/stripe-checkout/replace", dependencies=auth)
     def stripe_checkout_replace(invoice_id: str, _: str = Depends(caller("audit_desk")),
                                 req: m.PageReplace = Depends(body(m.PageReplace))) -> dict:
@@ -719,7 +725,7 @@ def create_app(service: Service, settings: config_mod.Settings) -> FastAPI:
     @app.post("/fin/v1/disputes/{dispute_id}/outcome", dependencies=auth)
     def dispute_outcome(dispute_id: str, _: str = Depends(andre("disputes/outcome")),
                         req: m.DisputeOutcome = Depends(body(m.DisputeOutcome))) -> dict:
-        return svc.dispute_outcome(req.request_id, _id(dispute_id), req.outcome)
+        return svc.dispute_outcome(req.request_id, _id(dispute_id), req.outcome, req.reason)
 
     @app.post("/fin/v1/refunds/{campaign_id}", dependencies=auth, status_code=201)
     def refund(campaign_id: str, who: str = Depends(caller("scheduler")),

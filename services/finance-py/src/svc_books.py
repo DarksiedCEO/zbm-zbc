@@ -15,12 +15,12 @@ import chart as C
 import money as M
 import reasons as R
 from clock import iso, parse_iso
-from errors import Conflict, Invalid, NotFound
+from errors import Conflict, Invalid, NotFound, Unavailable
 from intelligences import i01_journal as J
 from intelligences import i02_receivables as I2
 from intelligences import i07_reconciliation as I7
 from ledger import derived_id
-from ports import ClientActivation, LegalAnswer, RegisterParameters
+from ports import ClientActivation, LegalAnswer, RegisterParameters, StripeSession
 from service import LA, Gather, InvalidReasons, Op, PostingRefused, Refused, rid, sha, sha_text
 from textguard import banned_words_in
 
@@ -506,13 +506,20 @@ class BooksMixin:
         return self._draft_invoice(principal, request_id, body)
 
     def _draft_invoice(self, principal: str, request_id: str, body: dict) -> dict:
+        sow_number = None
         if principal == "audit_desk":
             known, sow_number = self._desk_draft_check(request_id, body)
             if known is not None:
                 return known
+        new = {"invoice_id": rid("inv", principal, request_id), "entity": body["entity"], "kind": body["kind"],
+               "client_id": body["client_id"], "legal_ref": body["legal_ref"], "drafted_by": principal,
+               "lines": [{"line_code": x["line_code"], "amount": M.fmt(I2.line_amount(x))} for x in body["lines"]]}
+        said = {} if new["invoice_id"] in self.db["invoices"] else self._ask_orders(
+            Gather(self, f"draft-orders|{principal}|{request_id}|{iso(self._now())}", "intel_02_receivables",
+                   body["client_id"]), new, own=principal != "audit_desk")
         with self.lock:
             if principal == "audit_desk":
-                known = self._desk_known_draft(request_id, body, sow_number)     # again, under the lock that drafts
+                known = self._desk_known_draft(request_id, body)                 # again, under the lock that drafts
                 if known is not None:
                     return known
             key, h, ent = self._idem(principal, request_id, "invoices", body)
@@ -547,8 +554,12 @@ class BooksMixin:
             total = I2.lines_total(body["lines"])
             now = self._now()
             iid = rid("inv", principal, request_id)
-            if principal != "audit_desk":
-                self._one_bill_per_order(iid, principal, body["client_id"], body["legal_ref"], None)
+            try:
+                self._order_rule(new, said)
+            except Unavailable:
+                if principal == "audit_desk":
+                    raise
+                # Legal is silent: a draft bills nobody, and Andre's approval asks again and waits for the answer
             inv = {"invoice_id": iid, "entity": body["entity"], "client_id": body["client_id"],
                    "campaign_id": body.get("campaign_id"), "kind": body["kind"],
                    "lines": [{"line_code": l["line_code"], "quantity": l["quantity"], "unit_price": M.fmt(l["unit_price"]),
@@ -562,7 +573,9 @@ class BooksMixin:
                    "template_vars": body.get("template_vars"), "drafted_by": principal, "drafted_at": iso(now),
                    "status": "draft", "tax_treatment": {"status": "verified" if self.counsel_verified("FIN-CQ-11")
                                                         else "unverified", "basis_row": "FIN-CQ-11"}}
-            if principal == "audit_desk" and sow_number:
+            sow_number = sow_number or next((a.sow_number for k, a in said.items() if k[3] == body["legal_ref"]["acceptance_id"]
+                                             and a.available), None)
+            if sow_number:
                 inv["sow_number"] = sow_number
             inv["content_sha256"] = sha({k: v for k, v in inv.items() if k not in ("status", "tax_treatment")})
             op = Op(self, f"inv|{iid}", "intel_02_receivables", iid)
@@ -601,6 +614,10 @@ class BooksMixin:
                 reasons += self._rows_reasons(g, ("US-ROSCA",), "FIN-22")
                 reasons += self._counsel_reasons("FIN-CQ-10")
                 reasons += I2.recurring_problems(inv)
+        said = self._ask_orders(g, inv) if body["decision"] == "approve" and not reasons else {}
+        if any(not a.available for a in said.values()):
+            reasons.append(R.item("DEPENDENCY_UNAVAILABLE:legal_37", "Legal (37) cannot say for which order this SOW was "
+                                                                     "accepted", rule="FIN-29"))
         with self.lock:
             inv = self.db["invoices"][invoice_id]
             if inv["status"] != "draft":
@@ -610,8 +627,7 @@ class BooksMixin:
             if reasons:
                 raise Refused("invoice cannot be issued", R.dedupe(reasons), ledger_event_ids=g.events)
             if body["decision"] == "approve":
-                self._one_bill_per_order(invoice_id, inv["drafted_by"], inv["client_id"], inv["legal_ref"],
-                                         inv.get("sow_number"))
+                self._order_rule(inv, said)
             now = self._now()
             op = Op(self, f"invdec|{request_id}", "andre", invoice_id, g)
             if body["decision"] == "reject":
@@ -651,12 +667,15 @@ class BooksMixin:
                     except PostingRefused as exc:
                         raise InvalidReasons("invoice posting refused", exc.reasons) from None
             op.put("invoices", invoice_id, new)
+            self._restate(op, invoice_id)            # a wire of exactly the price that came before the approval counts now
+            new = op.get("invoices", invoice_id)
             resp = self._idem_add(op, key, h, {"invoice": new, "ledger_event_ids": op.events, "request_id": request_id})
             self._commit(op)
             return resp
 
-    def _unpaid_service_original(self, inv: dict) -> dict:
-        """Conservative proof of one untouched service receivable, under self.lock."""
+    def _unpaid_service_original(self, inv: dict, expired: frozenset = frozenset()) -> dict:
+        """Conservative proof of one untouched service receivable, under self.lock. ``expired``: its payment pages that Stripe
+        itself said, in this very request, are expired and were never paid on (ADR 0061); without them any page refuses."""
         iid = inv["invoice_id"]
         if (inv.get("entity"), inv.get("kind"), inv.get("status"), inv.get("currency")) != \
                 ("zbm", "service", "issued", "USD"):
@@ -672,6 +691,8 @@ class BooksMixin:
             raise Conflict("an unassessed Checkout payment requires external review before any invoice void")
         for coll in ("receipts", "stripe_sessions", "stripe_disputes", "disputes", "refunds", "client_receipts"):
             for rec in self.db[coll].values():
+                if coll == "stripe_sessions" and rec.get("session_id") in expired:
+                    continue
                 hold = rec.get("held_compliance")
                 if any(rec.get(field) == iid for field in ("invoice_id", "reference_token", "attributed_invoice_id")) or \
                         (isinstance(hold, dict) and hold.get("attributed_invoice_id") == iid):
@@ -710,8 +731,37 @@ class BooksMixin:
                 raise Conflict("later receivable or service revenue correction requires separate review")
         return original
 
+    def _prove_pages_expired(self, request_id: str, invoice_id: str) -> frozenset:
+        """ADR 0061: close every page of this invoice at Stripe and read each one back. Only if Stripe itself says of all of them
+        that they are expired and nobody ever tried to pay is the answer their ids; tried or paid is a 409, not sure a 503. In
+        the Stripe turn, outside the lock."""
+        try:
+            self._settle_page_try("andre", request_id, invoice_id)
+        except Refused as exc:
+            raise Unavailable("Stripe has not said whether another page was made; nothing was voided, ask again") from exc
+        with self.lock:
+            mine = [dict(s) for s in self._invoice_pages(invoice_id)]
+            self._unpaid_service_original(self.db["invoices"][invoice_id], frozenset(s["session_id"] for s in mine))
+        g = Gather(self, f"voidpages|{request_id}|{iso(self._now())}", "andre", invoice_id)
+        self._close_pages(g, f"voidpages|{request_id}", invoice_id,
+                          [s["session_id"] for s in mine if s["status"] in ("open", "invoice_paid")])
+        port = self.ports.stripe_in
+        for s in mine:
+            sid = s["session_id"]
+            a = g.call("stripe", "session", (sid,), lambda sid=sid: port.session(sid), StripeSession(False))
+            if not (a.available and a.found and a.session_id == sid and a.livemode == self.cfg.stripe_livemode) \
+                    or a.status not in ("complete", "expired"):
+                raise Unavailable("Stripe did not say how a payment page of this invoice ended; nothing was voided, ask again",
+                                  ledger_event_ids=g.events)
+            if a.status != "expired" or a.payment_intent or s.get("payment_intent"):
+                raise Conflict("the client paid or tried to pay on a page of this invoice; it is not voided")
+        with self.lock:
+            if self._invoice_marked(invoice_id, []):
+                raise Conflict("Stripe reported something that is not read yet and may be about this invoice; ask again later")
+        return frozenset(s["session_id"] for s in mine)
+
     def void_invoice(self, request_id: str, invoice_id: str, body: dict) -> dict:
-        # Same order as Checkout: no remote call; serialize creation through its final commit.
+        # Same order as Checkout: serialize creation through its final commit. No remote call unless ``close_pages`` asks for it.
         with self._stripe_turn("unpaid invoice void"):
             with self.lock:
                 key, digest, ent = self._idem("andre", request_id, f"invoices/{invoice_id}/void", body)
@@ -723,7 +773,12 @@ class BooksMixin:
                     raise NotFound("no such invoice")
                 if body["content_sha256"] != inv["content_sha256"]:
                     raise Conflict("invoice changed since you read it")
-                original = self._unpaid_service_original(inv)
+            pages = self._prove_pages_expired(request_id, invoice_id) if body.get("close_pages") else frozenset()
+            with self.lock:
+                inv = self.db["invoices"][invoice_id]
+                if body["content_sha256"] != inv["content_sha256"]:
+                    raise Conflict("invoice changed since you read it")
+                original = self._unpaid_service_original(inv, pages)      # everything once more, under the lock that commits
                 op = Op(self, f"invvoid|{request_id}", "andre", invoice_id)
                 try:
                     reversal = self._post(op, "zbm", J.reversal_lines(original), "F11v",
@@ -764,11 +819,14 @@ class BooksMixin:
             inv = self.db["invoices"].get(invoice_id)
             if inv is None:
                 raise NotFound("no such invoice")
+            again = inv["entity"] == "zbm" and inv["kind"] != I2.MEDIA_KIND and inv["status"] == "paid" \
+                and self._money_now(inv).price_is_here
             return {"invoice_id": inv["invoice_id"], "entity": inv["entity"], "client_id": inv["client_id"],
                     "kind": inv["kind"], "status": inv["status"], "currency": inv.get("currency", "USD"),
                     "paid_at": inv.get("paid_at"),
-                    "refunded": bool(inv.get("refunded")) and M.D(inv["refunded"]) > 0,
-                    "charged_back": bool(inv.get("charged_back")) and M.D(inv["charged_back"]) > 0,
+                    # P17: true while the price is not here because money went back; not for ever once he paid again
+                    "refunded": bool(inv.get("refunded")) and M.D(inv["refunded"]) > 0 and not again,
+                    "charged_back": bool(inv.get("charged_back")) and M.D(inv["charged_back"]) > 0 and not again,
                     # AEGIS r4: a payment held by Compliance is not releasable for delivery (seo-py: INVOICE_HELD)
                     "held": bool(inv.get("held_compliance"))}
 
@@ -828,6 +886,8 @@ class BooksMixin:
                                                 "the line was booked", None)
                 check = checks.get(inv["client_id"]) if (ok_zbc or ok_zbm) else None
                 src = {"kind": "receipt", "id": rct}
+                if entity == "zbm":
+                    src["on"] = str(ln["value_date"])
                 try:
                     po = self._bank_stripe_payout(op, ln, amt, rct) if (inv is None and entity == "zbm"
                                                                          and acct == "1010") else None
@@ -902,6 +962,7 @@ class BooksMixin:
                         if ucheck:
                             status = self._hold_unapplied(op, rct, att, ucheck, M.fmt(amt), str(ln["value_date"]),
                                                           "ACH or wire")
+                self._restate_payment(op, rct)
                 results.append({"receipt_id": rct, "status": status, "entry_id": e["entry_id"]})
             resp = self._idem_add(op, key, h, {"results": results, "ledger_event_ids": op.events,
                                                "request_id": request_id})
@@ -1149,19 +1210,24 @@ class BooksMixin:
             self._commit(op)
             return resp
 
-    def dispute_outcome(self, request_id: str, dispute_id: str, outcome: str) -> dict:
+    def dispute_outcome(self, request_id: str, dispute_id: str, outcome: str, reason: Optional[str] = None) -> dict:
+        """``lost`` means that the client is owed money: on the audit desk's invoices the dispute stays open until that much went
+        back, or until Andre ends it here with ``settled`` and a reason (P10)."""
         with self.lock:
-            key, h, ent = self._idem("andre", request_id, f"dispute/{dispute_id}", outcome)
+            key, h, ent = self._idem("andre", request_id, f"dispute/{dispute_id}", [outcome, reason] if reason else outcome)
             if ent:
                 return ent["response"]
             d = self.db["disputes"].get(dispute_id)
             if d is None:
                 raise NotFound("no such dispute")
-            if d["status"] != "open":
-                raise Conflict(f"dispute is already {d['status']}")
+            if d["status"] != ("lost" if outcome == "settled" else "open"):
+                raise Conflict(f"dispute is already {d['status']}" if outcome != "settled" else
+                               f"only a lost dispute is settled; this one is {d['status']}")
+            if outcome == "settled" and len((reason or "").strip()) < 10:
+                raise Invalid("settling a lost dispute without the money going back needs a reason (10 characters or more)")
             op = Op(self, f"dspo|{request_id}", "andre", dispute_id)
-            new = {**d, "status": outcome, "closed_at": iso(self._now())}
-            op.record(derived_id("dspc", dispute_id), "dispute_closed", "andre", dispute_id,
+            new = {**d, "status": outcome, "closed_at": iso(self._now()), **({"reason": reason} if reason else {})}
+            op.record(derived_id("dspc", dispute_id, *(("settled",) if outcome == "settled" else ())), "dispute_closed", "andre", dispute_id,
                       {"dispute_id": dispute_id, "outcome": outcome}, f"Dispute closed: {outcome}")
             op.put("disputes", dispute_id, new)
             prof = self.db["profiles"].get(d.get("campaign_id") or "")
@@ -1457,6 +1523,8 @@ class BooksMixin:
             if entity not in C.ENTITIES:
                 raise NotFound("no such entity")
             rev = body.get("reverses_entry_id")
+            if rev and (self.entries_by_id.get(rev) or {}).get("memo_code") == "F14":
+                raise Conflict("this entry only puts an invoice's money where its sum belongs; Finance would post it again")
             if rev and not body.get("lines"):
                 orig = self.entries_by_id.get(rev)
                 if orig is None:
@@ -1484,7 +1552,9 @@ class BooksMixin:
                 raise InvalidReasons("correction refused", exc.reasons) from None
             about = (self._as_booked(e).get("source") or {}).get("id")      # a payment's own entry reversed
             about = (self.db["stripe_disputes"].get(about) or {}).get("receipt_id") or about
-            self._restate(op, (self.db["receipts"].get(about) or {}).get("invoice_id"))
+            self._restate(op, about if about in self.db["invoices"] else None)
+            if about in self.db["receipts"]:
+                self._restate_payment(op, about)
             resp = self._idem_add(op, key, h, {"entry": e, "ledger_event_ids": op.events, "request_id": request_id})
             self._commit(op)
             return resp

@@ -388,7 +388,7 @@ class HttpLegal(_Base):
                 if (s["doc_id"], s["version"], s["doc_sha256"], s["acceptance_id"]) == want:
                     if s["currency"] != "USD":
                         return SowPrice(False)
-                    return SowPrice(True, True, s["in_force"], s["price"], s.get("sow_number"))
+                    return SowPrice(True, True, s["in_force"], s["price"], s["sow_number"])
         except (KeyError, TypeError):
             return SowPrice(False)
         return SowPrice(True)

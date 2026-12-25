@@ -78,12 +78,21 @@ paid time and whether anything was refunded or charged back — no amounts, line
 reaches no other route but the token-free `GET /health` (403 everywhere else, `tests/test_seo_route_allowlist.py`; ADR 0009 decision 2, ADR 0017
 W3-2 / W3-5).
 
-## The audit job (`audit_desk`): five routes
+## The audit job (`audit_desk`): six routes
 
 - `POST /fin/v1/invoices`: one line for a SOW the client accepted, at the price Legal reads from it. Andre still issues it.
+  **One order is billed once** (`src/svc_orders.py`; every caller; at the draft and again at Andre's approval): the ZBM service
+  invoices of one client, for one order and one line code, together never exceed the price Legal reads from the SOW. Same
+  order = same order number, whatever its spelling; without a number, the same SOW version or acceptance. So instalments and
+  other work (another line code) under one SOW are fine, a second full bill is a 409. An invoice of the audit desk is always
+  the whole price and stands alone. No readable price: one invoice. Legal silent: the desk gets no draft, nobody gets an
+  approval where another invoice could be doubled. Monthly invoices (retainer, subscription) are not covered.
 - `POST /fin/v1/invoices/{id}/stripe-checkout`: the payment page, only for its own invoice, never once money was seen on it.
 - `POST /fin/v1/invoices/{id}/stripe-checkout/replace`: the link went to a wrong address: the old page is closed at Stripe
   first, then a new one. `GET /fin/v1/audit-desk/drafts/{request_id}`: did this draft request make an invoice.
+- `POST /fin/v1/invoices/{id}/stripe-checkout/close`: the order is over: every open page of the invoice is closed at Stripe,
+  nothing else (no void, no refund). `pages` is what Stripe says now, never what was asked: `closed`, `paid`, `being_paid`;
+  503: not sure, ask again. The same id asked again closes what is open then. It needs no ALLOW and no SOW in force.
 - `POST /fin/v1/invoices/{id}/audit-status`, body `{}` (anything else: 422): a POST because it asks Stripe and books what
   Finance had not heard of; repeat it freely, every answer is new. **Act only on `deliver_ok`**.
   True only if exactly the price is here now and nothing is open, held, pending, unread or unclear, AND
@@ -93,8 +102,22 @@ W3-2 / W3-5).
   A signed Stripe event is a claim: until an answer asked for after it agrees, there is no yes. After an hour the hourly
   job opens a break with both words (`stripe_event_unread`); the no stays until Stripe agrees, or Andre ends it through
   `POST /fin/v1/breaks/{id}/resolution` with a `reason`. An event that names no payment holds every yes that long.
-  `settled` / `settled_after`: no money can move any more without somebody here acting (days and sources in
+  `asked_at` is now; `stripe_unchanged_since` since when Stripe says exactly this (null: part of it was not answered).
+  `settled` / `settled_after`: no money can move any more without somebody here acting. Counted from the day each movement
+  happened (Stripe's or the bank's day; without one, the booking), by its kind and never by who booked it: card payment 540
+  days, bank transfer or debit 70, refund 40, any movement of a Stripe dispute and its end 180 (sources in
   `src/svc_audit_desk.py`).
+- A dispute Andre opened by hand and closed as `lost` stays `dispute: open` until at least its amount went back since it was
+  opened, or until he posts the outcome `settled` with a `reason`.
+
+Where that money stands in the books follows from its sum alone, never from what came first: the client owes the price minus
+what is here, anything beyond the price is unapplied, a loss is the client's debt and never our expense. If the entries say
+otherwise, Finance moves the difference with `F14`, which never touches cash, names its cause and cannot be reversed. Money
+that was taken back twice reads `unclear` (`MORE_WENT_BACK_THAN_CAME`) until the client paid the difference. A payment of
+exactly the price that came before the approval counts once Andre approves. An invoice whose own entry was reversed gets no
+yes and no page. A bank line Andre reversed by mistake: reverse that reversal, then settle it.
+`second_payment_on_its_way` beside a yes: the price is here and another payment of his for it is running; Andre has a break
+and must stop or refund that one, and nothing is `settled` meanwhile.
 
 Whose payment it is, the page says on which it was made (Stripe is asked if Finance does not know it yet), never the payment's
 metadata. If the two name different invoices, both read `unclear`, nobody gets a page, and Andre refunds it. A payment made on
@@ -114,6 +137,13 @@ goes to the page's invoice. Money in by hand is shown as `by_hand` and has a bre
 
 It never approves, voids or refunds (403). `src/svc_audit_desk.py`, `tests/test_audit_desk_*.py`. Not deployed: no token for
 this caller is set anywhere.
+
+## Voiding an invoice that had a payment page (ADR 0061, needs Andre's approval by name)
+
+`POST /fin/v1/invoices/{id}/void` with `close_pages: true` (Andre only): every page of the invoice is closed at Stripe and read
+back. Only if Stripe says of all of them that they are expired and that nobody tried to pay, and nothing else ever happened
+to the invoice, it is voided. Paid, tried, held, disputed or refunded: 409. Not sure: 503, nothing voided (a page may be closed
+already). Without `close_pages` it is as before: any page refuses.
 
 ## Gateway callers: one route each (ADR 0023)
 

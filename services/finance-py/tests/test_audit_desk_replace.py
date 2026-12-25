@@ -83,6 +83,20 @@ def test_the_old_page_is_closed_at_stripe_and_the_same_request_gives_the_same_ne
     is_ok(st, iid)
 
 
+def test_p29_replacements_do_not_pile_up_in_the_invoice_and_old_records_are_still_read(st):
+    iid = issued(st)
+    first = pay_page(st, iid)["checkout"]["session_id"]
+    before = len(str(st.svc.db["invoices"][iid]))
+    for _ in range(4):
+        st.ok(replace(st, iid))
+    assert abs(len(str(st.svc.db["invoices"][iid])) - before) < 40 and "page_replaced" not in st.svc.db["invoices"][iid]
+    now, = open_at_stripe(st)
+    asked = rid()                                                               # as a request was written down before
+    st.svc.db["invoices"][iid]["page_replaced"] = {asked: [first]}
+    r = st.ok(replace(st, iid, asked))
+    assert r["replaced"] == [first] and r["checkout"]["session_id"] == now and open_at_stripe(st) == [now]
+
+
 def test_a_new_page_whose_answer_was_lost_is_given_back_not_closed(st):
     iid = issued(st)
     old, asked = pay_page(st, iid)["checkout"]["session_id"], rid()
@@ -208,8 +222,8 @@ def test_bank_money_and_what_went_back_move_the_day(st):
     assert settled(st, iid) == (False, day(st, 70))
     days(st, 60)
     st.ok(settle(st, receipt(st)["receipt_id"], "out", PRICE, bank=BANK), 201)
-    assert settled(st, iid) == (False, day(st, 40))
-    days(st, 41)
+    assert settled(st, iid) == (False, day(st, 70))                                   # by hand or not: it is a transfer
+    days(st, 71)
     assert settled(st, iid)[0] is True                                                # all of it back, and quiet
 
 
@@ -219,7 +233,7 @@ def test_money_owed_back_or_an_open_dispute_is_never_settled(st):
     days(st, 2000)
     assert settled(st, iid)[0] is False
     st.ok(settle(st, receipt(st)["receipt_id"], "out", "700.00", bank=BANK), 201)
-    days(st, 41)
+    days(st, 71)
     assert settled(st, iid)[0] is True
 
 

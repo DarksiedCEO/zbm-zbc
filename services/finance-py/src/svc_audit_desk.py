@@ -17,8 +17,9 @@ import reasons as R
 from clock import iso, parse_iso
 from errors import Conflict, NotFound, Unavailable
 from intelligences import i02_receivables as I2
+from money_now import CASH, line_sum
 from ports import SowPrice, StripeSession
-from service import Gather, InvalidReasons, Op, Refused, rid, sha
+from service import Gather, InvalidReasons, Op, QuietGather, Refused, rid, sha
 
 AUDIT_DESK = "audit_desk"
 ACTOR = "intel_02_receivables"
@@ -42,7 +43,7 @@ _ASKED = {"stripe_agrees": lambda v: v["asked"] in ("ok", "not_needed"), "no_dis
           "no_refund_pending": lambda v: not v["pending"], "nothing_unclear": lambda v: not v["causes"]}
 DELIVER = {**_ASKED, "invoice_paid": lambda v: v["inv"]["status"] == "paid", "price_is_here": lambda v: v["m"].price_is_here}
 SETTLED = {**_ASKED, "no_page": lambda v: v["page"] in ("none", "ended"),
-           "no_page_request_unanswered": lambda v: not v["inv"].get("page_try"), "nothing_extra": lambda v: v["m"].extra <= 0}
+           "no_page_request_unanswered": lambda v: not v["trying"], "nothing_extra": lambda v: v["m"].extra <= 0}
 
 
 def _version(ref: dict) -> str:
@@ -71,21 +72,7 @@ class AuditDeskMixin:
         return [] if ok else [R.item("JOURNAL_INVALID", "the audit desk drafts one ZBM service invoice: one line of "
                                      f"the SOW's own kind, quantity 1, card or ACH, due in {DUE_DAYS} days, no text")]
 
-    def _one_bill_per_order(self, invoice_id: str, drafted_by: str, client_id: str, ref: dict,
-                            sow_number: str | None) -> None:
-        """M5, M13: an order is billed once. The same order is the same client with the same SOW document and version (a
-        second link for it is a second acceptance, not a second order), or the same order number (a corrected fill). The
-        rule holds whenever one of the two invoices is the audit desk's; a void invoice bills nothing. Under the lock."""
-        def same(x: dict) -> bool:
-            a, b = x["legal_ref"], ref
-            return a["acceptance_id"] == b["acceptance_id"] or (a["doc_id"], _version(a)) == (b["doc_id"], _version(b)) \
-                or bool(sow_number) and x.get("sow_number") == sow_number
-        if any(x["invoice_id"] != invoice_id and x["entity"] == "zbm" and x["status"] != "void"
-               and x["client_id"] == client_id and AUDIT_DESK in (x.get("drafted_by"), drafted_by) and same(x)
-               for x in self.db["invoices"].values()):
-            raise Conflict("this accepted SOW already has an invoice")
-
-    def _desk_known_draft(self, request_id: str, body: dict, sow_number: str | None = None) -> dict | None:
+    def _desk_known_draft(self, request_id: str, body: dict) -> dict | None:
         """The invoice this request already made, at any time after (the job may ask again hours after a crash). Under
         the lock."""
         inv = self.db["invoices"].get(rid("inv", AUDIT_DESK, request_id))
@@ -99,7 +86,6 @@ class AuditDeskMixin:
                 raise Conflict("request_id already used with a different body")
             return {"invoice": self.get_invoice(inv["invoice_id"], full=False), "ledger_event_ids": [],
                     "request_id": request_id}
-        self._one_bill_per_order(rid("inv", AUDIT_DESK, request_id), AUDIT_DESK, body["client_id"], ref, sow_number)
         return None
 
     @contextmanager
@@ -194,14 +180,7 @@ class AuditDeskMixin:
         with self._stripe_turn("checkout: close the pages of a SOW not in force"):
             with self.lock:
                 pages = [s["session_id"] for s in self._invoice_pages(invoice_id) if s["status"] == "open"]
-            for sid in pages:
-                a = self._expire_page(g, sid)
-                if a.available and a.found and a.status in ("expired", "complete"):
-                    with self.lock:
-                        op = Op(self, f"desk-sow|{sid}", ACTOR, invoice_id, g)
-                        op.put("stripe_sessions", sid, {**self.db["stripe_sessions"][sid], "status": a.status,
-                                                        "payment_intent": a.payment_intent})
-                        self._commit(op)
+            self._close_pages(g, f"desk-sow|{invoice_id}", invoice_id, pages)
         raise Refused("no payment page for this invoice", [R.item("LEGAL_NOT_CURRENT", "the accepted SOW is no longer in "
                                                                                        "force")], ledger_event_ids=g.events)
 
@@ -233,7 +212,7 @@ class AuditDeskMixin:
         with self._stripe_turn("audit status"):
             with self.lock:
                 todo = [s["session_id"] for s in self._invoice_pages(invoice_id) if self._page_state(s) is None]
-            g = Gather(self, f"audit-status|{invoice_id}|{iso(self._now())}", ACTOR, invoice_id)
+            g = QuietGather(self, f"audit-status|{invoice_id}|{iso(self._now())}", ACTOR, invoice_id)
             for sid in todo:
                 a = g.call("stripe", "session", (sid,), lambda sid=sid: port.session(sid), StripeSession(False))
                 if a.available and a.found and a.status == "open":      # its time here is over: nobody pays on it any more
@@ -263,12 +242,17 @@ class AuditDeskMixin:
         if twice:
             causes.append("PAYMENT_NAMES_TWO_INVOICES")
         if inv["status"] in ("issued", "paid") and not inv.get("held_compliance") \
-                and (inv["status"] == "paid") != (m.here + m.withheld_applied > 0):
+                and (inv["status"] == "paid") != (m.counted > 0):
             causes.append("STATUS_DISAGREES")
+        if m.off and inv["status"] in ("issued", "paid"):
+            causes.append("OLD_LOSS_CORRECTED_BY_HAND" if self._corrected_by_hand(inv, m) else "BOOKS_DISAGREE")
         if any((rc.get("stripe") or {}).get("refund_unmatched") for rc in receipts):
             causes.append("OLD_REFUNDS_NOT_IDENTIFIED")
         pending = any((rc.get("stripe") or {}).get("refund_pending") for rc in receipts)
-        return {"inv": inv, "m": m, "seen": m.seen or twice, "page": page, "dispute": dispute, "causes": causes, "pending": pending,
+        # a page whose making was never answered can be paid only until the end that was asked for it (P46)
+        t = inv.get("page_try")
+        trying = bool(t) and t["expires"] > int(self._now().timestamp())
+        return {"trying": trying, "inv": inv, "m": m, "seen": m.seen or twice, "page": page, "dispute": dispute, "causes": causes, "pending": pending,
                 "marked": self._invoice_marked(invoice_id, receipts),
                 # beside money already here, an open page is asked too: he may have paid again on it
                 "stripe": any(rc.get("stripe") for rc in receipts) or page == "being_paid" or page == "open" and m.seen
@@ -276,17 +260,35 @@ class AuditDeskMixin:
                 # held, never why (AEGIS r6): the reason and the ground are Andre's
                 "held": bool(inv.get("held_compliance") or any(rc.get("held_compliance") for rc in receipts))}
 
+    @staticmethod
+    def _days_open(e: dict, rc: dict) -> int | None:
+        """For how many days the movement of this entry can still be undone without anybody here acting: by what kind of money it
+        is, never by who booked it (P3). None: no money moved."""
+        kind = (e.get("source") or {}).get("kind") or ""
+        if "dispute" in kind:
+            return DISPUTE_DAYS
+        if line_sum(e, CASH) == 0:
+            return None
+        if line_sum(e, ("1010",)) != 0 or e["memo_code"] == "F13x" or kind == "hand_failure":
+            return BANK_DAYS                         # a transfer or a bank debit, in or out
+        if e["memo_code"] in ("F7r", "FH"):
+            return REFUND_DAYS
+        return BANK_DAYS if rc.get("method") == "stripe_ach" else CARD_DAYS
+
     def _settled_after(self, invoice_id: str) -> date | None:
         """The last day on which money of this invoice can still move without anybody here acting, by the days above. From
-        the day each movement was booked, never earlier than it happened. Nothing ever seen: a transfer for the invoice can
+        the day each movement happened at Stripe or the bank; where nobody said it, from its booking, which is never earlier. A
+        dispute counts from the day Finance read that it is over, too. Nothing ever seen: a transfer for the invoice can
         still come; the days of a bank payment after it was drafted, issued, or its last page ended (our own choice)."""
         days = []
         for rc in sum(self._invoice_receipts(invoice_id), []):
-            window = BANK_DAYS if rc.get("method") == "stripe_ach" or not rc.get("stripe") else CARD_DAYS
             for e in self._payment_entries(rc):
-                kind = (e.get("source") or {}).get("kind") or ""
-                more = DISPUTE_DAYS if "dispute" in kind else REFUND_DAYS if e["memo_code"] in ("F7r", "FH") else window
-                days.append(parse_iso(e["posted_at"]).date() + timedelta(days=more))
+                more, on = self._days_open(e, rc), None if e.get("reverses_entry_id") else (e.get("source") or {}).get("on")
+                if more is not None:
+                    days.append((date.fromisoformat(on) if on else parse_iso(e["posted_at"]).date()) + timedelta(days=more))
+            pi = (rc.get("stripe") or {}).get("payment_intent")
+            days += [date.fromisoformat(d["closed_on"]) + timedelta(days=DISPUTE_DAYS) for d in
+                     self.db["stripe_disputes"].values() if pi and d.get("payment_intent") == pi and d.get("closed_on")]
         if not days and self.db["invoices"][invoice_id]["status"] != "void":
             inv = self.db["invoices"][invoice_id]
             asked = [inv["drafted_at"], inv.get("issued_at"), *(s["expires_at"] for s in self._invoice_pages(invoice_id))]
@@ -308,7 +310,7 @@ class AuditDeskMixin:
             return "on_its_way" if v["page"] == "being_paid" else "none"
         if m.nothing:
             return "gone"
-        if m.extra > 0 or m.here > m.total:
+        if m.extra > 0:
             return "extra"
         return "here" if m.price_is_here else "part"
 
@@ -321,11 +323,11 @@ class AuditDeskMixin:
         self._refresh_pages(invoice_id)
         with self.lock:
             v = self._desk_view(invoice_id)
-        asked = "not_needed"
+        asked, since = "not_needed", None
         if v["stripe"] or v["causes"]:
-            asked = self._ask_stripe(invoice_id) if v["stripe"] else asked
+            asked, since = self._ask_stripe(invoice_id) if v["stripe"] else (asked, since)
             with self.lock:
-                if "STATUS_DISAGREES" in v["causes"] and asked in ("ok", "not_needed"):
+                if {"STATUS_DISAGREES", "BOOKS_DISAGREE"} & set(v["causes"]) and asked in ("ok", "not_needed"):
                     op = Op(self, f"restate|{invoice_id}|{iso(self._now())}", ACTOR, invoice_id)
                     self._restate(op, invoice_id)
                     self._commit(op)
@@ -333,12 +335,15 @@ class AuditDeskMixin:
         said = ["STRIPE_DISAGREES"] if asked == "disagrees" else []
         if asked == "failed" and getattr(self.ports.stripe_in, "refused", ()):
             self._key_break()
-        self._unclear_breaks(v["inv"], v["causes"] + said, self._waiting(v, asked), asked in ("ok", "not_needed"))
+        # P40: the price is here and another payment of his is on its way: the yes stands, Andre must stop or refund that one
+        beside = ["SECOND_PAYMENT_ON_ITS_WAY"] * (v["page"] == "being_paid" and v["m"].price_is_here)
+        self._unclear_breaks(v["inv"], v["causes"] + said + beside, self._waiting(v, asked), asked in ("ok", "not_needed"))
         with self.lock:
             # the answer, whole, from this moment: news that came while Stripe was asked is seen here (P4)
             v = self._desk_view(invoice_id)
             v["causes"] += said
-            return self._desk_answer({**v, "asked": asked}, asked)
+            return {**self._desk_answer({**v, "asked": asked}, asked), "asked_at": iso(self._now()),
+                    "stripe_unchanged_since": since}
 
     @staticmethod
     def _waiting(v: dict, asked: str) -> list[str]:
@@ -366,8 +371,10 @@ class AuditDeskMixin:
                 "content_sha256": inv["content_sha256"], "legal_ref": dict(inv["legal_ref"]),
                 "deliver_ok": yes, "why": [] if yes else self._desk_why(v, asked, state), "state": state,
                 "unclear": sorted(set(v["causes"])), "stripe": asked, "here": M.sfmt(m.here + m.unapplied),
-                "money_seen": v["seen"], "unapplied": M.sfmt(m.unapplied), "refunded": M.sfmt(m.refunded),
+                "money_seen": v["seen"], "unapplied": M.sfmt(m.unapplied + max(M.ZERO, m.counted - m.total)), "refunded": M.sfmt(m.refunded),
                 "charged_back": M.sfmt(m.charged_back), "failed_after_success": M.sfmt(m.failed), "by_hand": m.by_hand,
                 "dispute": "open" if v["dispute"] == "open" else "none",
                 "past_dispute": v["dispute"] if v["dispute"] in ("won", "lost") else "none",
-                "held": v["held"], "page": v["page"]}
+                "held": v["held"], "page": v["page"],
+                # beside a yes: the price is here, and another payment of his for it is running. Andre has a break (P40)
+                "second_payment_on_its_way": v["page"] == "being_paid" and m.seen}

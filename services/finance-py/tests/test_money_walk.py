@@ -23,7 +23,7 @@ from test_stripe_incoming import keys, send  # noqa: F401  (keys: a fixture)
 
 STEPS = 45
 # each of the last four found a defect when it was first run
-SEEDS = [*range(int(os.environ.get("WALK_FROM", "0")), int(os.environ.get("WALK_TO", "12"))), 27, 30, 45, 56, *range(1000, 1006)]
+SEEDS = [*range(int(os.environ.get("WALK_FROM", "0")), int(os.environ.get("WALK_TO", "12"))), 27, 30, 45, 56, *range(1000, 1006), *range(2000, 2010)]
 
 
 def usd(cents):
@@ -42,11 +42,13 @@ class World:
         self.hand_open: list = []
 
     def add(self, key, cents, how):
-        self.pay[key] = {"in": cents, "refunds": {}, "taken": 0, "back": 0, "dispute": None, "how": how, "on_way": False}
+        self.pay[key] = {"in": cents, "refunds": {}, "taken": 0, "back": 0, "dispute": None, "how": how, "on_way": False,
+                         "failed": 0, "repaid": 0}
 
     @staticmethod
     def left(p):
-        return 0 if p["on_way"] else p["in"] - sum(p["refunds"].values()) - p["taken"] - p["back"]
+        return 0 if p["on_way"] else p["in"] - sum(p["refunds"].values()) - p["taken"] - p["back"] \
+            - p["failed"] + p["repaid"]
 
     @property
     def here(self):
@@ -60,7 +62,7 @@ class World:
         return [(k, p) for k, p in self.pay.items() if p["how"] != "wire" and not p["on_way"]]
 
     def in_bank(self):
-        return sum(self.left(p) for p in self.pay.values() if p["how"] == "wire")
+        return sum(self.left(p) if p["how"] == "wire" else p["repaid"] for p in self.pay.values())
 
 
 class Walk:
@@ -68,6 +70,8 @@ class Walk:
         self.r, self.tmp, self.keys = random.Random(seed), tmp_path, keys
         self.hr, self.w, self.queue, self.log = durable(tmp_path, keys), World(), [], []
         self.iid, self.replaces = issued(self.hr), seed >= 1000                 # (the earlier seeds stay as they were)
+        if seed >= 2000:                                                        # taken back more than once, and paid back
+            self.ACTS = (*self.ACTS, ("late_dispute", 3), ("debit_fails", 2), ("repay", 3))
 
     @property
     def sim(self):
@@ -158,6 +162,43 @@ class Walk:
                 p["taken"] = 0 if win else p["taken"]
                 return self.say("charge.dispute.closed", {"id": p["du"], "object": "dispute", "payment_intent": pi})
 
+    def do_late_dispute(self):
+        """The client's bank takes the whole payment, whatever was refunded before."""
+        can = [(k, p) for k, p in self.w.on_stripe() if p["dispute"] is None and not p["failed"]]
+        if can:
+            pi, p = self.r.choice(can)
+            p.update(dispute="open", taken=p["in"], du=self.sim.dispute(pi))
+            self.say("charge.dispute.created", {"id": p["du"], "object": "dispute", "payment_intent": pi})
+
+    def do_debit_fails(self):
+        can = [(k, p) for k, p in self.w.on_stripe() if p["how"] == "us_bank_account" and not p["failed"]
+               and p["dispute"] != "open"]
+        if can:
+            pi, p = self.r.choice(can)
+            self.sim.fail_after_success(pi)
+            p["failed"] = p["in"]
+            self.say("charge.failed", {**self.charge(pi)})
+
+    def do_repay(self, whole=False):
+        """He gives back what was taken beyond a payment: Andre and the bank feed both bring the same line, in any order."""
+        can = [(k, p) for k, p in self.w.on_stripe() if self.w.left(p) < 0 and p["dispute"] != "open"]
+        booked = {(rc.get("stripe") or {}).get("payment_intent"): rc["receipt_id"] for rc in self.hr.svc.db["receipts"].values()}
+        if not can or can[0][0] not in booked:
+            return
+        pi, p = can[0]
+        cents = -self.w.left(p) if whole else self.r.randint(1, -self.w.left(p))
+        ref, order = f"{self.r.getrandbits(256):064x}", ["hand", "feed"]
+        self.r.shuffle(order)
+        status(self.hr, self.iid)                                               # Finance has read what happened to it
+        for who in order:
+            if who == "hand":
+                assert settle(self.hr, booked[pi], "in", usd(cents), bank=ref).status_code in (200, 201)
+            else:
+                self.hr.ok(self.hr.post("/fin/v1/bank/events", {"request_id": rid(), "lines": [{
+                    "txn_ref_sha256": ref, "entity": "zbm", "account": "1010", "direction": "credit", "amount": usd(cents),
+                    "value_date": "2026-10-02"}]}, caller="bank_feed"))
+        p["repaid"] += cents
+
     def do_wire(self):
         cents = self.r.choice((CENTS, CENTS, CENTS - 1, CENTS + 100, 20000))
         self.hr.receive("zbm", "1010", usd(cents), self.iid)
@@ -181,8 +222,10 @@ class Walk:
 
     def do_hand_dispute(self):
         if self.w.hand_open:
-            self.hr.ok(self.hr.post(f"/fin/v1/disputes/{self.w.hand_open.pop()}/outcome", {
-                "request_id": rid(), "outcome": self.r.choice(("won", "lost"))}, andre=ANDRE_TOKEN))
+            did, outcome = self.w.hand_open.pop(), self.r.choice(("won", "lost"))
+            for more in ({"outcome": outcome}, *([{"outcome": "settled", "reason": "agreed with him in writing"}]
+                                                 if outcome == "lost" else [])):
+                self.hr.ok(self.hr.post(f"/fin/v1/disputes/{did}/outcome", {"request_id": rid(), **more}, andre=ANDRE_TOKEN))
         elif self.r.random() < 0.4:
             self.w.hand_open.append(self.hr.ok(self.hr.post("/fin/v1/disputes", {
                 "request_id": rid(), "kind": "invoice_dispute", "invoice_id": self.iid, "amount": "10.00"},
@@ -281,12 +324,13 @@ class Walk:
         assert Decimal(s["here"]) == Decimal(w.here) / 100, (s, w.pay)
         assert svc.bal("1060", entity="zbm") == Decimal(self.sim.balance_cents()) / 100, s
         assert svc.bal("1010", entity="zbm") == Decimal(w.in_bank()) / 100, s
-        assert s["unclear"] == [] and s["stripe"] in ("ok", "not_needed") and (s["dispute"] == "open") == w.open, (s, w.pay)
-        one = [w.left(p) for p in w.pay.values() if w.left(p)]
-        if w.open:
+        assert s["unclear"] == (["MORE_WENT_BACK_THAN_CAME"] if w.here < 0 else []) and s["stripe"] in ("ok", "not_needed") and (s["dispute"] == "open") == w.open, (s, w.pay)
+        if w.here < 0:
+            assert s["state"] == "unclear" and not s["deliver_ok"], s
+        elif w.open:
             assert s["state"] == "disputed", s
-        elif one != [CENTS]:
-            assert not s["deliver_ok"] and s["state"] in (("gone", "none") if not one else ("part", "extra")), (s, w.pay)
+        elif w.here != CENTS:
+            assert not s["deliver_ok"] and s["state"] in (("part", "extra") if w.here else ("gone", "none")), (s, w.pay)
         return s
 
     def run(self):
@@ -302,8 +346,11 @@ class Walk:
             self.do_dispute_ends(won=False)
         while any(self.w.left(p) > 0 for _, p in self.w.on_stripe()):
             self.do_refund(whole=True)
-        while self.w.in_bank():
+        while any(self.w.left(p) > 0 and p["how"] == "wire" for p in self.w.pay.values()):
             self.do_bank_out(whole=True)
+        while any(self.w.left(p) < 0 for p in self.w.pay.values()):
+            self.settled()
+            self.do_repay(whole=True)
         assert self.settled()["state"] in ("gone", "none")
         self.do_pay() if self.hr.ok(page(self.hr, self.iid, andre=ANDRE_TOKEN)) else None
         self.do_ach_arrives()

@@ -45,6 +45,7 @@ import money as M
 import reasons as R
 import stripe_facts as F
 from clock import iso
+from money_now import line_sum
 from errors import Conflict, Invalid, NotFound, Unavailable
 from intelligences import i01_journal as J
 from intelligences import i02_receivables as I2
@@ -110,7 +111,10 @@ def parse_event(payload: str) -> dict:
         raise Invalid("Stripe event is missing its id, type, livemode or object id")
     pi = obj.get("payment_intent")
     pi = pi.get("id") if isinstance(pi, dict) else pi
+    charge = obj["id"] if typ.startswith("charge.") and obj["id"].startswith("ch_") else obj.get("charge")
+    charge = charge.get("id") if isinstance(charge, dict) else charge
     return {"event_id": eid, "type": typ, "livemode": live, "object_id": obj["id"],
+            "charge": charge if isinstance(charge, str) and _SID.fullmatch(charge) else None,
             "payment_intent": pi if isinstance(pi, str) and _SID.fullmatch(pi) else None,
             "claim": F.claim_of(typ, obj)}
 
@@ -190,6 +194,52 @@ class StripeMixin:
         return g.call("stripe", "expire_session", (session_id,), lambda: port.expire_session(session_id),
                       StripeSession(False))
 
+    def _close_pages(self, g: Gather, op_id: str, subject: str, session_ids: list) -> dict:
+        """Close these pages at Stripe and write down what Stripe says each one IS now: {id: ``expired`` | ``complete``, or None
+        when Stripe did not say}. In the Stripe turn. The one way a page is closed because it may not be paid any more."""
+        said = {sid: self._expire_page(g, sid) for sid in session_ids}
+        out = {sid: a.status if a.available and a.found and a.status in ("expired", "complete") else None
+               for sid, a in said.items()}
+        with self.lock:
+            op = Op(self, op_id, ACTOR, subject, g)
+            for sid, status in out.items():
+                if status:
+                    op.put("stripe_sessions", sid, {**self.db["stripe_sessions"][sid], "status": status, **_page_pi(said[sid]),
+                                                    "expired_at": iso(self._now())})
+            self._commit(op)
+        return out
+
+    def close_pages(self, request_id: str, invoice_id: str) -> dict:
+        """The order is over: nobody may pay on this invoice's pages any more (P47). Closes only: no void, no refund, no new
+        page. The answer is what Stripe says now, also for an id asked before. No ALLOW and no SOW in force is needed: it is
+        asked because one of them is gone."""
+        self._desk_checkout_key(request_id, invoice_id, "stripe-checkout-close")
+        with self._stripe_turn("checkout: close an invoice's pages"):
+            try:
+                self._settle_page_try("audit_desk", request_id, invoice_id)       # a page whose making was never answered
+            except Refused as exc:
+                raise Unavailable("Stripe has not said whether a page was made; ask again") from exc
+            with self.lock:
+                self._desk_invoice(invoice_id)
+                todo = [s["session_id"] for s in self._invoice_pages(invoice_id) if s["status"] in ("open", "invoice_paid")]
+            g = Gather(self, f"desk-close|{request_id}|{iso(self._now())}", ACTOR, invoice_id)
+            if None in self._close_pages(g, f"desk-close|{request_id}", invoice_id, todo).values():
+                raise Unavailable("Stripe did not say that every page is closed; ask again", ledger_event_ids=g.events)
+            with self.lock:
+                done = [dict(s) for s in self._invoice_pages(invoice_id) if s["status"] == "complete"]
+            for s in done:                            # he is done with it: did his payment arrive?
+                pi = s.get("payment_intent")
+                if not pi or not self._booked(pi) and self._ask_payment(g, self.ports.stripe_in, pi) != "ok":
+                    raise Unavailable("Stripe has not said how a page he completed ended; ask again",
+                                      ledger_event_ids=g.events)
+            with self.lock:
+                left = {self._page_state(s) for s in self._invoice_pages(invoice_id)}
+                paid = any(self._booked(s.get("payment_intent")) for s in self._invoice_pages(invoice_id))
+        if left & {None, "open"}:
+            raise Unavailable("a page of this invoice is still open; ask again", ledger_event_ids=g.events)
+        return {"request_id": request_id, "invoice_id": invoice_id,
+                "pages": "being_paid" if "being_paid" in left else "paid" if paid else "closed"}
+
     def _close_client_pages(self, g: Gather, op_id: str, client_id: str) -> tuple[list[str], int]:
         """AEGIS F-5: Compliance answered REFUSE for this client, so no page of theirs may stay payable: every open
         page of every invoice of the client is expired at Stripe and recorded expired here. A page Stripe does not
@@ -260,6 +310,8 @@ class StripeMixin:
         resp = ent["response"] if ent else self._stripe_checkout_make(principal, request_id, invoice_id, key, h)
         if not ent:
             self._checkout_recheck(principal, request_id, invoice_id, resp)
+            if principal == "audit_desk":            # Legal once more too, after the page is made (P38)
+                self._desk_sow_still_stands(request_id, invoice_id)
         self._checkout_last_look(principal, request_id, invoice_id, resp)
         return resp
 
@@ -272,27 +324,22 @@ class StripeMixin:
             self._settle_page_try("audit_desk", request_id, invoice_id)       # a page whose making was never answered
             with self.lock:
                 inv = self._desk_invoice(invoice_id)
-                asked = inv.get("page_replaced") or {}
-                if request_id not in asked:
+                # one small record per request, never a list growing in the invoice (P29); older records have it there
+                rec, was = self.db["job_runs"].get(f"replace|{request_id}"), inv.get("page_replaced") or {}
+                old = rec["pages"] if rec else was.get(request_id)
+                if old is None:
                     op = Op(self, f"desk-replace|{request_id}", ACTOR, invoice_id)
-                    asked = {**asked, request_id: sorted(s["session_id"] for s in self._invoice_pages(invoice_id)
-                                                         if self._page_state(s) == "open")}
-                    op.put("invoices", invoice_id, {**inv, "page_replaced": asked})
+                    old = sorted(s["session_id"] for s in self._invoice_pages(invoice_id) if self._page_state(s) == "open")
+                    op.put("job_runs", f"replace|{request_id}", {"kind": "page_replace", "invoice_id": invoice_id, "pages": old,
+                                                                 "at": iso(self._now())})
                     self._commit(op)
-                todo = [i for i in asked[request_id] if self._page_state(self.db["stripe_sessions"][i]) == "open"]
+                todo = [i for i in old if self._page_state(self.db["stripe_sessions"][i]) == "open"]
             g = Gather(self, f"desk-replace|{request_id}|{iso(self._now())}", ACTOR, invoice_id)
             for sid in todo:                          # (one he paid on is settled, and refused, by the page rules below)
-                a = self._expire_page(g, sid)
-                if not (a.available and a.found and a.status in ("expired", "complete")):
+                if not self._close_pages(g, f"desk-replace|{request_id}|{sid}", invoice_id, [sid])[sid]:
                     raise Unavailable("Stripe did not say that the old page is closed; no new page, ask again",
                                       ledger_event_ids=g.events)
-                with self.lock:
-                    op = Op(self, f"desk-replace|{request_id}|{sid}", ACTOR, invoice_id, g)
-                    done = {"status": a.status, "payment_intent": a.payment_intent} if a.status == "complete" else \
-                        {"status": "expired", "expired_at": iso(self._now())}
-                    op.put("stripe_sessions", sid, {**self.db["stripe_sessions"][sid], **done})
-                    self._commit(op)
-        return {**self._checkout_page("audit_desk", request_id, invoice_id, key, h, None), "replaced": asked[request_id]}
+        return {**self._checkout_page("audit_desk", request_id, invoice_id, key, h, None), "replaced": old}
 
     def _checkout_last_look(self, principal: str, request_id: str, invoice_id: str, resp: dict) -> None:
         """M18: the money rule once more after the last outside call, right before the page is handed out: money by wire, a
@@ -306,13 +353,7 @@ class StripeMixin:
         if rec.get("status") == "open":
             g = Gather(self, f"chk-last|{principal}|{request_id}|{iso(self._now())}", ACTOR, invoice_id)
             with self._stripe_turn("checkout: close a page that may not be paid"):
-                a = self._expire_page(g, sid)
-                if a.available and a.found and a.status in ("expired", "complete"):
-                    with self.lock:
-                        op = Op(self, f"chk-last|{sid}", ACTOR, invoice_id, g)
-                        op.put("stripe_sessions", sid, {**self.db["stripe_sessions"][sid], "status": a.status,
-                                                        **_page_pi(a), "expired_at": iso(self._now())})
-                        self._commit(op)
+                self._close_pages(g, f"chk-last|{sid}", invoice_id, [sid])
         raise self._no_page(why or "this payment page is over; ask for a new one")
 
     def _no_page(self, why: str) -> Exception:
@@ -634,6 +675,7 @@ class StripeMixin:
         self._job_marks(prefix)
         done = self._job_close_pages(prefix, refused_ids)
         self.check_stripe_key()
+        self._count_quiet_reads()
         return {**done, "refused_clients": refused_clients, "activation_unknown": unknown,
                 "activation_checked": len(clients), "holds_released": released, "holds_changed": converted + upgraded}
 
@@ -667,21 +709,9 @@ class StripeMixin:
                     reserve.put("stripe_sessions", s["session_id"], {**s, "close_sweep_order": last_order + offset})
                 self._commit(reserve)
             g = Gather(self, f"{prefix}|stripe", ACTOR, "stripe-sessions")
-            results = {s["session_id"]: self._expire_page(g, s["session_id"]) for s in todo}
-            with self.lock:
-                op = Op(self, f"{prefix}|stripe", ACTOR, "stripe-sessions", g)
-                closed = failed = 0
-                for s in todo:
-                    a = results[s["session_id"]]
-                    cur = self.db["stripe_sessions"][s["session_id"]]
-                    if a.available and a.found and a.status in ("expired", "complete"):
-                        op.put("stripe_sessions", s["session_id"], {**cur, "status": a.status, **_page_pi(a),
-                                                                    "expired_at": iso(self._now())})
-                        closed += 1
-                    else:
-                        failed += 1
-                self._commit(op)
-            return {"closed": closed, "failed": failed, "checked": len(todo)}
+            said = self._close_pages(g, f"{prefix}|stripe", "stripe-sessions", [s["session_id"] for s in todo])
+            closed = sum(status is not None for status in said.values())
+            return {"closed": closed, "failed": len(todo) - closed, "checked": len(todo)}
 
     # ================================================================== webhook events
 
@@ -702,6 +732,10 @@ class StripeMixin:
             raise Refused("Stripe event signature not verified", [R.item(
                 STRIPE_DEP, "the Stripe-Signature did not verify (wrong secret, stale or altered body)")])
         ev = parse_event(payload)
+        if ev["payment_intent"] is None and ev["charge"]:       # it names only our charge: that is a payment we know
+            with self.lock:
+                ev["payment_intent"] = next((st["payment_intent"] for st in (rc.get("stripe") or {} for rc in
+                                             self.db["receipts"].values()) if st.get("charge") == ev["charge"]), None)
         kind = event_kind(ev["type"]) if ev["livemode"] == self.cfg.stripe_livemode else None
         # before waiting for anything: from here on a status read knows that something is on its way (M11, M12, M17)
         self._mark(ev, kind)
@@ -892,7 +926,7 @@ class StripeMixin:
         """Refunds are read one by one whenever there is one, was one, or the event is about one."""
         with self.lock:
             st = (self.db["receipts"].get(rid("rct", "stripe", p.payment_intent)) or {}).get("stripe") or {}
-        return p.charge_status == "succeeded" and (
+        return p.charge_status in ("succeeded", "failed") and (
             M.D(p.amount_refunded or "0.00") != M.D(st.get("refunded") or "0.00") or bool(st.get("refund_pending"))
             or "refunded" in claim or typ.startswith("refund.") or typ in ("charge.refunded", "charge.refund.updated"))
 
@@ -996,7 +1030,7 @@ class StripeMixin:
             page = next((s for s in self.db["stripe_sessions"].values() if s.get("payment_intent") == pi), None)
             if page is None and said is not None and said.found and said.payment_intent == pi:
                 page = self.db["stripe_sessions"].get(said.session_id)
-        if page is None and p.status == "succeeded" and p.charge_status == "succeeded":
+        if page is None and p.balance_txn is not None:             # money came, whatever became of it since
             port = self.ports.stripe_in
             a = g.call("stripe", "page_of", (pi,), lambda: port.page_of(pi), StripeSession(False))
             if not a.available or a.found and (a.payment_intent != pi or a.livemode != self.cfg.stripe_livemode):
@@ -1015,8 +1049,8 @@ class StripeMixin:
         """AEGIS r3 N-9: before a client's Stripe payment is booked, Compliance is asked (outside the lock) whether the
         client is still activated. None when there is nothing to book or the client is ALLOW; otherwise
         ("refused" | "unverified", reason)."""
-        if p is None or not p.found or not p.invoice_id or not p.payment_intent:
-            return None
+        if p is None or not p.found or not p.invoice_id or not p.payment_intent or p.balance_txn is None:
+            return None                              # (no money has come yet: there is nothing to book or to hold)
         with self.lock:
             inv = self.db["invoices"].get(p.invoice_id)
             booked = rid("rct", "stripe", p.payment_intent) in self.db["receipts"]
@@ -1202,6 +1236,7 @@ class StripeMixin:
                         if hold["kind"] != "unverified" or hold.get("sanctions"):
                             continue                  # refused / sanctions holds leave only by Andre's release
                         self._release_receipt_hold(op_h, r_id, "compliance_allow", {"ruling_id": a.ruling_id}, ACTOR)
+                        self._restate_payment(op_h, r_id)       # free again: if it is exactly the price, it counts now
                         released += 1
                     elif hold["kind"] == "unverified":
                         self._release_receipt_hold(op_h, r_id, "converted_to_refused", {}, ACTOR)
@@ -1314,11 +1349,10 @@ class StripeMixin:
             if basis in ("refund", "ofac_rejected_return"):
                 eid = body.get("entry_id")
                 e = self.entries_by_id.get(eid or "")
-                if e is None or not self._gave_back(e) or (e.get("source") or {}).get("id") != receipt_id:
+                if not self._gave_back(e, rc, basis):
                     raise Conflict("this release names a Stripe refund (F7r), a bank return (F11x) or Andre's own entry "
                                    "of money paid back (FH) of this money (entry_id)")
-                refunded = self._no_longer_here(rc) if e["memo_code"] != "F7r" else \
-                    M.D((rc.get("stripe") or {}).get("refunded") or "0.00")
+                refunded = self._gone_of(rc)
                 if refunded < M.D(hold["amount"]):
                     raise Conflict(f"refunds booked ({M.fmt(refunded)}) do not cover the held amount ({hold['amount']})")
                 detail = {"entry_id": eid, "refunded": M.fmt(refunded)}
@@ -1328,6 +1362,8 @@ class StripeMixin:
                                   ofac_guidance_sha256=body["ofac_guidance_sha256"])
             op = Op(self, f"rholdrel|{request_id}", "andre", receipt_id, g)
             self._release_receipt_hold(op, receipt_id, basis, detail, "andre")
+            if basis == "compliance_allow":
+                self._restate_payment(op, receipt_id)
             resp = self._idem_add(op, key, h, {"receipt_id": receipt_id, "released": True, "basis": basis, **detail,
                                                "ledger_event_ids": op.events})
             self._commit(op)
@@ -1551,14 +1587,13 @@ class StripeMixin:
                                    "the sender at Stripe first")
                 order = {e["entry_id"]: i for i, e in enumerate(self.entries)}
                 e = self.entries_by_id.get(eid)
-                if e is None or not self._gave_back(e) or (e.get("source") or {}).get("id") != hold["receipt_id"]:
+                rc = self.db["receipts"].get(hold["receipt_id"]) or {}
+                if not rc or not self._gave_back(e, rc, basis):
                     raise Conflict("entry_id is not a Stripe refund (F7r), a bank return (F11x) or Andre's own entry of "
                                    "money paid back (FH) of this held payment")
                 if order.get(eid, -1) <= order.get(hold["payment_entry_id"], 10 ** 12):
                     raise Conflict("the refund entry is not after the payment entry in the journal")
-                rc = self.db["receipts"].get(hold["receipt_id"]) or {}
-                refunded = self._no_longer_here(rc) if e["memo_code"] != "F7r" else \
-                    M.D((rc.get("stripe") or {}).get("refunded") or "0.00")
+                refunded = self._gone_of(rc)
                 if refunded < M.D(hold["amount"]):
                     raise Conflict(f"refunds booked ({M.fmt(refunded)}) do not cover the held amount ({hold['amount']})")
                 detail = {"entry_id": eid, "refunded": M.fmt(refunded)}
@@ -1596,8 +1631,11 @@ class StripeMixin:
         rct = rid("rct", "stripe", p.payment_intent)
         rc = op.get("receipts", rct)
         if p.charge_status == "failed" and rc is not None:
-            return self._stripe_payment_failed(op, rc, p)
-        if p.status != "succeeded" or p.charge_status != "succeeded":
+            said = self._stripe_payment_failed(op, rc, p)
+            return self._stripe_refund(op, rct, p) or said       # one that was refunded too, in whichever order we hear it
+        # it came in and was taken back before Finance heard of either: both happened, both are booked (K1)
+        came_and_went = p.charge_status == "failed" and p.balance_txn is not None and p.failure_txn is not None
+        if (p.status != "succeeded" or p.charge_status != "succeeded") and not came_and_went:
             if p.status in ("requires_payment_method", "canceled") and rc is None:
                 # AEGIS N6: a completed page whose payment failed (a bank debit) is over: nobody can pay on it again
                 for sid in list(self.db["stripe_sessions"]):
@@ -1628,7 +1666,7 @@ class StripeMixin:
         conflict = page is not None and belongs["names"] not in (None, page["invoice_id"]) \
             and belongs["names"] in self.db["invoices"]
         ok = not conflict and not belongs["nobodys"] and gross == M.D(p.amount_received) and self._stripe_invoice_ok(op, inv, p, gross)
-        src = {"kind": "receipt", "id": rct}
+        src = self._dated({"kind": "receipt", "id": rct}, p.on)
         value_date = self._today_la().isoformat()
         if ok:
             e = self._post(op, "zbm", [J.dr("1060", gross), J.cr("1100", gross, f"client:{inv['client_id']}")],
@@ -1664,6 +1702,10 @@ class StripeMixin:
                                  "stripe": {"payment_intent": p.payment_intent, "charge": p.charge,
                                             "balance_txn": p.balance_txn, "fee": M.sfmt(fee),
                                             "names_invoice_id": belongs["names"],
+                                            # exactly the price and in a way the invoice allows: a fact, whoever paid first
+                                            "allowed": not conflict and not belongs["nobodys"] and
+                                            gross == M.D(p.amount_received) and self._stripe_invoice_ok(op, inv and {
+                                                **inv, "status": "issued"}, p, gross),
                                             "fee_entry_id": fee_entry["entry_id"] if fee_entry else None}})
         op.record(derived_id("rct", rct), "receipt_matched" if ok else "receipt_unapplied", ACTOR, rct,
                   {"receipt_id": rct, "entity": "zbm", "account": "1060", "amount": M.fmt(gross),
@@ -1690,6 +1732,9 @@ class StripeMixin:
                 status = f"matched_held_{'compliance' if kind == 'refused' else 'unverified'}"
             else:
                 self._client_receipt(op, rct, inv, M.fmt(gross), value_date, METHOD_LABEL.get(p.method, "Stripe"))
+        self._restate_payment(op, rct)
+        if came_and_went:
+            status = self._stripe_payment_failed(op, op.get("receipts", rct), p)
         return self._stripe_refund(op, rct, p) or status
 
     def _stripe_currency_mismatch(self, op: Op, rct: str, p: StripePayment) -> str:
@@ -1698,7 +1743,7 @@ class StripeMixin:
         status = "currency_mismatch_break"
         if p.balance_txn is not None and p.gross is not None and p.fee is not None and M.D(p.gross) > 0:
             gross, fee = M.D(p.gross), M.D(p.fee)
-            src = {"kind": "receipt", "id": rct}
+            src = self._dated({"kind": "receipt", "id": rct}, p.on)
             e = self._post(op, "zbm", [J.dr("1060", gross), J.cr("2070", gross)], "F13", src,
                            f"F13u|{p.payment_intent}", actor=ACTOR)
             if fee > 0:
@@ -1732,7 +1777,8 @@ class StripeMixin:
 
     def _refunds_booked(self, rct: str) -> tuple[list, Decimal]:
         """(the journal's refund entries of a payment, what they moved on the Stripe balance)"""
-        old = [e for e in self._entries_by_source().get(rct, ()) if e["memo_code"] in ("F7r", "FH")]
+        old = [e for e in self._entries_by_source().get(rct, ()) if e["memo_code"] == "F7r"
+               or e["memo_code"] == "FH" and e["source"]["kind"] in ("hand", "hand_refund")]
         return old, M.total(M.D(ln["debit"]) - M.D(ln["credit"]) for e in old for ln in e["lines"]
                             if ln["account"] == "1060")
 
@@ -1810,7 +1856,7 @@ class StripeMixin:
                 new["refunded"] = M.fmt(out_now)
             if new != st:
                 op.put("receipts", rct, {**rc, "stripe": new})
-        self._restate(op, rc.get("invoice_id"))
+        self._restate_payment(op, rct)
         return said
 
     def _refund_out(self, op: Op, rct: str, p: StripePayment, total: Decimal, txn: str) -> str:
@@ -1821,7 +1867,7 @@ class StripeMixin:
         done = M.D((rc.get("stripe") or {}).get("refunded") or "0.00")
         if total > M.D(rc["amount"]):
             raise Invalid("Stripe reported a refund above the payment")
-        if rc["status"] not in ("matched", "partially_refunded", "unapplied", "refunded", "charged_back"):
+        if rc["status"] not in ("matched", "partially_refunded", "unapplied", "refunded", "charged_back", "returned"):
             raise Invalid(f"Stripe reported a refund on a payment Finance holds as {rc['status']}")
         delta = M.q(total - done)
         inv = op.get("invoices", rc["invoice_id"]) if rc.get("invoice_id") else None
@@ -1831,19 +1877,16 @@ class StripeMixin:
         #   matched / partially_refunded -> Dr 1100 A/R[client]; ``partially_refunded`` or, in full, ``refunded``
         #   unapplied                    -> Dr 2070; stays ``unapplied`` while unapplied cash remains, ``refunded``
         #                                   once it is all refunded
-        #   charged_back                 -> the payment was already taken back (F7l): a refund on top is the
-        #                                   client's over-recovery, Dr 1100 A/R[client] (Dr 5030 if no invoice is
-        #                                   known); the status stays, the break names it for Andre
+        #   charged_back / returned      -> the payment was already taken back (F7l, F13x): a refund on top is the
+        #                                   client's over-recovery, Dr 1100 A/R[client]; the status stays, the
+        #                                   break names it for Andre
+        # (K1: the account follows from whose payment it is, not from the status; ``_restate`` settles the sum)
         prior = rc["status"]
-        reversed_before = prior == "charged_back"
+        reversed_before = prior in ("charged_back", "returned")
         matched = prior in ("matched", "partially_refunded", "refunded") and inv is not None
-        if matched or (reversed_before and inv is not None):
-            debit = J.dr("1100", delta, f"client:{inv['client_id']}")
-        elif reversed_before:
-            debit = J.dr("5030", delta)
-        else:
-            debit = J.dr("2070", delta)
-        e = self._post(op, "zbm", [debit, J.cr("1060", delta)], "F7r", {"kind": "stripe_refund", "id": rct},
+        debit = J.dr("1100", delta, f"client:{inv['client_id']}") if inv is not None else J.dr("2070", delta)
+        e = self._post(op, "zbm", [debit, J.cr("1060", delta)], "F7r", self._dated(
+            {"kind": "stripe_refund", "id": rct}, self._refund_day(op, txn)),
                        f"F7r|{txn}", actor=ACTOR, fact=True)
         st = dict(rc.get("stripe") or {})
         st.update(refunded=M.fmt(total), refund_entry_ids=list(st.get("refund_entry_ids") or []) + [e["entry_id"]])
@@ -1963,19 +2006,19 @@ class StripeMixin:
         if op.get("breaks", bid) is not None and not (inv is not None and inv["kind"] == I2.MEDIA_KIND):
             bid = rid("brk", "stripe_refund_reversed", rct, txn)
         note = f"a refund of {M.fmt(delta)} failed at Stripe: the money is back in the Stripe balance"
-        simple = prior in ("refunded", "partially_refunded", "unapplied", "charged_back") and total >= 0 \
+        simple = prior in ("refunded", "partially_refunded", "unapplied", "charged_back", "returned") and total >= 0 \
             and not (inv is not None and inv["kind"] == I2.MEDIA_KIND)
         if simple:
             credit = J.cr("1100", delta, f"client:{inv['client_id']}") if inv is not None else J.cr("2070", delta)
             e = self._post(op, "zbm", [J.dr("1060", delta), credit], "F7r",
-                           {"kind": "stripe_refund_reversal", "id": rct}, f"F7r|{txn}",
+                           self._dated({"kind": "stripe_refund_reversal", "id": rct}, self._refund_day(op, txn)), f"F7r|{txn}",
                            actor=ACTOR, fact=True)
             st = dict(rc.get("stripe") or {})
             st.update(refunded=M.fmt(total),
                       refund_reversal_entry_ids=list(st.get("refund_reversal_entry_ids") or []) + [e["entry_id"]])
             if inv is None:
                 status = "unapplied"
-            elif prior == "charged_back":
+            elif prior in ("charged_back", "returned"):
                 status = prior
             else:
                 status = "matched" if total == 0 else "partially_refunded"
@@ -2029,13 +2072,24 @@ class StripeMixin:
                   {"break_id": bid, "leg": "stripe_over_recovery", "difference": M.fmt(over)},
                   f"Break opened: refunded plus charged back exceeds the payment by {M.fmt(over)}")
 
+    @staticmethod
+    def _dated(src: dict, on: Optional[str]) -> dict:
+        """The source of an entry with the day its movement happened, when that is known."""
+        return {**src, "on": on} if on else {k: v for k, v in src.items() if k != "on"}
+
+    @staticmethod
+    def _refund_day(op: Op, txn: str) -> Optional[str]:
+        items = getattr(op, "refunds", None).items if getattr(op, "refunds", None) else ()
+        return next((r.get("txn_on") if r["txn_id"] == txn else r.get("failure_on") for r in items
+                     if txn in (r["txn_id"], r["failure_txn_id"])), None)
+
     def _entry_of(self, op: Op, key: str) -> Optional[dict]:
         return self._find_entry(op, "zbm", key)
 
     def _stripe_payment_failed(self, op: Op, rc: dict, p: StripePayment) -> str:
         """A payment Finance booked as succeeded failed afterwards (an ACH debit can): the money left the Stripe
         balance; the client owes the invoice again."""
-        ref, src = p.failure_txn, {"kind": "receipt_return", "id": rc["receipt_id"]}
+        ref, src = p.failure_txn, self._dated({"kind": "receipt_return", "id": rc["receipt_id"]}, p.failure_on)
         ff = M.D(p.failure_fee) if p.failure_fee is not None else M.ZERO
         if ref is None or p.failure_amount is None:
             # P32: no movement without its own identity: "failed" alone does not say that money went back
@@ -2051,7 +2105,8 @@ class StripeMixin:
             raise Invalid("Stripe reported a payment failure that took no money back")
         inv = op.get("invoices", rc["invoice_id"]) if rc.get("invoice_id") else None
         live = rc["status"] in ("matched", "partially_refunded")      # AEGIS 5a56a3a L2: still the client's payment
-        debit = J.dr("1100", amt, f"client:{inv['client_id']}") if (inv and live) else J.dr("2070", amt)
+        # whose it is decides the account, not what was taken back before (P1); ``_restate`` puts the sum right
+        debit = J.dr("1100", amt, f"client:{inv['client_id']}") if inv else J.dr("2070", amt)
         e = self._post(op, "zbm", [debit, J.cr("1060", amt)], "F13x", src, f"F13x|{ref}", actor=ACTOR, fact=True)
         self._fee_beside(op, ref, "failure", ff, src)
         op.put("receipts", rc["receipt_id"], {**rc, "status": "returned", "returned": {
@@ -2064,7 +2119,7 @@ class StripeMixin:
             self._withdraw_client_receipt(op, rc["receipt_id"])
             if inv["kind"] == I2.MEDIA_KIND:
                 exposed = self._media_unpaid(op, inv, rc["receipt_id"], "whose Stripe payment failed")
-        self._restate(op, rc.get("invoice_id") if live else None)
+        self._restate_payment(op, rc["receipt_id"])
         op.record(derived_id("rctx", rc["receipt_id"]), "deposit_returned", ACTOR, rc["receipt_id"],
                   {"receipt_id": rc["receipt_id"], "amount": M.fmt(amt), "entity": "zbm", "entry_id": e["entry_id"],
                    "vendor_exposure": M.fmt(exposed)}, f"Stripe payment failed after success: {M.fmt(amt)}")
@@ -2107,17 +2162,18 @@ class StripeMixin:
                     op.put("media_buys", buy["buy_id"], {**buy, "payment_disputed": True})
             self._dispute_unbooked(op, rec, d, rct)
             return "dispute_anomaly_break"
-        # a loss that is overturned gives back money that was already booked as lost (M6)
-        loss = next((e for e in reversed(self._entries_by_source().get(did, [])) if e["memo_code"] == "F7l"), None)
-        # (a record from before ``lost`` was kept: what its loss entry says, whatever status it reached since)
-        lost = M.D(rec["lost"]) if "lost" in rec else (
-            M.total(M.D(ln["debit"]) for ln in loss["lines"]) if loss else M.ZERO)
+        # a loss that is overturned gives back money that was already booked as gone (M6): what the journal says is gone for this
+        # dispute, whoever booked it: our loss entries, or the withdrawal Andre booked by hand before Stripe's event came
+        about = self._entries_by_source().get(did, [])
+        loss = next((e for e in reversed(about) if e["memo_code"] == "F7l"), None)
+        lost = M.total(-line_sum(e, ("1300",)) for e in about if e["memo_code"] in ("F7l", "F7o")) - \
+            M.total(line_sum(e, ("1060",)) for e in about if e["memo_code"] == "FH")
         if held + lost - M.total(M.D(t["amount"]) for t in new) < 0:
             raise Invalid("Stripe reinstated more for this dispute than it withdrew")
         for t in new:
             if t["txn_id"] in posted:
                 continue
-            amt, fee = M.D(t["amount"]), M.D(t["fee"])
+            amt, fee, src = M.D(t["amount"]), M.D(t["fee"]), self._dated(src, t.get("on"))
             if amt < 0:
                 self._post(op, "zbm", [J.dr("1300", -amt), J.cr("1060", -amt)], "F7", src, f"F7|{t['txn_id']}",
                            actor=ACTOR, fact=True)
@@ -2127,9 +2183,9 @@ class StripeMixin:
                            actor=ACTOR, fact=True)
                 held -= amt
                 if held < 0:
-                    owed = next(ln for ln in loss["lines"] if ln["account"] != "1300")
                     back, held, lost = -held, M.ZERO, M.q(lost + held)
-                    self._post(op, "zbm", [J.dr("1300", back), J.cr(owed["account"], back, owed.get("subledger"))], "F7o",
+                    self._post(op, "zbm", [J.dr("1300", back), J.cr(
+                        "1100", back, f"client:{inv['client_id']}") if inv is not None else J.cr("2070", back)], "F7o",
                                src, f"F7o|{t['txn_id']}", actor=ACTOR, fact=True)
                     if rc is not None:
                         st_o = dict(rc.get("stripe") or {})
@@ -2149,6 +2205,7 @@ class StripeMixin:
             if self._entry_of(op, f"FH|{t['txn_id']}"):
                 self._fee_beside(op, t["txn_id"], "dispute", M.D(t["fee"]), src)
         first_seen = not rec.get("recorded")
+        src = self._dated(src, None)
         final = rec.get("final_status") or (rec["status"] if rec["finalized"] else None)
         if d.status not in DONE_DISPUTE:
             rec, final = {**rec, "finalized": False, "final_status": None}, None      # an inquiry that became a dispute
@@ -2175,13 +2232,18 @@ class StripeMixin:
         status = f"dispute_{d.status}"
         # AEGIS L1: "won" (or a closed inquiry) is final only once Stripe has given the money back (held 0); a loss is
         # final at once
-        closing = d.status in DONE_DISPUTE and d.status != final and (d.status == "lost" or held == 0)
+        closing = d.status in DONE_DISPUTE and d.status != final and (d.status == "lost" or held == 0) \
+            or d.status == "lost" and held > 0        # lost, and money is still withheld: the loss is booked, whenever seen (P23)
+        # the day Finance first read that it is over: Stripe names none (K4)
+        rec["closed_on"] = None if d.status not in DONE_DISPUTE else \
+            rec["closed_on"] if rec.get("closed_on") and rec.get("closed_as") == d.status else self._now().date().isoformat()
+        rec["closed_as"] = d.status if rec["closed_on"] else None
         if closing:
             rec.update(finalized=True, final_status=d.status)
             if d.status == "lost" and held > 0:
-                if matched:
+                if inv is not None:
                     line = J.dr("1100", held, f"client:{inv['client_id']}")
-                elif rc is not None and rc["status"] == "unapplied":
+                elif rc is not None:
                     line = J.dr("2070", held)
                 else:
                     line = J.dr("5030", held)            # a payment Finance never booked: a loss Andre explains
@@ -2224,7 +2286,8 @@ class StripeMixin:
                 if buy is not None and buy.get("payment_disputed"):
                     op.put("media_buys", buy["buy_id"], {**buy, "payment_disputed": False})
         op.put("stripe_disputes", did, {**rec, "recorded": True})
-        self._restate(op, inv["invoice_id"] if inv else None)
+        if rc is not None:
+            self._restate_payment(op, rct)
         if first_seen:
             op.record(derived_id("sdsp", did), "dispute_opened", ACTOR, did,
                       {"dispute_id": did, "invoice_id": inv["invoice_id"] if inv else None, "amount": d.amount,

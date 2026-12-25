@@ -931,3 +931,30 @@ Suite: 611 (was 593). Live run: still 54/54.
 | Id | Finding | Fix |
 |---|---|---|
 | M-N3 | `settle_treasury` `not_moved` accepted Andre's word alone. A wrong attestation would let `/refunds/{id}/repay` pay the client twice. | `not_moved` requires `bank_ref` on every op kind: the bank statement line or trace reference, 1-128 characters of `[A-Za-z0-9._:/#-]` (`models.BANK_REF_RE`). The model refuses a missing or bad value with 422. The service checks it again and refuses with 409 `BANK_EVIDENCE_REQUIRED` (FIN-18). `moved` keeps it optional. The ref is stored on the operation (`settled_bank_ref`), in the recorded `treasury_settled_by_andre` evidence, and on the refund (`not_moved_bank_ref`). `repay_refund` refuses (409 `BANK_EVIDENCE_REQUIRED`) unless the settlement it relies on was `not_moved` with that recorded ref. The repay response (`attested`), its `refund_approved` evidence, and `GET /fin/v1/treasury` (`settled_operations`) show the attested ref. Tests: `test_mn3_*` in `tests/test_aegis_c0869c4.py` (bad or missing refs refused, the service-level reason, `moved` without a ref, ref recorded and shown and required for repay, repay refused without a recorded ref). Existing settle tests now send a ref. Suite: 621. Live run: 54/54. |
+
+## Amendment: a question that learns nothing (Dec 24, 2026, branch `claude/rr-finance-1-20261224`)
+
+**Status: proposed. It changes decision 4 ("every port call is recorded ... BEFORE"), so it needs Andre's approval by name
+before any merge.**
+
+Why: the audit job asks `audit-status` again and again, and each question asks Stripe three times or more. Every one of these
+reads left a `crossing_stripe_requested` on the ledger, also when nothing had changed. The ledger's daily backup has a size
+limit; one paid client who is only waited for used it up within days (finding CAP, Dec 24, 2026). Same thought as ADR 0007 for
+its reads: a repeated read adds nothing.
+
+1. **Only reads at Stripe that change nothing there** (`session`, `page_of`, `payment`, `refunds`, `disputes`, `dispute`), and
+   only where somebody asks again and again: the live part of `audit-status` and the hourly job's look at unread events. All
+   else stays as decision 4 has it: every call with an effect (make a page, close a page), every other port, and Stripe's own
+   events are recorded before the call.
+2. **An answer that differs from the last recorded one is recorded before anybody can use it:** `crossing_stripe_answered`,
+   with the hash of the question and of the answer. If the ledger does not take it, the answer is not used (503).
+3. **The same answer again leaves no record.** The question is still put to Stripe each time. The status says when it was asked
+   (`asked_at`) and since when Stripe has said exactly this (`stripe_unchanged_since`).
+4. **No answer is never "the same".** A failed, malformed or partial read is recorded like any change, the status says so
+   (`stripe: failed`, `stripe_unchanged_since: null`) and it is never a yes. Repeated failures are not recorded one by one.
+5. **One record a day says how often Stripe was asked** (`stripe_reads_counted`: per invoice, and how often without an answer),
+   written by the hourly job when the day is over.
+
+What this gives up: before, the ledger showed each single question. Now it shows each change, and the number of questions a day.
+The last answers and the count live in memory: after a restart every answer is recorded once more, and the count of that day
+is too low. If the ledger is down and Stripe says what it said before, `audit-status` answers; before it was 503.
