@@ -1140,6 +1140,8 @@ CASES = {
         ('freeze_plan.SOURCE_KEYS', (1,), 'set', 1),]),
     'export|limitations#0': ('BASELINE_VALUE:limitations', [
         ('freeze_plan.TOP_KEYS', (1,), 'set', 1),]),
+    'export|log_ends_at#0': ("['compliance:latestDeployment']", [
+        ('freeze_plan.LATEST_DEPLOYMENT_KEYS', (1,), 'set', 0),]),
     'export|missing environment.project#0': ('BASELINE_FIELD_MISSING:environment.project', [
         ('freeze_plan.TOP_KEYS', (0,), 'set', 1),]),
     'export|missing service.config.build#0': ('BASELINE_FIELD_MISSING:service.config.build', [

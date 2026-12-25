@@ -315,8 +315,8 @@ Railway. Exactly what `deploy/gate5/sitting_runner.py` now enforces:
 - **Records.** Each transition (begin = UNKNOWN, close = PASS or FAIL, and STOP) is one atomic file `rec-NNNN.json`
   (tmp, fsync, link, directory fsync) carrying run id, plan sha256, step, status, evidence sha256, the sha256 of the
   previous record and an HMAC-SHA256 over its canonical bytes. A record that is edited, reordered, missing or
-  copied from another run, or any other entry in the run directory (a sub-directory included), refuses (round 7: a
-  crash leftover `.tmp-*` of the runner's or the writer's own name pattern instead loads as stopped). Evidence single use is keyed by the sha256 of its typed normal form (round 4: keys and strings
+  copied from another run, or any other entry in the run directory (a sub-directory included), refuses ([Round 23] a
+  leftover `.tmp-writer-*` of a killed writer refuses nothing: it may belong to a writer that still runs). Evidence single use is keyed by the sha256 of its typed normal form (round 4: keys and strings
   NFC, integral numbers as integers, booleans kept apart from numbers, and every list treated as a set, sorted and
   deduplicated), so a re-encoded copy (indent, key order, escapes, list order, duplicates, Unicode normalisation) is
   the same evidence: it closes one step in one run only (also across runs, through
@@ -325,8 +325,8 @@ Railway. Exactly what `deploy/gate5/sitting_runner.py` now enforces:
   the macOS login keychain (`security`, item `zbm-gate5-sitting.<run id>.key`; written through `security -i` so the
   key is never in argv), together with the chain head (`...head`: last record number and sha256). The manifest and
   every record carry an HMAC under that key, and every `begin`, `close` and `status` checks all of them and the
-  head: editing or forging any record refuses; deleting the last record leaves the run STOPPED (round 4, below),
-  deleting more refuses. On any other
+  head: editing or forging any record refuses; [Round 23] with its last record deleted the run is not
+  stopped and does not go on: every command refuses `RECORD_MISSING`, `status` says `stopped: "UNKNOWN"`, until the exact file is back; deleting more refuses too. On any other
   OS the runner refuses (`KEYSTORE_UNAVAILABLE`); tests inject an in-memory store. Every typed confirmation shows
   the chain head's short code (first 8 hex of the last record's sha256) and the phrase includes it, e.g.
   `BEGIN merge 3f1c09ab`, `CLOSE merge PASS 3f1c09ab`.
@@ -442,7 +442,7 @@ Red team #3 (c006fc94) broke the round-3 chain end and the launch. Exactly what 
 - **status** takes a shared lock: it never reports INVALID because a write is in progress; if a `begin`/`close` holds
   the directory longer than 3 s (e.g. at its typed confirmation) it reports `BUSY` and exits 3.
 - **Writer state** is written atomically (temp file, fsync, rename) by `provision_operator.py`; a crash can leave a
-  `.tmp-writer-*` file; round 7: the run then loads as stopped (`UNCOMMITTED_TAIL`, see round 7), and `stop` works.
+  `.tmp-writer-*` file; [Round 23] it stops and refuses nothing: leave it where it is.
   Its CLI child exits at once if the writer is already gone.
 - **Writer target and binding (R4-Q1, Andre 2026-12-21).** Before `begin secret-provision` records anything, the
   writer's hard-coded target (project and environment) must be the run's bound target
@@ -452,8 +452,21 @@ Red team #3 (c006fc94) broke the round-3 chain end and the launch. Exactly what 
 - **STOP_NOT_ANCHORED lock (R4-Q2, Andre 2026-12-21).** After `STOP_NOT_ANCHORED` every command except `status`
   refuses (`STOP_NOT_ANCHORED:RUN_STOP_COMMAND_FIRST`); `status` reports it. Once the keychain works again, run
   `python3 -I -B -P deploy/gate5/sitting_runner.py stop --run <run-dir>` [Round 22: no plan is needed]: it anchors the STOP (typed
-  confirmation `STOP <head>`), chains a STOP record if missing and closes any begun step FAIL; it exits 2 (stopped).
+  confirmation `STOP <head>`), chains a STOP record if missing and closes any begun step FAIL; [Round 23] it exits 0 when the run is stopped and nothing is left to write.
   Only then is the halt key-store backed. `stop` also chains a plain STOP file that has no STOP record.
+
+### Days before the freeze: Compliance [Round 23]
+
+The freeze records the latest deployment of Compliance, and from then on the guard needs a row for it that says `config.load`. So settle it before you freeze, not in the sitting:
+1. On Railway, look at the latest deployment of Compliance: its status and the last lines of its log. CRASHED: nothing to do. FAILED, REMOVED, SKIPPED or NEEDS_APPROVAL: if its log ends at
+   config.load, write `"log_ends_at": "config.load"` beside `status` in Compliance's `latestDeployment`, in the export you freeze from and in every later one that still shows this deployment.
+2. If its log ends anywhere else, or Railway shows it no more: deploy Compliance once more, before you freeze. First see that nothing is staged on it, that `COMPLIANCE_LEGAL_URL` and
+   `COMPLIANCE_SERVICE_TOKEN` are not among its variables, that `RAILWAY_RUN_UID` is 0 and `BACKUP_LAUNCH_ENABLED` is 0 or not there, that its image is the one the plan names, and that its
+   restart policy is NEVER. Change none of these: deploy what is there. If one of them is not so, do not deploy: contact the coordinator.
+3. The new deployment must end at config.load: without its service token Compliance ends there, before it opens its store (the last line of its log says that `COMPLIANCE_SERVICE_TOKEN` is not set).
+   A last line of `zbm-entrypoint: REFUSING TO START` or `maintenance launcher:` is another place: it ended before config.load. If it ends elsewhere or stays up, stop it and contact the coordinator.
+4. Then take the export and freeze. A deployment of the same image with the same variables changes nothing else in the plan: only the id and the time of the deployment. After a freeze, look
+   again: a newer deployment is no fault, but the same question is asked of it.
 
 ### Dry run on the sitting Mac (R4-Q3, mandatory, before the first real begin)
 
@@ -478,6 +491,8 @@ About 5 minutes, with a throwaway run directory under `~/.codex/private/` and a 
    `BASELINE_FIELD_MISSING:service.latestDeployment.status`, and nothing later can do without it. Write down the word shown for: a
    service that runs; the cron service backup-trigger between two runs; a deployment that crashed; one that is building; a removed
    one; a sleeping one. Every word must be in the list "Deployment status" of Round 20; another one refuses by name.
+   (Round 23) The word for a Compliance that stops at config.load cannot be learned here: it is known only at its first real deployment, in closed-configuration (CRASHED or FAILED; see "What you
+   will see at Compliance").
    Find for one deployment of each of the four repo services its full 40-character commit and its image digest: the begin of the
    repoint needs both.
    (Round 22) Check the clock of the Mac against the network (System Settings, "Set time and date automatically" is on; then compare it with
@@ -698,7 +713,7 @@ The threat model above is unchanged. What changed, exactly as the code does it (
   lock (so another run's claim is never seen half done); any break, `KEYSTORE_*` included, shows `BROKEN:...` with
   `stopped: true` and exit 2; a lock still held after 5 s shows `"registry": "BUSY"` (exit 3: run status again).
 - **Crash leftovers.** A stray `.tmp-<32 hex>` (a record or marker write killed before its link) or
-  `.tmp-writer-<16 hex>` (a killed writer checkpoint) in the run directory makes the run load as STOPPED:
+  `.tmp-writer-<16 hex>` (a killed writer checkpoint; [Round 23] this one refuses and stops nothing any more) in the run directory makes the run load as STOPPED:
   `status` shows `UNCOMMITTED_TAIL:INTENT_WITHOUT_RECORD` (the head moved) or `UNCOMMITTED_TAIL:UNCOMMITTED_WRITE` [Round 22: not any more: such a file refuses, `RUN_DIR_UNEXPECTED_ENTRY`],
   `stopped: true`, exit 2. `stop` works with the file present: latch, STOP file, a chained STOP record (written over
   an anchored intent whose record never landed) and FAIL of the open step. Any other unexpected entry still refuses
@@ -1457,8 +1472,10 @@ operations. Checked again after the typed confirmation.
 **What a PASS note says.** Every note about an export (the baseline and the admission baseline included) is generated from
 the comparison. It ends with the export's own `authority` and `limitations` (at most 16), quoted: they are the export's words, not the
 runner's. `close ... PASS` prints the note
-(`pass_will_record`) before you type the confirmation: read it. [Round 22: and every fact the record will hold, one a line (`will_be_recorded`), at the begin
-too: deployment ids and times, main's tip, the time a health was read.] Every note then says who vouches for the evidence
+(`pass_will_record`) before you type the confirmation: read it. [Round 22: and the facts the record will hold, one a line (`will_be_recorded`), at the begin
+too: deployment ids and times, main's tip, the time a health was read.] [Round 23] The record also holds these, which get no such line. Fingerprints of files: `evidence_parts`, `binding_sha256`,
+`writer_state_sha256`, `decisions_sha256`. What you answered row by row: `decisions`, `founder_typed_fp`, `custody_confirmed`. The ids of new-resources, never printed: `services`, `volumes`. The
+end state, compared with the plan: `end_state`. And of secret-provision `planned_writes` (how many names; printed once the step is begun) and `completed_names` (the names the writer wrote). Every note then says who vouches for the evidence
 (`source: ...`): the runner never reads Railway itself.
 
 **When evidence was captured.** Every readback of production carries `captured_at`: the instant of the readback, after the
@@ -1491,8 +1508,8 @@ fetch origin/main and the reviewed head into this checkout first (a full, not sh
 
 **STOP.** A STOP file that any command sees, at any moment, stops the run for good, also if the file is deleted later. A
 STOP file in a run directory that has no run yet makes that directory unusable (`RUN_STOPPED:USE_A_NEW_RUN_DIRECTORY`).
-`status` shows `stop_latch`: NOT_SET, SET, UNREADABLE (exit 2), or NOT_READ (no run in the directory yet, or the run is
-busy: the key store was not asked). When a refused command already completed the stop,
+`status` shows `stop_latch`: NOT_SET, SET, UNREADABLE (exit 2), or NOT_READ (no run in the directory yet, or
+nothing says which run it is: there is no latch to ask for). [Round 23] A busy run's latch is asked for like any other. When a refused command already completed the stop,
 `stop` answers 0 and says `nothing_left_to_write` [Round 23; it refused `NOTHING_TO_ANCHOR`]. [Round 22: on a run that is not stopped, `stop` stops it, after the typed `STOP <head>`.]
 
 **Exports.** One credential filter covers every string of an export, at the freeze and in the runner
@@ -1571,7 +1588,14 @@ compliance-commission is taken after the secret-commit PASS, best before you sta
 that name in `stagedChanges` (names only; the staged start command is in the guard). `COMMISSION_DRIFT:<what>` names a difference to the state
 after secret-commit. At the close of closed-configuration a Compliance that Railway calls SUCCESS or SLEEPING refuses
 `COMPLIANCE_RUNS_BEFORE_COMMISSIONING:WAIT_AND_EXPORT_AGAIN`: it must stop at config.load until routing gives it the Legal URL. If it stays up, contact the
-coordinator: a guard that shows it running ends the run.
+coordinator: a guard that shows it running ends the run. [Round 23] Every export the runner takes refuses a Compliance that is still BUILDING, DEPLOYING, INITIALIZING, QUEUED, WAITING or
+REMOVING, `COMPLIANCE_HAS_NOT_ENDED_ITS_START:<status>:WAIT_AND_EXPORT_AGAIN`: nothing is recorded. Do not deploy it again meanwhile. Look at it on Railway until the status changes no more (before
+routing: CRASHED, its log ends at config.load), then export again. That takes minutes, not hours (not measured yet); after 30 minutes with the same status contact the coordinator.
+**What you will see at Compliance** [Round 23]: it runs a ready image, nothing is built; it has no health check and is not restarted (restart policy NEVER). It starts, its log ends at config.load, the
+process ends: by Railway's documents that is CRASHED. If the image cannot be pulled it never starts: FAILED, and there is no log of ours. Until the begin of compliance-commission every full export (the
+one the plan is frozen from too) with a Compliance that is FAILED, REMOVED, SKIPPED or NEEDS_APPROVAL refuses `COMPLIANCE_DID_NOT_STOP_AT_CONFIG_LOAD:<status>:LOOK_AT_ITS_LOG`; nothing is recorded. Open its log. It ends at config.load: write
+`"log_ends_at": "config.load"` beside `status` in Compliance's `latestDeployment` (optional, only there) and give the file again. No log of ours: deploy it once more and export again. Any other
+place refuses too, whatever the status: contact the coordinator. Nobody has seen yet which word Railway shows for a stop at config.load: write it down at the first deployment.
 
 **Text that looks like a credential** (`Bearer` or `Basic` and a value of 8 or more characters with a digit, a capital or a sign in it, a JSON web token,
 `--password X`, `-p X`, `-pX` when X has a digit or a capital, `curl -u name:X`, `ghp_...`,
@@ -1709,13 +1733,17 @@ yet is the run's own; then the keychain is the older one, and there are two ways
   blocks the sitting. Never practise `secret-provision` or `compliance-commission` on the sitting Mac: the project's one start would be used up.
 - **Keep copies.** After each step copy the files of the run directory to another disk (`cp -p <run>/* <copy>/`). `init` keeps the plan as `plan.json` in the run directory: if your plan
   file is gone, begin and close say `PLAN_UNREADABLE` and name that copy.
-- **`stop` always works**: without the plan, with damaged files, with items missing from the key store, with another directory in the run's place. When no record can be written it asks for
+- **`stop` works when nothing else does** (its one limit: "When `stop` cannot work", below): without the plan, with damaged files, with items missing from the key store, with another directory in the run's place. When no record can be written it asks for
   `STOP <first 8 characters of the run id>` and says what holds the stop. Also when a file cannot be opened or the directory is away. When the key store gives no answer it asks for
   `STOP <first 8 characters of the path's own code>` and puts the STOP file and the marker of this path. While another command runs in the directory it puts the STOP beside it: that
   command halts at its next look; then give `stop` again, which writes the records. Exit status: **0** stopped, nothing left to do. **3** your STOP is in place, but a run could not be asked (`could_not_be_asked` says what to do), or
   another command was running: go to its terminal, wait until it has ended (close nothing, type nothing more there), then give the same `stop` again until it answers 0; or
   the key store gave no answer in time [Round 23]: the stop holds, its records are not written: unlock the keychain and give `stop` again. **2** refused: this `stop`
   stopped nothing: read the line and give it again.
+- **When `stop` cannot work** [Round 23]: when neither the key store nor the directory says which run it is. So: the key store gives no answer or was reset, AND the directory is away, or its mode is not 0700;
+  or the key store was reset AND the manifest is gone or another directory stands there. Then `stop` refuses (exit 2: `RUN_DIR_MODE_0700`, `RUN_NOT_INITIALISED`, `RUN_DIR_NOT_EMPTY`) and nothing is
+  stopped. No other command goes on either. Mend ONE of the two (unlock the keychain; the directory back at its place; `chmod 700`; the manifest back), give no other command, and give `stop` again.
+  If you can mend neither: give no further command on this run and call the coordinator.
 - **While a command waits for an answer, leave the run directory where it is.** If it is moved, the command refuses; no record ever goes into another directory.
 - **After a keychain reset** (or on another Mac) `init` refuses `EVIDENCE_REGISTRY_UNANCHORED:NOTHING_WAS_WRITTEN`: the record of the one-time steps was in that keychain too. It says what to look at on
   Railway and which directory to put away. If the old registry shows that a one-time step was used, or it cannot be read whole, no way is offered: contact the coordinator.
@@ -1727,7 +1755,9 @@ another word than COMPLETE_HOLD): some values may be written; close FAIL, contac
 receipt before you confirm: compare it with the alert mail. If it happened: redeploy that service (same configuration) and take the export again.
 
 **What counts as a key of the guard in a damaged file** [Round 21]. A quoted name followed by a colon, wherever a key can stand (at the start, behind a brace, a comma,
-another quote, a number, true, false, null). A quote too many or too few in front hides nothing any more. The word inside a sentence is no key.
+another quote, a number, true, false, null). A quote too many or too few directly in front of the name hides nothing. The word inside a sentence is no key.
+[Round 23] Words in front of it can still hide it when the file is damaged: a sender's initials (`AL> `), line numbers, `<br>`, `&gt;`, typographic quotes, in a mail
+with an apostrophe before the guard and one after it (`Here's`, `That's`). Then the refusal is plain (`EVIDENCE_MALFORMED`) and nothing is begun. So a plain refusal of a damaged guard does not say that Compliance is well: read it again on Railway.
 
 **A step that is begun, and nothing was shown.** A refusal that starts with `STEP_IS_BEGUN_THEN_` came after the step's record: do not begin
 it again (`STEP_ALREADY_BEGUN_NO_RETRY`). `status` shows `open_step`: its actions, its rollback and what comes next.
@@ -1928,6 +1958,8 @@ exactly `deployment_status` and `stopped_at`, both text, as in `secret-commit.be
   the refusal says which file belongs here. `stopped_at` and `railway_config_apply_used` count alone.
 - [Round 23] One row for EVERY deployment of Compliance, not only the latest: at least as many rows as the freeze, this run's records and the export beside the guard
   show different ones. Fewer refuses `GUARD_HAS_FEWER_ROWS_THAN_COMPLIANCE_HAS_DEPLOYMENTS:<rows>_OF_<known>`, names them, and nothing is begun. A deployment that was
-  replaced has `deployment_status` REMOVED; open its log for `stopped_at`. One that Railway does not list any more: REMOVED, and `stopped_at` as you read it when it was the latest.
+  replaced has `deployment_status` REMOVED, and `stopped_at` `config.load` if its log ends there. One that Railway does not list any more: REMOVED, and `stopped_at` as you read it when it was
+  the latest. **If a deployment of Compliance has no log of ours (its image never started), its log ends elsewhere, or nobody knows where it stopped: give no guard, type nothing, leave the step as it is and contact the
+  coordinator.** Nothing is lost by waiting; a row with any other `stopped_at` ends the run.
 
 **Decision fingerprints.** No decision text changed in Round 20: D01 stays `b50b1a14`, D07 stays `f391adba`.

@@ -1345,6 +1345,28 @@ def damaged(name):
              'how': 'put the exact file back into this same directory, from a copy, and give the same command again. Without an exact copy this run is lost: '
                     'give `stop` and contact the coordinator'}]
 
+def not_read(name):
+    """The same for a file that could not be read (round 23, N8): the disk gave no answer, or a link stands there."""
+    return [{'could_not_be_read': name, 'how': 'the disk gave no answer, or this is a link and not the file itself. Nothing was begun, closed or stopped by that. Give the same command again. If it '
+             'stays so, move what stands there out of this directory, do not delete it, and give the command again; if the run then misses the file, put the exact file back, from a copy'}]
+
+def items_gone(d):
+    """Which of the run's three items the key store does not have (round 23, N8). The run is the one the anchor of this path names, else the one the manifest claims: asked for, never judged."""
+    ks, gone, run_id = keystore(), [], None
+    with contextlib.suppress(Refused):
+        bound = DIR_ANCHOR.fullmatch(ks.get_dir(dir_id(d)) or '')
+        if bound is None:
+            gone.append('the anchor of this directory')
+        run_id = bound.group(1) if bound is not None else (_load_manifest(d)[0] or {}).get('run_id')
+    for what, ask in (('the key of this run', ks.get_key), ('the chain head of this run', ks.get_head)) if run_id else ():
+        try:
+            ask(run_id)
+        except Refused as e:
+            if str(e) == 'KEYSTORE_ITEM_MISSING':
+                gone.append(what)
+    return [{'not_in_the_key_store': gone, 'how': 'the keychain was reset or put back from an older copy, or this is another Mac or another user than the run was begun with: go back to that one. Nothing '
+             'was begun, closed or stopped by that. If it is gone for good this run is lost: `stop` stops it; contact the coordinator'}] if gone else []
+
 def no_answer(code):
     """Whether a refusal of the run's own state means that nothing could be read (a locked keychain, a failed read), not that what was read is wrong."""
     word = code.split(':')[0]
@@ -1352,7 +1374,10 @@ def no_answer(code):
 
 def all_damage(error, d, known):
     """Round 22 (L3): a refusal over ONE damaged file, with every file of the run that is missing or not what the runner wrote, and one way out: all of them back
-    before any command. A refusal that names no file is returned as it is."""
+    before any command. A refusal that names no file is returned as it is, but one over an item of the key store names the item (round 23, N8)."""
+    if str(error) == 'KEYSTORE_ITEM_MISSING' and not getattr(error, 'more', ()):
+        error.more = items_gone(d)
+        return error
     if known is None or known.run_id is None or not any(['file' in x for x in getattr(error, 'more', ())]):
         return error
     names = names_in(d)
@@ -1385,9 +1410,9 @@ def state_read(read, name=None):
     except OSError as e:
         raise Refused('RUN_STATE_UNREADABLE:' + type(e).__name__) from None
     except Refused as e:
-        if name is None or no_answer(str(e)) or getattr(e, 'more', ()):
+        if name is None or getattr(e, 'more', ()) or no_answer(str(e)) and not str(e).endswith('_UNREADABLE'):
             raise
-        raise refused_with(str(e), damaged(name)) from None
+        raise refused_with(str(e), not_read(name) if no_answer(str(e)) else damaged(name)) from None
 
 def undurable(sighting, latched=False):
     """The suffix of a refusal when neither the marker nor the key-store latch holds the stop."""
@@ -1946,7 +1971,7 @@ def _load_chain(d, m, m_sha, key=None, head=None, ks=None):
     chain, prev, used, state, stopped, shas = [], m_sha, set(), {}, False, [m_sha]
     for i, n in enumerate(recs, 1):
         state_read(lambda i=i, n=n: need(n == 'rec-%04d.json' % i, 'CHAIN_GAP'), 'rec-%04d.json' % i)
-        data = bounded_read(d / n, RECORD_LIMIT, 'RECORD')
+        data = state_read(lambda n=n: bounded_read(d / n, RECORD_LIMIT, 'RECORD'), n)
         r = state_read(lambda i=i, data=data, prev=prev, stopped=stopped: read_record(data, m, key, i, prev, state, stopped, used), n)
         if r['status'] == 'STOP':
             stopped = True
@@ -2492,7 +2517,10 @@ def open_run(d, plan_path, create=False, stopping=False):
     no code and no registry (round 22: a person can stop a run whose plan file is gone)."""
     frozen, plan_sha, code = (None, None, None) if stopping else (*plan_of(d, plan_path), code_manifest())
     ks = keystore()
-    known = key_store_first(d, ks)
+    try:
+        known = key_store_first(d, ks)
+    except Refused as e:
+        raise all_damage(e, d, None) from None
     try:
         run = _open_run(d, ks, frozen, plan_sha, code, create, stopping, known)
     except Refused as e:
@@ -3932,6 +3960,15 @@ def known_before(frozen, run=None):
                  {'step': 'sitting 1', 'facts': {'ids': {'deployment': {n: [x['id'], x['at']] for n, x in end.items() if x is not None}}}}, *chain]
     return types.SimpleNamespace(m=m, chain=chain)
 
+def compliance_may_be_known(ld, run):
+    """Round 23 (after N15): a deployment of Compliance no true row of the guard could be written for is made known by no file (freeze_plan.compliance_unfit). From the begin of
+    compliance-commission on no guard is asked for any more: there only one that is still starting waits."""
+    no = freeze_plan.compliance_unfit(ld, any(r['step'] == 'compliance-commission' for r in run.chain))
+    if no is not None and no[0] == 'starting':
+        raise refused_with('COMPLIANCE_HAS_NOT_ENDED_ITS_START:' + ld['status'] + ':WAIT_AND_EXPORT_AGAIN', no[1])
+    if no is not None:
+        raise refused_with('COMPLIANCE_DID_NOT_STOP_AT_CONFIG_LOAD:' + ld['status'] + ':LOOK_AT_ITS_LOG', no[1])
+
 def judge_deployments(ev, run, frozen):
     """The ONE judgement of the deployments an export shows (round 21): every export of a sitting run, the freeze of an admission plan and the
     baseline of its run. run: known_before. The deployment of each service is unchanged, or redeployed since the step that showed the newest
@@ -3953,6 +3990,7 @@ def judge_deployments(ev, run, frozen):
         if ld['status'] != 'SUCCESS':
             words.append(name + ' ' + ld['status'])
     for_each(shown, judge)
+    compliance_may_be_known(shown['compliance'], run)
     out = ''.join(['; redeployed since ' + st + ': ' + ', '.join(sorted(names)) for st, names in since.items()])
     out += '; same deployment as last seen: ' + ', '.join(sorted(same)) if same else ''
     out += '; deployment status not SUCCESS: ' + ', '.join(sorted(words)) if words else ''
@@ -5367,8 +5405,9 @@ def every_compliance_row(guard, export, known):
         raise refused_with('GUARD_HAS_FEWER_ROWS_THAN_COMPLIANCE_HAS_DEPLOYMENTS:%d_OF_%d' % (rows, len(seen)), [
             *[{'compliance_deployment': i, 'created': at, 'first_shown_by': step} for i, at, step in sorted(seen.values(), key=lambda x: canonical_instant(x[1]))],
             {'how': 'the guard has one row for every deployment of Compliance, at least for these. Nothing is begun. Look at each on Railway: where did it stop? Add its row and read the guard again. One that '
-                    'was replaced is REMOVED: deployment_status REMOVED, stopped_at where its log ends. One that Railway does not list any more: REMOVED, and stopped_at as you read it when it was the '
-                    'latest (the guard of the step before). If nobody knows where it stopped, contact the coordinator'}])
+                    'was replaced is REMOVED: deployment_status REMOVED, stopped_at config.load if its log ends there. One that Railway does not list any more: REMOVED, and stopped_at as you read it when it '
+                    'was the latest (the guard of the step before). If one has no log of ours (its image never started), its log ends elsewhere, or nobody knows where it stopped: give no guard, type nothing, leave the step as it is and contact '
+                    'the coordinator. Nothing is lost by waiting; a row with any other stopped_at ends the run'}])
 
 def compliance_guard(ev):
     """Content checks of guard evidence already parsed by guard_fatal_first (these refusals leave the step open)."""
@@ -5429,7 +5468,7 @@ def halt(run, name, cause, detail='', revoke=False, revoke_steps=()):
                 raise Refused('STEP_FAILED_STOPPED:' + name + ':' + writing + ':' + credential_plan.shortened(safe_text(code), 80)
                               + undurable(marked, latched)) from None
         if not (latched or filed):
-            raise Refused('STEP_FAILED_STOPPED:' + name + ':STOP_NOT_LATCHED:RUN_STOP_COMMAND_FIRST' + undurable(marked))
+            raise Refused('STEP_FAILED_STOPPED:' + name + ':STOP_NOT_LATCHED' + (undurable(marked) or ':RUN_STOP_COMMAND_FIRST'))  # round 23: kept nowhere: no further command at all
 
 def stop_complete(run):
     """Every layer holds: the key-store latch, the chained STOP record, and no step left open."""
@@ -5920,12 +5959,7 @@ def _stop(d):
             except Refused as e:
                 if str(e).split(':')[0] in ('RUN_NOT_INITIALISED', 'INIT_HALF_DONE_USE_A_NEW_RUN_DIRECTORY'):
                     raise
-                silent = str(e).split(':')[0] in ('KEYSTORE_READ_FAILED', 'KEYSTORE_WRITE_FAILED')
-                if silent:  # round 23 (N11, rt-siphon stop_slow): the stop will hold, but its records can still be written, and only by another `stop`
-                    show(json.dumps({'records': 'NOT_WRITTEN_BY_THIS_COMMAND', 'next': 'the key store gave no answer in time. This `stop` holds the run all the same (held_by). Then unlock the keychain and '
-                                     'give `stop` again until it answers 0: it writes the records (STOP, and FAIL for a begun step)'}))
-                done = stop_without_the_records(d, str(e))
-                return 'STOPPING' if silent else done
+                return stop_without_the_records(d, str(e))
             seen.append(run)
             claims, anchored = stop_claims(run)
             revoke = revoke_due(run, claims, anchored)  # round 9
@@ -5964,20 +5998,23 @@ def stop_without_the_records(d, code):
     """Round 21/22 (J6, K10, L4, L8, L13): no record can be written now: the run's files or key-store items are gone, damaged or cannot be read, another directory stands at
     its path or none, or another command holds it. A person can stop the run all the same: the markers, the key-store latch and, in the run's own directory, the
     STOP file. Round 23 (N12): the runs are the owners (owners); the question names each of them. If none is proven (the key store does not
-    answer, or was reset), the stop is of this PATH: its marker and the STOP file; no id a file claims is marked. While a run could not be asked, this is not the end of it (exit 3)."""
+    answer, or was reset), the stop is of this PATH: its marker and the STOP file; no id a file claims is marked. While a run could not be asked, this is not the end of it (exit 3).
+    Before the phrase: only what is the matter and what the phrase does. That a stop holds, and by what, is said when it is written."""
     ks = keystore()
     who = owners(d, ks)
     need(who.runs or who.error is not None or _there(d / MANIFEST) is True, code)  # nothing says that a run was ever here
     if not who.runs and who.copy_of is not None and not who.unproven:  # N28: nothing to stop here, and nothing is written
         raise refused_with('THIS_IS_A_COPY_OF_A_RUN_DIRECTORY:NO_RUN_WAS_STOPPED', [{'a_copy': A_COPY % who.copy_of[:8], 'its_own_directory': load_manifest(d)[0]['run_dir']}])
     locked = code.split(':')[0] == 'RUN_LOCKED'
+    silent = code.split(':')[0] in ('KEYSTORE_READ_FAILED', 'KEYSTORE_WRITE_FAILED')  # round 23 (N11, rt-siphon stop_slow): the records can still be written, by another `stop`
     ids = [x[:8] for x in who.runs]
     named = {'run_id': who.runs[0]} if len(ids) == 1 else {'run_directory': str(d)} if not ids else {
         'the_runs_it_stops': {who.own[:8]: 'the run whose directory this is', who.place[:8]: 'the run whose place this is: its own directory is elsewhere'}}
     show(json.dumps({'why_no_record_can_be_written': code, **named, 'what_it_means':
-                     'another command is running in this run directory. Your STOP is put beside it, and that command ends the run at its next look (within a second while the writer runs, else before '
-                     'it records or prints anything more)' if locked else
-                     'BOTH of these runs are stopped by this. To stop only one of them: do not answer, put each directory back at its own place, and give `stop` there' if len(ids) == 2 else
+                     'another command is running in this run directory. Type the phrase to put your STOP beside it: that command then ends the run at its next look (within a second while the writer runs, '
+                     'else before it records or prints anything more)' if locked else
+                     'the phrase stops BOTH of these runs. To stop only one of them: do not answer, put each directory back at its own place, and give `stop` there' if len(ids) == 2 else
+                     'the key store gave no answer in time, or refused. Type the phrase to stop the run now, without it' if silent else
                      'this run cannot go on as it is. If this is not the Mac and the user it was begun with, or if you have the missing files: go back to them. Otherwise stop it '
                      'here and contact the coordinator'}))
     with interruptible():
@@ -5989,11 +6026,12 @@ def stop_without_the_records(d, code):
     latched = 'SET' in held_by.values()
     need(sighted.durable or latched or filed, 'STOP_NOT_WRITTEN' + undurable(sighted))
     lines, everyone = whose_stop(who, sighted, held_by)
-    done = everyone and not locked
+    done = everyone and not locked and not silent
     show(json.dumps({'run': 'STOPPED' if done else 'STOPPING' if who.runs else 'NO_RUN_IS_PROVEN_TO_BE_STOPPED', 'anchored': False, 'why': code,
                      'held_by': (['MARKER' if who.runs else 'MARKER_OF_THIS_PATH'] if sighted.durable else []) + (['KEY_STORE'] if latched else []) + (['STOP_FILE'] if filed else []),
                      **(lines if away(who) or not who.runs or not everyone else {}),
-                     **({'next': 'when the other command has ended: give `stop` again, it writes the records'} if locked else {})}))
+                     **({'next': 'when the other command has ended: give `stop` again, it writes the records'} if locked else
+                        {'next': 'the records are not written yet: unlock the keychain and give `stop` again until it answers 0, it writes them (STOP, and FAIL for a begun step)'} if silent else {})}))
     return 'STOPPED' if done else 'STOPPING'
 
 def stop_claims(run):

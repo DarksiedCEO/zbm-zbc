@@ -30,7 +30,7 @@ WHY_NOT = {  # table -> (how many of its entries no case notices, why)
         ("freeze_plan.BUILD_FIELDS", 8, "BUILD_KEYS and NULLABLE_FIELDS"))},
     "freeze_plan.DEPLOY_EXCLUDED": (1, "a note for the reader: no code reads it (a test compares it with Railway's documented schema)"),
     "freeze_plan.DEPLOY_OBSERVED": (2, "a note for the reader: no code reads it (a test compares it with Railway's documented schema)"),
-    "freeze_plan.LATEST_DEPLOYMENT_KEYS": (1, "the empty set of optional keys: there is nothing in it to enforce"),
+    "freeze_plan.LATEST_DEPLOYMENT_KEYS": (1, "the optional keys, one: log_ends_at; each rule of it is in round23b_ended (test_the_freeze, test_failed)"),
     "credential_plan.REQUIRED": (7, "names forbidden on backup-trigger: plan() and names_precheck refuse any name there but its two, before REQUIRED is asked"),
     "sitting_runner.HEALTH_STEPS": (1, "owner-activation:seo: its evidence kind has the same refusal code of its own"),
     "sitting_runner.ENDS": (20, "the class and the text of each of the 10 causes, for the reader (round20_ends compares them); that a name is in the table has its case"),
