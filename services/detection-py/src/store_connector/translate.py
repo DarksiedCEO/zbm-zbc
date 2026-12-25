@@ -122,7 +122,7 @@ def _recorded_by_index(n: m.OrderNode) -> tuple[Optional[dict], Optional[str]]:
     return by_index, None
 
 
-def _order(n: m.OrderNode, oid: str) -> tuple[Optional[Order], Optional[str], int]:
+def _order(n: m.OrderNode, oid: str, methods_refused: bool = False) -> tuple[Optional[Order], Optional[str], int]:
     """(the Order, None, zero-value lines dropped) or (None, the exclusion reason, zero-value lines dropped)."""
     zero_lines = 0
     lines: list[OrderLineItem] = []
@@ -150,7 +150,7 @@ def _order(n: m.OrderNode, oid: str) -> tuple[Optional[Order], Optional[str], in
         return None, "recorded_discount_exceeds_subtotal", zero_lines
     try:
         return Order(order_id=oid, customer_id=CUSTOMER_NOT_COLLECTED, placed_at=n.createdAt,
-                     status=_status(n), line_items=lines, discounts=discounts,
+                     status=payment_state(n, methods_refused), line_items=lines, discounts=discounts,
                      affiliate=None, source_platform=SOURCE_PLATFORM, recovery_attempted=False), None, zero_lines
     except (ValidationError, ValueError):
         return None, "schema_refused", zero_lines
@@ -160,15 +160,21 @@ def _order(n: m.OrderNode, oid: str) -> tuple[Optional[Order], Optional[str], in
 # memory (notes/rr-int8/VERIFY-AT-SANDBOX.md); a shop can give a manual payment method any name.
 STORED_VALUE = frozenset({"gift_card", "shopify_store_credit", "store_credit"})
 STORED_VALUE_STATUS = "paid_with_stored_value"
+NOT_TOLD_STATUS = "payment_method_not_read"
 
 
-def _status(n: m.OrderNode) -> str:
+def payment_state(n: m.OrderNode, methods_refused: bool = False) -> Optional[str]:
     """The payment state as the checks get it. A paid order with a gift card or store credit among its payments is
     ``paid_with_stored_value``: no state that may have a dollar figure (zbm_schema/money_moved.py), because we cannot
-    tell how much of it was money (L19)."""
+    tell how much of it was money (L19). ``methods_refused``: the read asked how orders were paid and Shopify did not
+    say, so no paid order may have a figure."""
     names = {"_".join(g.casefold().replace("-", " ").replace("_", " ").split())
              for g in getattr(n, "paymentGatewayNames", ())}
+    if n.displayFinancialStatus is None:
+        return None
     status = n.displayFinancialStatus.lower()
+    if status == "paid" and methods_refused:
+        return NOT_TOLD_STATUS
     return STORED_VALUE_STATUS if status == "paid" and names & STORED_VALUE else status
 
 
@@ -181,10 +187,10 @@ def _gift_card(n: m.OrderNode) -> Optional[str]:
     return "gift_card_line" if True in flags else "gift_card_flag_not_read" if None in flags else None
 
 
-def translate(nodes: list, *, gift_cards: bool = False) -> tuple[list[Order], dict]:
+def translate(nodes: list, *, gift_cards: bool = False, methods_refused: bool = False) -> tuple[list[Order], dict]:
     """(orders the agents can read, aggregate counts). Nothing per-order is kept beyond the Order itself.
     ``gift_cards``: the read asked which lines are gift cards; an order with two or more codes and such a line, or a
-    line Shopify did not say it of, is left out. Off, the result is main's."""
+    line Shopify did not say it of, is left out. ``methods_refused``: payment_state. Both off, the result is main's."""
     orders: list[Order] = []
     excluded: Counter = Counter()
     zero_lines = non_code_discounts = 0
@@ -240,7 +246,7 @@ def translate(nodes: list, *, gift_cards: bool = False) -> tuple[list[Order], di
         # One order's money is translated on its own: whatever it holds, a refusal excludes THAT order under a
         # disclosed reason and every other order in the read is still analysed (money lane r2, gremlin C2).
         try:
-            o, reason, dropped = _order(n, oid)
+            o, reason, dropped = _order(n, oid, methods_refused)
         except (ValidationError, ValueError):
             excluded["schema_refused"] += 1
             continue

@@ -70,7 +70,8 @@ def extra_orders(stacked: int = 14) -> list[dict]:
                           "originalUnitPriceSet": {"shopMoney": {"amount": "77.77", "currencyCode": "USD"}}}])
             for i, s in enumerate(("AUTHORIZED", "AUTHORIZED", "PENDING"))]
     out.append(order(300, test=True, created=AT - timedelta(days=5)))
-    out.append(order(301, created=AT - timedelta(days=6), extra={"paymentGatewayNames": ["shopify_payments", "gift_card"]}))
+    out.append(order(301, created=AT - timedelta(days=6),
+                     extra={"paymentGatewayNames": ["shopify_payments", "gift_card"]}))
     return out
 
 
@@ -94,7 +95,7 @@ def make_scan(work: Path, monkey, *, orders: list[dict] | None = None, catalog: 
     c = conn(CLIENT, SHOP, write_secret(work, "fake.token", TOKEN))
     c["catalog_reads"] = catalog_reads
     if max_orders:
-        c["budget"] = {"max_orders": max_orders}
+        c["budget"] = {"max_orders": max_orders, "max_cost_points": 1_000_000}
     service = StoreService(connections_file=write_connections(work, [c]), ledger=MemoryLedger(),
                            transport=fake.transport, monotonic=Clock().monotonic, sleep=Clock().sleep,
                            now=lambda: AT, compliance=AllowCompliance(), catalog_reads_enabled=catalog_reads,

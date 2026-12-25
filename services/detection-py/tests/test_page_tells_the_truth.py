@@ -8,7 +8,6 @@ from __future__ import annotations
 import json
 import random
 import re
-from types import SimpleNamespace
 
 import pytest
 
@@ -18,8 +17,6 @@ from _audit_world import (DEAD, EMPTY, FREE, MIN_AGE, STACKED, UNBUYABLE, UNPAID
                           expected_unpaid, nodes, random_world)
 from _report_html_fx import AT, make_scan
 from _store_fakes import FakeShopify, cost
-from store_connector import translate
-from zbm_schema.money_moved import order_state
 
 # our words for a reason (test) -> what must stand in the page's sentence for it
 REASON = {
@@ -199,35 +196,13 @@ def test_l19_an_order_paid_with_stored_value_is_counted_told_and_in_no_total(nam
     total = [re.findall(r"est\. (\$[0-9.,]+)", p.text.partition("What we found")[0]) for p in (page, alone)]
     assert total[0] == total[1] == ["$10.00"]                                   # the total is the first order's
     assert "on 1 of 3 orders; 2 have no amount" in page.text
-    assert ("2 orders were paid with a gift card or store credit, in full or in part. We counted and checked them like the "
-            "others, but give no dollar figure for them, because we cannot tell how much of the price was money.") in page.text
+    assert ("2 orders were paid with a gift card or store credit, in full or in part. We counted and checked them like "
+            "the others, but give no dollar figure for them, because we cannot tell how much of the price was money."
+            ) in page.text
     assert "stored value" not in page.text and "stored_value" not in page.text and "gift card" not in alone.text
 
 
-def test_l19_the_two_readings_of_an_order_agree():
-    """money_moved.order_state counts, translate gives the checks their word: one order, one word, or the page lies."""
-    for state in ("PAID", "PARTIALLY_PAID", "PENDING", "REFUNDED"):
-        for names in ([], ["shopify_payments"], ["gift_card"], ["Gift Card"], ["Store-Credit"], ["shopify_store_credit"],
-                      ["x", "GIFT_CARD"], ["  store   credit "], ["gift cards"]):
-            n = SimpleNamespace(displayFinancialStatus=state, paymentGatewayNames=names)
-            assert order_state(n) == translate._status(n), (state, names)
-
-
-def test_l19_when_shopify_does_not_say_how_orders_were_paid_the_page_does(tmp_path, monkeypatch):
-    scan = make_scan(tmp_path, monkeypatch.setattr, orders=nodes(World((Made(1, 1, codes=2),)), AT))
-    assert "marked it as paid by hand" in Page(rr_report_html.render_html(scan)).text
-    scan["store_coverage"]["order_fields_refused"] = ["order_gateways"]
-    text = Page(rr_report_html.render_html(scan)).text
-    assert "paid with a gift card or store credit, and when somebody marked it as paid by hand" in text
-    assert "Shopify did not tell us how the orders were paid." in text
-
-
-@pytest.mark.parametrize("field, says", [
-    ("variant {", "Shopify did not tell us which product each order line is."),
-    ("isGiftCard", "Shopify did not tell us which order lines are gift cards."),
-    ("updatedAt", "Shopify did not tell us when each order last changed.")])
-def test_a_fact_shopify_refuses_is_named_and_nothing_is_claimed_on_it(field, says, tmp_path, monkeypatch):
-    """L7, L8, L14 with the field refused for the whole read: through the real connector, not a hand-made note."""
+def _refuse(monkeypatch, field):
     real = FakeShopify.handle
 
     def refusing(self, request):
@@ -238,6 +213,41 @@ def test_a_fact_shopify_refuses_is_named_and_nothing_is_claimed_on_it(field, say
                               "extensions": cost()})
         return real(self, request)
     monkeypatch.setattr(FakeShopify, "handle", refusing)
+
+
+def test_when_shopify_does_not_say_how_orders_were_paid_no_order_has_a_figure(tmp_path, monkeypatch):
+    """Measured before the invoice (test_store_measure.py); this is a shop that takes the right away after it."""
+    w = World((Made(1, 5, codes=2), Made(2, 6, codes=2), Made(3, 7), Made(4, 9, "PENDING")))
+    scan = make_scan(tmp_path, monkeypatch.setattr, orders=nodes(w, AT), catalog=catalog(w))
+    assert "est. $20.00" in Page(rr_report_html.render_html(scan)).text
+    _refuse(monkeypatch, "paymentGatewayNames")
+    (tmp_path / "2").mkdir()
+    scan = make_scan(tmp_path / "2", monkeypatch.setattr, orders=nodes(w, AT), catalog=catalog(w))
+    assert not any(f["recoverable_value"] for f in scan["findings"])
+    assert scan["store_coverage"]["order_fields_refused"] == ["order_gateways"]
+    assert scan["store_coverage"]["orders_without_figure"] == {"payment_method_not_read": 3, "pending": 1}
+    page = Page(rr_report_html.render_html(scan))
+    assert "est. $" not in page.text and "Found 2." in page.checks[STACKED]
+    assert "Shopify did not tell us how each order was paid." in page.text
+    assert "we give no dollar figure for any order" in page.text and "4 orders get no dollar figure" in page.text
+
+
+def test_an_order_paid_with_a_gift_card_is_counted_among_those_without_a_figure(tmp_path, monkeypatch):
+    raw = nodes(World((Made(1, 5, codes=2), Made(2, 6, codes=2))), AT)
+    raw[0]["paymentGatewayNames"] = ["gift_card"]
+    scan = make_scan(tmp_path, monkeypatch.setattr, orders=raw, catalog=catalog(World()))
+    assert scan["store_coverage"]["orders_without_figure"] == {"paid_with_stored_value": 1}
+    text = Page(rr_report_html.render_html(scan)).text
+    assert "est. $10.00" in text and "1 order was paid with a gift card or store credit, in full or in part." in text
+
+
+@pytest.mark.parametrize("field, says", [
+    ("variant {", "Shopify did not tell us which product each order line is."),
+    ("isGiftCard", "Shopify did not tell us which order lines are gift cards."),
+    ("updatedAt", "Shopify did not tell us when each order last changed.")])
+def test_a_fact_shopify_refuses_is_named_and_nothing_is_claimed_on_it(field, says, tmp_path, monkeypatch):
+    """L7, L8, L14 with the field refused for the whole read: through the real connector, not a hand-made note."""
+    _refuse(monkeypatch, field)
     w = World((Made(1, 10, "PENDING", item="box"), Made(2, 9, item="box"), Made(3, 5, codes=2, copy="later_refunded"),
                Made(4, 6, codes=2)))
     page = page_of(w, tmp_path, monkeypatch)

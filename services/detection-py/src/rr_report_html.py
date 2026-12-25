@@ -41,7 +41,7 @@ import rr_report as R
 from agents.discount_misuse import ASSUMPTION as ONE_CODE_ASSUMPTION
 from zbm_schema.revenue import resolve_timezone
 from zbm_schema.shown_text import shown
-from zbm_schema.account import CUTS, QUESTIONS, Account, questions_of
+from zbm_schema.account import CUTS, QUESTIONS, Account, NotListed, questions_of
 
 HTML_VERSION = "rr-html-3"
 MAX_HTML_BYTES = 5 * 1024 * 1024        # DESIGN-audit-job.md section 6: the report's limit
@@ -399,6 +399,7 @@ class Group:
     rank: int                       # among groups of the same weight
     totals: list[tuple[str, str]]
     rows: list[dict]
+    beyond: NotListed | None = None     # found, counted in every total, and not among the rows
 
 
 def _totals(agent: dict) -> list[tuple[str, str]]:
@@ -412,21 +413,31 @@ def _totals(agent: dict) -> list[tuple[str, str]]:
 def _things(rows: list[dict], account: Account) -> str:
     if rows[0]["agent_id"] in R.PAYMENT_AGENT_TITLES:
         orders = _n(account.found, "unpaid order")
+        if account.found_beyond:
+            return f"{orders}, the first {account.found - account.found_beyond:,} shown as {_n(len(rows), 'group')}"
         return orders + (f", shown as {_n(len(rows), 'group')}" if account.found != len(rows) else "")
     kinds = {r.get("entity_type") or "order" for r in rows}
     words = {"order": "order", "discount_code": "code"}
     if len(kinds) == 1 and kinds <= set(words):
-        return _n(len({r["entity_id"] for r in rows}), words[kinds.pop()])
+        return _n(len({r["entity_id"] for r in rows}) + account.found_beyond, words[kinds.pop()])
     return _n(len(rows), "finding")
 
 
-def _on(rows: list[dict], things: str) -> str:
+def _on(g: Group) -> str:
     """What an amount is about: only the findings that have one (L10)."""
-    with_one = sum(1 for r in rows if _amount(r))
-    if with_one == len(rows):
+    with_one, rest = _with_amount(g)
+    things = g.things
+    if not rest:
         return f"on {things}"
-    rest = len(rows) - with_one
     return f"on {with_one:,} of {things}; {rest:,} {'has' if rest == 1 else 'have'} no amount"
+
+
+def _with_amount(g: Group) -> tuple[int, int]:
+    """(findings with an amount, findings without one), those that are not listed too."""
+    one, every = sum(1 for r in g.rows if _amount(r)), len(g.rows)
+    if g.beyond is not None:
+        one, every = one + g.beyond.with_amount, every + g.beyond.found
+    return one, every - one
 
 
 def _groups(rep: dict, methods: dict[str, str], accounts: dict[str, Account]) -> list[Group]:
@@ -450,9 +461,11 @@ def _groups(rep: dict, methods: dict[str, str], accounts: dict[str, Account]) ->
             title, meaning, action = CHECK_TEXT.get(agent["agent_id"], (_name(agent["agent_id"]), "", ""))
             totals = _totals(agent)
             question = questions_of(agent["agent_id"])
-            things = _things(rows, accounts[question[0]]) if question else _n(len(rows), "finding")
+            account = accounts[question[0]] if question else None
+            things = _things(rows, account) if account is not None else _n(len(rows), "finding")
             out.append(Group(agent, title, meaning, action, things, COSTS if totals else LOOK,
-                             len(GROUP_TEXT), totals, rows))
+                             len(GROUP_TEXT), totals, rows,
+                             account.not_listed if account is not None and account.found_beyond else None))
     return sorted(out, key=lambda g: (g.weight, not g.totals, g.rank, g.title))
 
 
@@ -492,12 +505,20 @@ def _summary(groups: list[Group]) -> str:
     for i, g in enumerate(groups):
         amt = "".join(f'<div class="amt">{_t(text)}{f"<span>{_t(kind)}</span>" if kind else ""}</div>'
                       for text, kind in g.totals) or '<div class="amt"><span>no dollar figure</span></div>'
-        partly = bool(g.totals) and not all(_amount(r) for r in g.rows)
-        things = f"{g.things}, amount {_on(g.rows, g.things)}" if partly else g.things
+        partly = bool(g.totals) and _with_amount(g)[1] > 0
+        things = f"{g.things}, amount {_on(g)}" if partly else g.things
         head = _weight_html(g.weight, "div") if not i or groups[i - 1].weight != g.weight else ""
         items.append(f'<li>{head}<div class="name">{_t(g.title)}<span>{_t(things)}</span></div><div>{amt}</div></li>')
     return (f'<ul class="sum">{"".join(items)}</ul><p class="soft">The order: first where shoppers cannot buy, then '
             "what may cost you money, then what only needs a look. It is not a score.</p>")
+
+
+def _first(g: Group) -> str:
+    """Which of its findings a cut list holds."""
+    which = ("the approvals that can still be captured, then the newest orders"
+             if g.agent["agent_id"] in R.PAYMENT_AGENT_TITLES else "those with the largest amounts")
+    return (f"This report lists only the first {len(g.rows):,}: {which}. The numbers and amounts above are for all of "
+            "them.")
 
 
 def _found_section(g: Group, methods: dict[str, str], in_list: int) -> str:
@@ -505,11 +526,13 @@ def _found_section(g: Group, methods: dict[str, str], in_list: int) -> str:
     if g.meaning:
         out.append(f"<p>{_t(g.meaning)}</p>")
     for text, kind in g.totals:
-        out.append(f'<p><span class="amt">{_t(text)}</span> {_t(_on(g.rows, g.things))}'
+        out.append(f'<p><span class="amt">{_t(text)}</span> {_t(_on(g))}'
                    f'{f" ({_t(kind)})" if kind else ""}.</p>')
     if g.action:
         out.append(f'<p class="do"><strong>What you can do.</strong> {_t(g.action)}</p>')
     shown = g.rows[:SHOWN_ROWS]
+    if g.beyond is not None:
+        out.append(f"<p>{_t(_first(g))}</p>")
     out.append('<ul class="rows">'
                + "".join(_row_html(r, _tell(r, methods.get(r["finding_id"], ""))) for r in shown) + "</ul>")
     if in_list > SHOWN_ROWS:
@@ -533,7 +556,12 @@ def _judged(a: Account) -> str:
     elif not a.looked_at:
         text = f"Could not check. We could not judge any of the {a.read:,} {unit}."
     elif a.found:
-        groups = f", shown as {_n(a.listed, 'group')}" if a.question == "unpaid_orders" and a.listed < a.found else ""
+        groups = ""
+        if a.question == "unpaid_orders" and a.found_beyond:
+            groups = (f", of which this report lists the first {a.found - a.found_beyond:,}, shown as "
+                      f"{_n(a.listed, 'group')}")
+        elif a.question == "unpaid_orders" and a.listed < a.found:
+            groups = f", shown as {_n(a.listed, 'group')}"
         cut = f", of which this report lists {a.listed:,}" if not groups and a.listed < a.found else ""
         text = f"We could judge {of}. Found {a.found:,}{groups}{cut}."
     elif a.enough:
@@ -564,8 +592,8 @@ REFUSED_FIELDS = {
                     "and we could not see whether a later paid order has the same items.",
     "line_gift_card": "Shopify did not tell us which order lines are gift cards. So orders with two or more discount "
                       "codes were left out.",
-    "order_gateways": "Shopify did not tell us how the orders were paid. So an amount can be about an order that was "
-                      "paid with a gift card or store credit.",
+    "order_gateways": "Shopify did not tell us how each order was paid. An order can be paid with a gift card or store "
+                      "credit, which is not money, so we give no dollar figure for any order.",
     "order_changed": "Shopify did not tell us when each order last changed. So an order that came twice with different "
                      "content was left out.",
 }
@@ -578,7 +606,8 @@ def _not_checked(rep: dict, accounts: dict[str, Account]) -> str:
     if (rep.get("payment_counts") or {}).get("customer_matching_not_covered"):
         notes.append("Shopify did not let us compare customers between orders, so unpaid and paid orders were matched "
                      "by their items only.")
-    notes += [REFUSED_FIELDS.get(g, "Shopify did not give us one of the facts we asked for.") for g in rep.get("refused", ())]
+    notes += [REFUSED_FIELDS.get(g, "Shopify did not give us one of the facts we asked for.")
+              for g in rep.get("refused", ())]
     if notes:
         out.append(f'<ul class="list">{"".join(f"<li>{_t(n)}</li>" for n in notes)}</ul>')
     others = [_name(a["agent_id"]) for a in rep["agents"] if a["agent_id"] not in R.FIRST_REPORT_AGENTS]
@@ -670,12 +699,8 @@ def _render(rep: dict, methods: dict[str, str], methodologies: dict[str, list[st
                "right if that assumption is.</p>"
                "<p>We never add up amounts from different checks, and we do not stretch them to a year. Where the "
                "data cannot support an amount, we give none.</p>"
-               + ("<p>Shopify calls an order paid also when somebody marked it as paid by hand. We cannot tell that from "
-                  "money that came in, so an amount here can be about such an order.</p>"
-                  if rep.get("gateways_read") else
-                  "<p>Shopify calls an order paid also when it was paid with a gift card or store credit, and when "
-                  "somebody marked it as paid by hand. We cannot tell these from money that came in, so an amount here "
-                  "can be about such an order.</p>"))
+               "<p>Shopify calls an order paid also when somebody marked it as paid by hand. We cannot tell that from "
+               "money that came in, so an amount here can be about such an order.</p>")
     notes = [f"<li><strong>{_t(_name(a['agent_id']))}.</strong> {' '.join(_t(m) for m in methodologies[a['agent_id']])}"
              "</li>" for a in found if _totals(a)]
     if notes:
@@ -693,12 +718,15 @@ def _render(rep: dict, methods: dict[str, str], methodologies: dict[str, list[st
                f'{_n(rep["ledger"]["scan_events"], "entry", "entries")} on our tamper-evident record, checked and '
                "unbroken.</p></section>")
 
-    later = [i for a in accounts.values() for i in a.paid_later]
+    later = rep["paid_later"]
     if found or later:
         out.append("<section><h2>Full list</h2><p>With Shopify's own number and in the check's own words.</p>")
         for g, share in zip(groups, shares):
             shown = g.rows[:share]
-            out.append(f"<h3>{_t(g.title)} ({len(g.rows):,})</h3>")
+            every = (f"{len(g.rows):,}" if g.beyond is None
+                     else g.things if g.agent["agent_id"] in R.PAYMENT_AGENT_TITLES
+                     else f"the first {len(g.rows):,} of {g.things}")
+            out.append(f"<h3>{_t(g.title)} ({_t(every)})</h3>")
             if shown:
                 out.append('<ul class="rows">'
                            + "".join(_row_html(r, Told(_ident(r), "", _own_words(r))) for r in shown) + "</ul>")
@@ -734,7 +762,7 @@ def render_html(scan: dict, *, sample: bool = False, max_bytes: int = MAX_HTML_B
     if not isinstance(refused, list) or not all(isinstance(g, str) for g in refused):
         raise R.ReportInputError("the list of refused order fields is not readable")
     rep["refused"] = sorted(set(refused))
-    rep["gateways_read"] = "order_gateways" not in refused      # an audit always asks for them (orders_query.AUDIT_GROUPS)
+    rep["paid_later"] = R.paid_later(scan, accounts)
     rep["taken_at"] = scan["store_coverage"].get("taken_at")
     if not all(isinstance(rep[k], str) and rep[k] for k in ("scan_id", "shop", "snapshot_id")):
         raise R.ReportInputError("the scan does not name itself, its store or its store read")

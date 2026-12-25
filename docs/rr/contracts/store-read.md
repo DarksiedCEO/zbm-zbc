@@ -43,23 +43,43 @@ taken up. Deleted: when the snapshot stands, when the client is no longer regist
 
 It lives in process memory; a restart loses it, and the next sync begins again. With `RR_STORE_PROGRESS_DIR` (a private
 folder) **and** `RR_STORE_PROGRESS_KEY_FILE` (64 hex characters) a sealed copy of each page is on disk too and a restart
-loses nothing. ADR 0020 says snapshots are never on disk, so this is off until Andre says yes; it also needs a volume.
+loses nothing. **Do not set them**: ADR 0020 says snapshots are never on disk, and that stands (decided Dec 24
+2026). A restart begins the read again.
 
 ## What the scan gets
 
-One scan request takes 1,000 records of a kind. Of more than 1,000 analysed orders only those with two or more codes are
-in `orders`; the account says `kept_back: [{word: "under_two_codes", n}]` (`check-account.md`). More than 1,000 such orders,
-or more than 1,000 unpaid ones: `STORE_SNAPSHOT_TOO_LARGE`, nothing is cut off in silence. The refund, revenue and shipping
-checks need every order at once and are NOT COVERED above 1,000 records.
+One scan request takes 1,000 records of a kind, and a scan writes one event for each finding. So a read of over 1,000
+orders is judged in the reader first, by the checks' own code (`store_connector/hand_over.py`): `orders` holds the 500
+stacked orders with the largest amounts, `payments` the records of the first 500 purchases never paid (approvals that can
+still be captured first, then the newest). The account of each question says what the others come to (`kept_back`,
+`not_listed` in `check-account.md`), so the totals are those of the whole store and only the lists are short; the page says so.
+Unpaid orders with a later paid one stay named one by one, those not handed over in `coverage.orders_paid_later`. Should
+even that not fit the snapshot's 7 MB, half as many are listed, and so on. **With the audit's switches on, no number of
+orders, codes or unpaid orders ends a read any more.** Without them (main's switches) over 1,000 is still
+`STORE_SNAPSHOT_TOO_LARGE`. The refund, revenue and shipping checks, which are not part of the audit, need every order at
+once and are NOT COVERED above 1,000 records.
+
+If Shopify does not say how orders were paid (`paymentGatewayNames` refused), every paid order is handed over as
+`payment_method_not_read` and gets no dollar figure; `order_fields_refused` and `orders_without_figure` say why.
 
 ## Before anybody pays
 
 `POST /stores/measure {client_id}` -> 200 `{client_id, orders_in_window, exact, limit, readable: yes | no | unknown,
-reason, read_seconds, steps}`. One small count; no order is read. The rules before the call are the sync's (kill switch,
+reason, read_seconds, steps}`. One small count; when the size fits, one order and one record of each other
+list are asked for with the read's own queries, and dropped. So what Shopify refuses to this credential, it refuses here.
+The rules before the call are the sync's (kill switch,
 registration, Compliance's ALLOW, ledger first), 24 a day for a client. **`unknown` is never a yes**; its reason is one of
 the sync's words, or `COUNT_NOT_EXACT`. `no`: `MORE_ORDERS_THAN_LIMIT`, `MORE_POINTS_THAN_LIMIT`,
-`STORE_CURRENCY_UNSUPPORTED`, `STORE_SHOP_MISMATCH`. A yes says that the read fits the limits; it cannot see how many
-orders are unpaid or carry two codes (previous section). Time and points are estimates from the made-up store.
+`MORE_TIME_THAN_LIMIT` (the read would be older than half of `snapshot_max_age_hours` before its end, and begin again),
+`PAYMENT_METHODS_REFUSED` (the missing right: to read `Order.paymentGatewayNames`, how an order was paid; without it no
+amount can be given), `STORE_QUERY_TOO_COSTLY`, `STORE_CURRENCY_UNSUPPORTED`, `STORE_SHOP_MISMATCH`. Time and points are estimates from the made-up store.
+
+## Whose matter "not connected" is
+
+`NOT_CONNECTED` of status, sync and snapshot has a second field, `because` (in `status` beside `reason`, else in `detail`):
+`CONNECTIONS_NOT_CONFIGURED`, this service has no connections file, for every client at once: ours to mend, Andre is told and
+no client is; `CLIENT_NOT_REGISTERED`, there is a file and this client is not in it. `measure` answers `unknown` with the
+reason `CONNECTIONS_NOT_CONFIGURED` or `NOT_CONNECTED`.
 
 ## Why pages and not bulk operations
 

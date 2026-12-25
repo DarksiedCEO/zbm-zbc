@@ -10,6 +10,8 @@ from __future__ import annotations
 REASONS: dict[str, tuple[int, str]] = {
     # no outbound call was made for any of these
     "NOT_CONNECTED": (409, "no store connection is registered for this client"),
+    # only measure() answers with this one; elsewhere it is the ``because`` of NOT_CONNECTED (BECAUSE below)
+    "CONNECTIONS_NOT_CONFIGURED": (503, "this service has no file of store connections; that is ours to mend"),
     "STORE_READS_DISABLED": (503, "store reads are switched off (kill switch)"),
     "STORE_CONFIG_INVALID": (503, "the store connections file is missing, unreadable or invalid"),
     "STORE_CREDENTIAL_UNREADABLE": (503, "the registered credential file cannot be read safely"),
@@ -46,7 +48,10 @@ REASONS: dict[str, tuple[int, str]] = {
                                            "there is no snapshot, sync again")),
 }
 
-NO_OUTBOUND = frozenset({"NOT_CONNECTED", "STORE_READS_DISABLED", "STORE_CONFIG_INVALID",
+# Whose matter a NOT_CONNECTED is: ours, for every client at once, or that this one client has no registration.
+BECAUSE = frozenset({"CONNECTIONS_NOT_CONFIGURED", "CLIENT_NOT_REGISTERED"})
+
+NO_OUTBOUND = frozenset({"NOT_CONNECTED", "CONNECTIONS_NOT_CONFIGURED", "STORE_READS_DISABLED", "STORE_CONFIG_INVALID",
                          "STORE_CREDENTIAL_UNREADABLE", "STORE_BUDGET_EXHAUSTED", "STORE_SYNC_IN_PROGRESS",
                          "STORE_SYNC_CAPACITY", "LEDGER_UNAVAILABLE", "NOT_SYNCED", "SNAPSHOT_STALE",
                          "COMPLIANCE_NOT_ACTIVATED", "COMPLIANCE_UNAVAILABLE"})
@@ -55,13 +60,15 @@ NO_OUTBOUND = frozenset({"NOT_CONNECTED", "STORE_READS_DISABLED", "STORE_CONFIG_
 class StoreError(Exception):
     """A store operation stopped. ``code`` is one of REASONS; ``str()`` is the fixed message, never upstream text."""
 
-    def __init__(self, code: str, progress: dict[str, int | None] | None = None):
-        """``progress``: how far a read that goes on has come, in numbers only."""
-        if code not in REASONS:
+    def __init__(self, code: str, progress: dict[str, int | None] | None = None, *,
+                 because: str | None = None):
+        """``progress``: how far a read that goes on has come, in numbers only. ``because``: a word of BECAUSE."""
+        if code not in REASONS or because not in (None, *BECAUSE):
             raise AssertionError(f"not a store reason code: {code}")
         super().__init__(REASONS[code][1])
         self.code = code
         self.progress = progress
+        self.because = because
 
     @property
     def http_status(self) -> int:
@@ -69,7 +76,8 @@ class StoreError(Exception):
 
     def detail(self) -> dict:
         return {"reason": self.code, "message": REASONS[self.code][1]} | (
-            {"progress": self.progress} if self.progress is not None else {})
+            {"progress": self.progress} if self.progress is not None else {}) | (
+            {"because": self.because} if self.because is not None else {})
 
     def __repr__(self) -> str:
         return f"StoreError({self.code})"

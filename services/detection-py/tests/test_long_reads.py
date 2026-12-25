@@ -96,14 +96,17 @@ def test_the_checks_take_what_a_read_over_a_thousand_orders_hands_over(tmp_path)
 
 
 @pytest.mark.parametrize("kind", ["stacked", "unpaid"])
-def test_more_records_than_a_scan_takes_are_refused_whole_and_never_cut(tmp_path, kind):
+def test_more_records_than_a_scan_takes_are_handed_over_in_part_and_told_in_full(tmp_path, kind):
+    """The totals are proven in test_many_findings.py."""
     orders = [Sale(s.n, s.created, "PAID" if kind == "stacked" else "PENDING", 2 if kind == "stacked" else 0, 1)
               for s in sales(1_001)]
     d = desk(tmp_path, orders, budget=BIG, cheap=True)
-    while d.step() is None and d.answers[-1] == NOT_YET:
-        pass
-    assert d.answers[-1] == "STORE_SNAPSHOT_TOO_LARGE"
-    assert d.service.status("acme").get("read_open") is None
+    d.read()
+    snap = d.snapshot()
+    account = counted(snap)["stacked_codes" if kind == "stacked" else "unpaid_orders"]
+    given = snap["orders" if kind == "stacked" else "payments"]
+    left = sum(x["n"] for x in account["left_out"])
+    assert len(given) == 500 and account["not_listed"]["found"] == 1_001 - 500 - left
 
 
 @pytest.mark.parametrize(("free", "sizes"), [(None, {2}), (900, {2}), (700, {1}), (450, {1})])
