@@ -61,6 +61,10 @@ WAITS = {
     "FILES_NOT_DELETED": Way("the disk lets the files go", HOUR),
     "WIPED_FILES_CAME_BACK": Way("nothing: they are deleted again", HOUR),
     # detection's words for a store that cannot be read now, and the orchestrator's one
+    "STORE_NOT_MEASURED": Way("detection can say how large the store is", HOUR),
+    "STORE_CANNOT_BE_READ": Way("nothing: the order is closed before any money, and the client is told", SOON),
+    "REFUSAL_NOT_SENT": Way("nothing: Andre tells the client that his store cannot be audited", SOON),
+    "STORE_READ_NOT_FINISHED": Way("the read of a big store goes on by itself", SOON),
     "STORE_SYNC_IN_PROGRESS": Way("the other read of this store ends", SOON),
     "STORE_SYNC_CAPACITY": Way("one of the other reads ends", SOON),
     "SCAN_IN_PROGRESS": Way("the other scan ends", SOON),

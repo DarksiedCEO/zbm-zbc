@@ -40,6 +40,7 @@ FROM_GATES = ("MONEY_UNCLEAR", "INVOICE_CHANGED", "ACCEPTANCE_GONE", "ACCEPTANCE
 QUESTION = timedelta(hours=1)  # a new question to Compliance at most this often
 QUESTION_REPEATS = timedelta(minutes=15)  # Compliance knows a request id for so long
 RUNS_A_DAY = 3
+WAITS_A_DAY = 300  # questions that were put off: a read that never ends comes to Andre
 NOTHING_LANDS = 90 * 60  # seconds: the beat is hourly
 WORKER_STANDS = 10 * 60  # longer than the longest single look
 DRAFT_ON_ITS_WAY = timedelta(hours=1)  # a call whose answer was lost may still arrive there
@@ -126,6 +127,7 @@ class Worker:
         self.journal.settle()
         j = self.book.jobs[job_id]
         self._words, self._answers, self._status_now, self._found = j.words, [], None, []
+        self._look_in = 10.0  # minutes to the next look, when nothing else says it
         again = False
         try:
             if self.time.sure:
@@ -152,7 +154,9 @@ class Worker:
         if again:
             self.next_look.pop(j.id, None)
             return True
-        self._later(j.id, 60 * 24 if j.ended else 60 if j.hold else 1 if "CLOCK_UNSURE" in self._found else 10)
+        self._later(
+            j.id, 60 * 24 if j.ended else 60 if j.hold else 1 if "CLOCK_UNSURE" in self._found else self._look_in
+        )
         return j.id not in self.next_look
 
     def _without_time(self, j: Job) -> bool:
@@ -559,9 +563,45 @@ class Worker:
 
     def _step_access(self, j: Job) -> Found | None:
         if self._ask(j, "audit", lambda: self.near.audits[j.product].check_access(j.client)):
-            return st.EV_YES, "CONNECTED"
+            return self._measured(j)
         self._remind(j)
         return None
+
+    def _measured(self, j: Job) -> Found | None:
+        """No invoice before it is known that the store can be read. A no is told to the client and ends the order."""
+        plug = self.near.audits[j.product]
+        mine = [c for k, c in j.calls.items() if k.startswith(j.key("measure"))]
+        if self._put_off(mine):
+            return None
+        name = f"measure{len(mine) - 1 if mine and mine[-1].answer != 'later' else len(mine)}"
+        try:
+            size = self._call(j, name, "audit", lambda b: plug.measure(j.client), lambda a: a or {}).facts
+        except NotYet as n:
+            self._wait_for(j, name, n)
+            raise
+        if size.get("readable", "yes") == "yes":
+            return st.EV_YES, "CONNECTED"
+        self._alert(j, "STORE_CANNOT_BE_READ")
+        try:
+            self._mail(j, "no-audit", "store_cannot_be_audited")
+        except No:
+            self._alert(j, "REFUSAL_NOT_SENT")
+        return st.EV_NO_AUDIT, "STORE_CANNOT_BE_READ"
+
+    def _put_off(self, mine: list[Call]) -> bool:
+        """The last answer was "later", and that time has not come."""
+        last = mine[-1] if mine else None
+        if not last or last.answer != "later" or self.now() >= parse_iso(last.facts["until"]):
+            return False
+        self._found.append(last.code)
+        self._look_in = min(10, (parse_iso(last.facts["until"]) - self.now()) / timedelta(minutes=1))
+        return True
+
+    def _wait_for(self, j: Job, name: str, n: NotYet) -> None:
+        if n.wait:
+            self._answer(j, j.key(name), "later", n.code, {"until": iso(self.now() + n.wait)})
+            self._found.append(n.code)
+            self._look_in = min(10, n.wait / timedelta(minutes=1))
 
     def _draft(self, j: Job) -> None:
         def body() -> dict:
@@ -645,17 +685,17 @@ class Worker:
             self._again_or(j, No("TOO_MANY_TRIES"))
         if mine and mine[-1][1].answer == "no":
             self._again_or(j, No(mine[-1][1].code))
-        last = mine[-1][1] if mine else None
-        if last and last.answer == "later" and self.now() < parse_iso(last.facts["until"]):
-            self._found.append(last.code)
+        if self._put_off([c for _, c in mine]):
             return None
         if self._age(j) >= timedelta(days=7):
             self._alert(j, "AUDIT_TAKES_LONG")
         k = len(mine)
         if plug.repeatable and mine and mine[-1][1].answer is None:
             k -= 1
-        elif sum(1 for _, c in mine if _begun(c) and _since(self.now(), c.at) < timedelta(days=1)) >= RUNS_A_DAY:
-            self._again_or(j, No("TOO_MANY_TRIES"))
+        else:
+            today = [_begun(c) for _, c in mine if _since(self.now(), c.at) < timedelta(days=1)]
+            if sum(today) >= RUNS_A_DAY or len(today) >= WAITS_A_DAY:
+                self._again_or(j, No("TOO_MANY_TRIES"))
         no = 1000 * t + k  # one number for each try of this job, never used twice
 
         def keep(r: Any) -> dict:
@@ -672,8 +712,7 @@ class Worker:
             self._answer(j, j.key(name), "later", "INTERRUPTED", {"until": iso(self.now())})
             return None
         except NotYet as n:
-            if n.wait:
-                self._answer(j, j.key(name), "later", n.code, {"until": iso(self.now() + n.wait)})
+            self._wait_for(j, name, n)
             raise
         return st.EV_YES, "RESULT"
 

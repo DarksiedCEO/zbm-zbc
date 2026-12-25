@@ -43,6 +43,7 @@ EV_DISPUTE, EV_MONEY_HELD, EV_MONEY_ARRIVED = "dispute_open", "money_held", "mon
 EV_CANCEL, EV_CANCEL_PAID = "cancel", "cancel_paid"
 EV_KILLED, EV_NOT_ALLOWED, EV_DEADLINE = "killed", "not_allowed", "deadline"
 EV_YES, EV_CANNOT, EV_SILENT = "yes", "cannot", "silent_a_day"
+EV_NO_AUDIT = "no_audit"  # this store cannot be read: found out before there is an invoice
 EVENTS = (
     EV_STOP,
     EV_STOP_PAID,
@@ -62,6 +63,7 @@ EVENTS = (
     EV_YES,
     EV_CANNOT,
     EV_SILENT,
+    EV_NO_AUDIT,
 )
 
 
@@ -213,6 +215,10 @@ TABLE: dict[str, dict[str, Outcome]] = {
         EV_SILENT: _SILENT,
     },
 }
+
+
+for _state, _row in TABLE.items():
+    _row[EV_NO_AUDIT] = Move(CLOSING) if _state == ACCESS else _NOT_HERE
 
 
 class NoSuchPair(LookupError):

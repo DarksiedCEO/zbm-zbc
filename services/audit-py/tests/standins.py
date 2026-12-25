@@ -96,6 +96,7 @@ class World:
         self.late_try: int | None = None
         self.other_sync = False
         self.scan_on_ledger = True
+        self.size: dict = {}
         self.scan_client: str | None = None
         self.ledger_off = timedelta(0)
 
@@ -489,6 +490,19 @@ class DetectionS(_S):
             return {"client_id": client, "snapshot_id": f"snap-{client}-{n}"}
 
         return self.w.step("detection.sync", effect)
+
+    def measure(self, client):
+        def effect():
+            return {
+                "orders_in_window": 120,
+                "exact": True,
+                "limit": 600,
+                "readable": "yes",
+                "reason": None,
+                **self.w.size,
+            }
+
+        return self.w.step("detection.measure", effect)
 
     def report(self, client, result):
         if json.loads(result)["client_id"] != client:
