@@ -42,13 +42,16 @@ class ReportLinks:
     def mint(self) -> str:
         return link_tag.mint(self._key)
 
+    def made_here(self, token: str) -> bool:
+        return link_tag.valid(token, self._key)
+
     def seal(self, text: str) -> str:
         """For the log: tells whether two private texts are the same, and nothing else."""
         return hmac.new(self._key, b"seal\x1f" + text.encode(), hashlib.sha256).hexdigest()
 
     def job_of(self, token: str) -> tuple[Job, bool] | None:
         """The job of a token this service made and published, and whether this link is live by the records."""
-        if not link_tag.valid(token, self._key):
+        if not self.made_here(token):
             return None
         found = self._book.tokens.get(token_sha(token))
         if found is None:

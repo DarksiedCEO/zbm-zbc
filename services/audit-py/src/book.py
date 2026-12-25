@@ -6,12 +6,13 @@ kept files, which can be deleted; a log line is for ever."""
 
 from __future__ import annotations
 
+import threading
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
 from clock import parse_iso
 from errors import BrokenLog
-from states import AUDIT, DELIVERED, DELIVERY, DOCUMENT, ENDS, RELEASE, TAKEN, allowed_moves
+from states import AUDIT, DELIVERED, DELIVERY, DOCUMENT, ENDS, PAYMENT, RELEASE, TAKEN, allowed_moves
 
 _MOVES = allowed_moves()
 
@@ -34,6 +35,15 @@ class Link:
     request: str  # the kept file with the token
     expires_at: datetime
     ended: bool = False
+    opened: bool = False
+
+
+@dataclass
+class PayLink:
+    token_sha256: str
+    request: str  # the kept file with the token
+    address: int  # ``Job.addresses`` when it was made: whom it is for
+    day: int  # whole days in PAYMENT until then
     opened: bool = False
 
 
@@ -64,6 +74,7 @@ class Job:
     addresses: int = 0
     link: Link | None = None  # the newest one; every earlier one has ended
     links: int = 0
+    pay: PayLink | None = None  # the newest payment link
     send_again: bool = False
     stopped: bool = False  # Andre stopped it, for good
     words: int = 0  # acts and wishes so far: the worker sees that a new one came in
@@ -101,6 +112,12 @@ class Job:
         return fine and not self.stopped and not self.wipe_due and self.state in (DELIVERY, DELIVERED)
 
     @property
+    def pay_lives(self) -> bool:
+        """May its button lead to a payment page? By the records alone."""
+        fine = self.pay is not None and self.pay.address == self.addresses and self.state == PAYMENT
+        return fine and not self.stopped and not self.cancelled and not self.money_seen
+
+    @property
     def ended(self) -> bool:
         return self.state in ENDS
 
@@ -126,9 +143,15 @@ class Book:
     def __init__(self) -> None:
         self.jobs: dict[str, Job] = {}
         self.tokens: dict[str, str] = {}  # sha256 of every token ever published -> its job
+        self.pay_tokens: dict[str, tuple[str, PayLink]] = {}  # the same for payment links; neither opens the other's page
+        self._locks: dict[str, threading.Lock] = {}
         self.desk_alerts: dict[str, str | None] = {}
         self._seq = 0
         self._waiting: list[tuple[object, str]] = []  # times that the next record with a sure time will fill in
+
+    def lock_of(self, job_id: str) -> threading.Lock:
+        """For one look, or one press of the payment button, at a time."""
+        return self._locks.setdefault(job_id, threading.Lock())
 
     def _when(self, obj: object, name: str, at: datetime | None) -> None:
         """A record made while the time was not sure counts from the next record that has one: never too early."""
@@ -266,6 +289,14 @@ class Book:
     def _on_link_opened(self, j: Job, d: dict, at: datetime | None) -> None:
         if j.link:
             j.link.opened = True
+
+    def _on_pay_link(self, j: Job, d: dict, at: datetime | None) -> None:
+        j.pay = PayLink(d["token_sha256"], d["request"], d["address"], d["day"])
+        self.pay_tokens[d["token_sha256"]] = (j.id, j.pay)
+
+    def _on_pay_opened(self, j: Job, d: dict, at: datetime | None) -> None:
+        if j.pay:
+            j.pay.opened = True
 
     def _on_money(self, j: Job, d: dict, at: datetime | None) -> None:
         moved = bool(j.money_word) or d["seen"]  # the first words are news only when money was there

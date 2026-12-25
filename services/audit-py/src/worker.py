@@ -16,6 +16,7 @@ import secrets
 from datetime import datetime, timedelta
 from typing import Any, Callable, Iterator
 
+import pay_link
 import report_page
 import states as st
 from book import Book, Call, Job
@@ -70,6 +71,7 @@ class Worker:
         self.busy = False
         self._quiet: set[str] = set()  # neighbours that gave no answer in this round
         self.refused: dict[str, int] = {}  # orders refused since the last record, by reason
+        self.pay_opened: set[str] = set()  # jobs whose payment link was opened for the first time: not in the log yet
         self._strange: dict[str, float] = {}  # a folder no job knows -> when it was first seen
         self.next_look: dict[str, float] = {}  # ``counted()`` seconds, not a time of day
         self._misses: dict[str, int] = {}
@@ -121,6 +123,7 @@ class Worker:
             self.write("moved", j, still=self._same_words(j), **step)
 
     # ---- one look
+    @pay_link.alone
     def look(self, job_id: str) -> bool:
         """True when it should be looked at again at once."""
         self.journal.settle()
@@ -617,23 +620,7 @@ class Worker:
             return None
         if s["status"] != "issued":
             raise No("INVOICE_NOT_ISSUED")
-        pages = [c for k, c in j.calls.items() if k.startswith(j.key("page")) and c.answer == "yes"]
-        page = pages[-1] if pages and s["page"] == "open" else None
-        n = len(pages) - 1 if page else len(pages)
-        if page is None or page.facts["to"] != j.addresses:
-            ask, name = self.near.finance.page, f"page{len(pages)}"
-            if page:  # it shows the client's name and price, and its link went to a former address
-                self._alert(j, "ADDRESS_NEEDS_NEW_PAGE")
-                ask, name = self.near.finance.replace, f"page{len(pages)}-instead"
-            n = len(pages)
-            page = self._call(
-                j,
-                name,
-                "finance",
-                lambda b: _form(ask(f"{j.id}:{j.key(name)}", j.invoice), url=str),
-                lambda a: {"url_file": self._save(j, {"url": a["url"]}), "to": j.addresses},
-            )
-        self._mail(j, f"page{n}", "payment_page", **self._saved(j, page.facts["url_file"]))
+        pay_link.step(self, j, s)
         return None
 
     def _step_audit(self, j: Job) -> Found | None:
@@ -984,6 +971,7 @@ class Worker:
         self._tidy()
         self._write_refused()
         self._write_openings()
+        pay_link.write_openings(self)
         # who met a silent neighbour goes last, so that one client's trouble starves nobody
         for job_id in sorted(self.book.jobs, key=lambda k: self._misses.get(k, 0)):
             for _ in range(40):

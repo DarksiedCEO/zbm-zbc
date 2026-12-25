@@ -213,6 +213,7 @@ def test_every_hold_and_every_cause_of_waiting_has_its_way_out():
     held = {o.code for row in st.TABLE.values() for o in row.values() if isinstance(o, st.Hold)}
     assert held == set(HOLDS)
     said = set(re.findall(r'_alert\((?:j, )?"([A-Z_]+)"', (SRC / "worker.py").read_text()))
+    said |= set(re.findall(r'_alert\(j, "([A-Z_]+)"', (SRC / "pay_link.py").read_text()))
     assert said - set(HOLDS) <= set(WAITS)
     assert all(way(c).needs and way(c).again for c in [*HOLDS, *WAITS, "SOMETHING_NEW"])
     assert {s for s in st.STATES if act(s) is None} == {st.DELIVERED}
