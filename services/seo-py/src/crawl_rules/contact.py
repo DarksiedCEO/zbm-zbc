@@ -8,6 +8,7 @@ from urllib.parse import urlsplit
 
 import nap
 from crawl_rules.site import AROUND, GONE, Desk, Page, Site, fold, grouped, words_of
+from crawl_rules.types import Record
 
 SHOWN = re.compile(r"(?<![\d+])(?:\+?1[ .-]?)?\(?\d{3}\)?[ .-]?\d{3}[ .-]?\d{4}(?!\d)")
 VANITY = re.compile(r"(?<!\w)(?:1[ .-]?)?\(?\d{3}\)?[ .-]?[A-Za-z0-9][A-Za-z0-9 -]{5,14}")
@@ -15,7 +16,9 @@ KEYS = str.maketrans("abcdefghijklmnopqrstuvwxyz", "22233344455566677778889999")
 SHORT_CODES = re.compile(r"[2-9]11|988|\d{5,6}")
 # Hosts that can never exist (RFC 2606, RFC 6761), and what form templates leave behind.
 NO_HOST = re.compile(r"(?:^|\.)(?:invalid|example|localhost|example\.(?:com|net|org))$|^(?:your-?(?:domain|site|website)\.)", re.I)
-REACH = re.compile(r"\b(?:call|phone|tel|telephone|fax|contact|visit|reach|text) ?(?:us)?\b|\bour (?:office|shop|store|address)\b", re.I)
+FAX = re.compile(r"\b(?:fax|facsimile|telefax|telefacsimile)\b[^\w]*(?:(?:number|no|us|is|at)\b[^\w]*)*$", re.I)
+REACH = re.compile(r"\b(?:call|phone|tel|telephone|contact|visit|reach|text|ring|dial) ?(?:us)?\b|\bour (?:office|shop|store|address)\b", re.I)
+ONE_LINE = frozenset("text search url tel email password date month week time datetime-local number".split())
 CARD = 2  # blocks before and after that belong to one address card, if they stand in the same place
 SENTENCE = 5  # words beside the detail: a sentence says itself whose detail it is
 GENERIC = frozenset("a address all and business call contact directions find headquarters here home hours in info is located "
@@ -80,6 +83,15 @@ def tel_dead(site: Site, desk: Desk) -> None:
         desk.find(url, wrong, [f"shown: {label or '(no words)'}", f"link: {href}"], [u for u, _ in hits])
 
 
+def _cannot_be_sent(form: Record) -> bool:
+    """HTML Standard, implicit submission: without a working submit button the Enter key sends a form only when it has a
+    single text field, and never out of a text area. A submit button that is switched off stops the Enter key as well."""
+    buttons, off = form.get("submit_buttons"), form.get("submit_buttons_disabled") or 0
+    if buttons is None or buttons > off or not form["fields"]:
+        return False
+    return off > 0 or sum(f["type"] in ONE_LINE for f in form["fields"]) != 1
+
+
 def form_dead(site: Site, desk: Desk) -> None:
     site.unread(desk)
     found = []
@@ -94,6 +106,8 @@ def form_dead(site: Site, desk: Desk) -> None:
                 wrong = f"The form sends to an address that is gone (it answers {check['status']})."
             elif f["action_kind"] == "javascript" and p.x["scripts"] == 0:
                 wrong = "The form has no address, and the page has no script that could send it."
+            elif p.x["scripts"] == 0 and _cannot_be_sent(f):
+                wrong = "The form has no button that sends it, and the page has no script that could."
             elif check.get("state") == "CHECKED" and check.get("status", 999) < 400:
                 desk.saw(item)
                 continue
@@ -147,6 +161,16 @@ class _Own:
         return best
 
 
+def _is_fax(p: Page, value: str) -> bool:
+    """Whether every place that shows the number calls it a fax. The client gives no fax number to compare it with."""
+    blocks, told = p.x["blocks"], []
+    for i, b in enumerate(blocks):
+        at = b["text"].find(value)
+        if at >= 0:
+            told.append(bool(FAX.search(b["text"][:at] or (blocks[i - 1]["text"] if i else ""))))
+    return bool(told) and all(told)
+
+
 def _is_about_us(p: Page, value: str, own: _Own) -> bool:
     """Whether the page gives a detail as the business's own: in header or footer, or in one card with its name, its number
     or an invitation. A supplier's number in an article is not that."""
@@ -187,7 +211,7 @@ def nap_mismatch(site: Site, desk: Desk) -> None:
         if own.phones:
             for n in details["phones"]:
                 key = nap.phone_key(n["value"])
-                if n["source"] == "text" and key and key not in own.phones:
+                if n["source"] == "text" and key and key not in own.phones and not _is_fax(p, n["value"]):
                     wrong.append(("phone", key, n["value"]))
         else:
             desk.skip(p.url, "the business's own phone was not given")

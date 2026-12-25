@@ -36,12 +36,12 @@ def page(path: str, n: int, *, x: dict[str, Any] | None = None, body: list[str] 
                    *(block(t, under=(head,)) for t in texts), block("Harbor Lamp Company", place="footer")]} | (x or {})
     url = SITE + path
     return {"v": "arachne.v2", "url": url, "key": url, "kind": "PAGE", "state": "DONE", "reason": None, "status": 200,
-            "outcome": "FETCHED", "ttfb_ms": 80, "headers": {}, "redirect_to": None, "depth": 1, "in_sitemap": True,
+            "outcome": "FETCHED", "ttfb_ms": 80, "wire_bytes": 5000, "sitemap": None, "headers": {}, "redirect_to": None, "depth": 1, "in_sitemap": True,
             "render": "NOT_NEEDED", "soft_404": False, "extract": extract, "rendered_extract": None,
             "second_look": {"state": "SAME", "signals": [], "status": 200}} | more
 
 
-def answer(url: str, status: int, *, to: str | None = None, kind: str = "PAGE", **more: Any) -> dict[str, Any]:
+def answer(url: str, status: int, /, *, to: str | None = None, kind: str = "PAGE", **more: Any) -> dict[str, Any]:
     """An address that gave no page: an error, a redirect, or a file that was only asked for."""
     url = url if "://" in url else SITE + url
     return page("/", 0) | {"url": url, "key": url, "kind": kind, "status": status, "extract": None, "in_sitemap": False,
@@ -60,11 +60,18 @@ CLEAN = [HOME, *(page(f"/lamp-{n}", n) for n in range(2, 9))]
 LINKS = [link("/", f"/lamp-{n}") for n in range(2, 9)]
 
 
+def robots(text: str, state: str = "READ") -> dict[str, Any]:
+    return {"v": "arachne.v2", "url": SITE + "/robots.txt", "state": state, "text": text, "text_truncated": False}
+
+
+OPEN = (robots("User-agent: *\nDisallow: /admin\n"),)
+
+
 def crawl(*pages: dict[str, Any], links: tuple[dict[str, Any], ...] = (), client: Client = OWN, linked: bool = True,
-          **summary: Any) -> Result:
+          rules: tuple[dict[str, Any], ...] = OPEN, **summary: Any) -> Result:
     """Judge the clean site with further pages, each linked from the home page unless said otherwise."""
     more = [link("/", p["url"], p["status"]) for p in pages if linked and p["kind"] == "PAGE" and p["status"] == 200]
-    return judge([*CLEAN, *pages], [*LINKS, *more, *links], SUMMARY | summary, client)
+    return judge([*CLEAN, *pages], [*LINKS, *more, *links], SUMMARY | summary, client, robots=rules)
 
 
 def found(result: Result) -> dict[str, list[tuple[str, ...]]]:

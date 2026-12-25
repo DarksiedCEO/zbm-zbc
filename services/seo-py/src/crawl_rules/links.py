@@ -6,7 +6,8 @@ from collections.abc import Callable
 from statistics import median
 from urllib.parse import urlsplit
 
-from crawl_rules.site import GONE, Desk, Site, grouped
+from crawl_rules.listed import forbidden, why_forbidden
+from crawl_rules.site import FEW_WORDS, GONE, Desk, Site, by_template, grouped
 from crawl_rules.types import Record
 
 SLOW_MS = 1800
@@ -108,9 +109,10 @@ def robots_blocks_asset(site: Site, desk: Desk) -> None:
             continue
         desk.saw(url)
         own = any(urlsplit(p).netloc == parts.netloc for p in pages)
-        if r["state"] == "SKIPPED" and r["reason"] == "ROBOTS" and own and not any(w in parts.path.lower() for w in BACKSTAGE):
+        stops, rule = forbidden(site, r)
+        if stops and own and not any(w in parts.path.lower() for w in BACKSTAGE):
             desk.find(url, "robots.txt forbids crawlers a file that pages need to look and work as they should.",
-                      ["robots.txt forbids it to our crawler; check the rules for Googlebot as well", f"used on {pages[0]}"], pages)
+                      [why_forbidden(rule), f"used on {pages[0]}"], pages)
 
 
 def _kept(x: Record) -> int:
@@ -169,6 +171,7 @@ def _seconds(ms: float) -> str:
     return f"{ms / 1000:.1f} seconds"
 
 
+ALIKE = 0.6  # share of words in common below which two main texts are more than one page with a changing line
 WHY = {"NO_CONSENT": "the second look needs the owner's consent", "NOT_CHOSEN": "the page was not chosen for a second look",
        "NOT_REACHED": "the crawl did not reach the second look"}
 SEEN: dict[str, Callable[[Record], str]] = {
@@ -183,6 +186,12 @@ def bot_content_differs(site: Site, desk: Desk) -> None:
         look = p.r["second_look"] or {"state": "NOT_CHECKED", "why": "NOT_CHOSEN"}
         if look["state"] in ("SAME", "DIFFERENT"):
             desk.saw(p.url)
+            text = look.get("main_text")  # SAME says nothing about the words; and a date or a counter differs every time
+            if look["state"] == "SAME" and text and text["differs"] and text["similarity"] < ALIKE \
+                    and max(text["words_crawler"], text["words_browser"]) >= FEW_WORDS:
+                ours, theirs = ((text[k] or ["(nothing)"])[0] for k in ("only_crawler", "only_browser"))
+                found.append((("main text",), (p.url, [f"{text['similarity']:.0%} of the words are the same",
+                                                       f"for our crawler: {ours}", f"for a browser: {theirs}"])))
             if look["state"] == "DIFFERENT":
                 names = tuple(sorted({s["signal"] for s in look["signals"]}))
                 found.append((names, (p.url, [SEEN.get(s["signal"], lambda s: f"different: {s['signal']}")(s)
@@ -195,3 +204,116 @@ def bot_content_differs(site: Site, desk: Desk) -> None:
         for many in ([hits] if len(hits) >= 5 else [[h] for h in hits]):  # the same difference on many pages is one cause
             url, proof = many[0]
             desk.find(url, "A browser is served another page than our crawler, which says who it is.", proof, [u for u, _ in many])
+
+
+# --- the server and its addresses -------------------------------------------------------------------------------------
+
+HUGE_BYTES = 2_000_000
+PACKED_MOST = 20  # no HTML shrinks to less than a twentieth
+TRAPS = ("TRAP_REPEAT", "TRAP_CHAIN", "TRAP_SAME", "TRAP_PATTERN")
+
+
+def server_error(site: Site, desk: Desk) -> None:
+    hits, asked = [], 0
+    for r in site.records:
+        if r["kind"] != "PAGE" or r["state"] == "SKIPPED":
+            continue
+        if r["state"] == "QUEUED":
+            desk.skip(r["url"], "the crawl did not reach the page")
+        elif r["state"] == "FAILED" and (r["status"] or 0) < 500:
+            desk.skip(r["url"], "the page did not answer")
+        else:
+            desk.saw(r["url"])
+            asked += 1
+            if r["status"] >= 500:
+                hits.append(r)
+    for many in by_template(hits, asked):
+        r = many[0]
+        linked = [p for x in many for p in site.linking.get(x["key"], ())]
+        wrong = f"The server answers {r['status']} instead of the page." if len(many) == 1 else \
+            f"The server failed on {len(many)} of {asked} pages during this crawl."
+        desk.find(r["url"], wrong, [*(f"{x['url']} answers {x['status']}" for x in many[:3]),
+                                    f"linked from {linked[0]}" if linked else ""],
+                  linked if len(many) == 1 else [x["url"] for x in many])
+
+
+def _path(site: Site, r: Record) -> tuple[list[Record], Record | None]:
+    """The redirects from an address on, and the record after them: one of the steps again when they run in a circle, None
+    when nobody asked for it."""
+    steps: list[Record] = []
+    here: Record | None = r
+    while here is not None and here["redirect_to"] and all(here is not s for s in steps):
+        steps.append(here)
+        here = site.at.get(here["redirect_to"])
+    return steps, here
+
+
+def _same_place(a: str, b: str) -> bool:
+    """Whether two addresses differ in http, www or a last slash only."""
+    def bare(url: str) -> tuple[str, str, str]:
+        parts = urlsplit(url)
+        return parts.netloc.lower().removeprefix("www."), parts.path.rstrip("/"), parts.query
+    return bare(a) == bare(b)
+
+
+def redirect_chain(site: Site, desk: Desk) -> None:
+    targets = {site.at[r["redirect_to"]]["key"] for r in site.records if r["redirect_to"] in site.at}
+    found = []
+    for r in site.records:
+        if r["kind"] != "PAGE" or r["state"] != "DONE" or not r["redirect_to"]:
+            continue
+        steps, end = _path(site, r)
+        if end is not None and end["redirect_to"]:
+            continue  # a circle: redirect_loop speaks of it
+        if end is None or end["state"] != "DONE":
+            desk.skip(r["url"], "the end of the redirects is not known")
+            continue
+        desk.saw(r["url"])
+        if len(steps) >= 2 and r["key"] not in targets and end["status"] == 200:
+            urls = [*(s["url"] for s in steps), end["url"]]
+            found.append((("a setting", len(steps)) if _same_place(urls[0], urls[-1]) else r["url"], (r, urls)))
+    for hits in grouped(found).values():
+        r, urls = hits[0]
+        desk.find(r["url"], f"{len(urls) - 1} redirects follow one another before a page shows. Each one costs time.",
+                  [" -> ".join(urls)], [x["url"] for x, _ in hits] if len(hits) > 1 else site.linking.get(r["key"], []))
+
+
+def crawl_trap(site: Site, desk: Desk) -> None:
+    desk.saw(site.summary["seed"])
+    skipped = [r for r in site.records if r["kind"] == "PAGE" and r["state"] == "SKIPPED" and r["reason"] in TRAPS]
+    for folder, left in grouped((_folder(r["url"]), r) for r in skipped).items():
+        read = [r for r in site.records if r["kind"] == "PAGE" and r["state"] == "DONE" and _folder(r["url"]) == folder]
+        first = min([*read, *left], key=lambda r: (r["depth"] if r["depth"] is not None else 99, len(r["url"]), r["url"]))
+        desk.find(first["url"], "Links here lead to ever new addresses with nothing new on them. Search engines lose their time "
+                                "in it instead of reading your pages.",
+                  [f"{len(read)} addresses read, {len(left)} more left out", *(r["url"] for r in left[:3])],
+                  site.linking.get(first["key"], []))
+
+
+def _folder(url: str) -> str:
+    """Everything up to the first folder, or the page itself: endless addresses grow behind it."""
+    parts = urlsplit(url)
+    return f"{parts.scheme}://{parts.netloc}/{parts.path.lstrip('/').partition('/')[0]}"
+
+
+def huge_page(site: Site, desk: Desk) -> None:
+    hits: list[tuple[str, str]] = []
+    for r in site.records:
+        if r["kind"] != "PAGE" or r["state"] == "SKIPPED":
+            continue
+        if r["state"] == "FAILED" and r["reason"] == "TOO_LARGE":
+            desk.saw(r["url"])
+            hits.append((r["url"], "more than our crawler reads of one page"))
+        elif r["state"] == "DONE" and r["extract"]:
+            size, packed = r["wire_bytes"] or 0, r["headers"].get("content-encoding", "identity") != "identity"
+            if packed and size <= HUGE_BYTES < size * PACKED_MOST:
+                desk.skip(r["url"], "the page came packed, and its full size was not kept")
+                continue
+            desk.saw(r["url"])
+            if size > HUGE_BYTES:
+                hits.append((r["url"], f"{size / 1e6:.1f} million bytes{' even when packed' if packed else ''}"))
+        elif r["state"] != "DONE":
+            desk.skip(r["url"], "the page did not answer" if r["state"] == "FAILED" else "the crawl did not reach the page")
+    for many in by_template(hits, len(site.pages)):
+        desk.find(many[0][0], "The HTML alone is larger than 2 million bytes. Search engines may stop reading before its end.",
+                  [many[0][1]], [u for u, _ in many])

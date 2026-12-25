@@ -14,6 +14,7 @@ from urllib.parse import unquote, urlsplit
 from crawl_rules.types import (
     EXAMPLES_MAX, FINDINGS_MAX, PAGES_MAX, RULES, Client, Finding, Looked, NotJudged, Record, State,
 )
+from primitives.robots import Robots, parse
 
 GONE = (404, 410)
 FEW_WORDS = 50
@@ -29,9 +30,20 @@ SERVICE_PATH = re.compile(r"(?:^|[/_-])(?:log-?in|sign-?in|log-?out|register|sig
 SERVICE_QUERY = re.compile(r"(?:^|&)(?:s|q|query|search)=", re.I)
 SERVICE_WORDS = re.compile(r"^(?:thank you|thanks|log ?in|sign in|your cart|shopping cart|checkout|search results|gracias|"
                            r"iniciar sesi[oó]n)\b", re.I)
-SAYS_GONE = re.compile(r"\bnot found\b|\b404\b|\bdoes(?:n.t| not) exist\b|\bno longer (?:exists?|available|here)\b|"
+SAYS_GONE = re.compile(r"\bno such page\b|\bnothing (?:is )?here\b|\bpage (?:is |has )?(?:been )?(?:missing|gone|removed|deleted)\b|"
+                       r"\btaken down\b|\bno longer (?:sold|offered|made|online)\b|\b(?:isn.t|is not) here\b|"
+                       r"\bcould(?:n.t| not) find\b|\bnot found\b|\b404\b|\bdoes(?:n.t| not) exist\b|\bno longer (?:exists?|available|here)\b|"
                        r"\bcan(?:.t|not) (?:be found|find (?:that|this|the) page)\b|\bno (?:se )?(?:encontrad[ao]|encuentra|"
                        r"existe)\b", re.I)
+
+
+# The same said in the text of a short page: it must speak of a page or the like, not of a thing.
+THING = r"(?:page|address|link|article|document|entry|post|url|p[aá]gina|direcci[oó]n)"
+TEXT_SAYS_GONE = re.compile(
+    rf"\b{THING}\b[^.!?]{{0,60}}\b(?:does(?:n.t| not) exist|not found|(?:could|can)(?:n.t|not| not) be found|"
+    rf"no longer (?:exists?|available|here|online)|(?:has|have|was|were) (?:been )?(?:removed|deleted|taken down)|"
+    rf"(?:is|has) gone|is missing|(?:isn.t|is not) here|no (?:se )?(?:existe|encuentra|encontr))|"
+    rf"\b(?:couldn.t|could not|can.t|cannot) find (?:the|that|this|your|any such) {THING}\b", re.I)
 
 
 def quote(text: object) -> str:
@@ -151,8 +163,9 @@ def main_texts(x: Record) -> list[str]:
 class Site:
     """Everything here is read when a rule asks for it, so that a rule needs only its own fields."""
 
-    def __init__(self, pages: Sequence[Record], links: Sequence[Record], summary: Record, client: Client) -> None:
-        self.records, self.links, self.summary, self.client = pages, links, summary, client
+    def __init__(self, pages: Sequence[Record], links: Sequence[Record], summary: Record, client: Client,
+                 robots: Sequence[Record] = ()) -> None:
+        self.records, self.links, self.summary, self.client, self.robots = pages, links, summary, client, robots
 
     @cached_property
     def at(self) -> dict[str, Record]:
@@ -177,6 +190,18 @@ class Site:
                 desk.skip(r["url"], "the crawl did not reach the page")
             elif r["state"] == "DONE" and (r["status"] or 0) >= 500:
                 desk.skip(r["url"], "the server answered with an error")
+
+    @cached_property
+    def rules(self) -> Robots | None:
+        """The site's own robots.txt as read; None when the crawl's reading of it was not handed over or not whole."""
+        host = urlsplit(self.summary["seed"]).netloc
+        mine = [r for r in self.robots if urlsplit(r["url"]).netloc == host]
+        if not mine:
+            return None
+        last = mine[-1]
+        if last["state"] == "READ" and not last["text_truncated"]:
+            return parse(last["text"])
+        return Robots() if last["state"] == "ABSENT" else None
 
     def end_of(self, url: str) -> Record | None:
         """The record at the end of the redirects from an address; None when that is not known."""
@@ -206,7 +231,8 @@ class Site:
         for p in self.pages:
             if p.service or p.r["depth"] == 0:
                 continue
-            says = next((h for h in p.heads if SAYS_GONE.search(h)), None)
+            says = next((h for h in p.heads if SAYS_GONE.search(h)), None) or next(
+                (t for t in p.main if TEXT_SAYS_GONE.search(t)), None)
             short = sum(len(words_of(t)) for t in p.main) < SHORT_NOTICE
             if says and short and not p.x["offers"]:
                 out[p.url] = says
@@ -273,6 +299,11 @@ class Site:
 
 
 Rule = Callable[[Site, Desk], None]
+
+
+def by_template(hits: Sequence[Any], total: int) -> list[Sequence[Any]]:
+    """The same fault on half of all pages, and on five at least, has one cause: their template."""
+    return [hits] if len(hits) >= 5 and 2 * len(hits) >= total else [[h] for h in hits]
 
 
 def grouped(items: Iterable[tuple[Any, Any]]) -> dict[Any, list[Any]]:

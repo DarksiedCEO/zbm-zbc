@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import re
 from collections import Counter
+from collections.abc import Callable
 from urllib.parse import urlsplit
 
-from crawl_rules.site import FEW_WORDS, Desk, Page, Site, fold, grouped, main_texts, words_of
+from crawl_rules.site import FEW_WORDS, Desk, Page, Site, by_template, fold, grouped, main_texts, words_of
 from crawl_rules.types import Record
 
 ENOUGH_WORDS = 100
@@ -57,6 +58,38 @@ def js_only_content(site: Site, desk: Desk) -> None:
         if p.r["render"] == "NEEDED_OK" and before < FEW_WORDS and after >= max(ENOUGH_WORDS, 3 * before):
             desk.find(p.url, "The main text is not in the page the server sends; a script adds it. Crawlers that run no scripts "
                              "see an empty page.", [f"{before} words of main text as sent, {after} after scripts ran"])
+
+
+# --- what is missing ---------------------------------------------------------------------------------------------------
+
+def _absent(site: Site, desk: Desk, lacks: Callable[[Page], bool], wrong: str) -> None:
+    site.unread(desk)
+    hits = []
+    for p in site.content:
+        if lacks(p) and p.scripts_unread:
+            desk.skip(p.url, MAYBE_SCRIPTS)
+            continue
+        desk.saw(p.url)
+        if lacks(p):
+            hits.append(p)
+    for many in by_template(hits, len(site.content)):
+        heads = [h for h in many[0].heads if h.strip()]
+        desk.find(many[0].url, wrong, [f"the page is about: {heads[0]}" if heads else "the page has no title and no heading"],
+                  [p.url for p in many])
+
+
+def title_missing(site: Site, desk: Desk) -> None:
+    _absent(site, desk, lambda p: not any(t.strip() for t in p.x["titles"]), "The page has no title, so search engines make one up.")
+
+
+def description_missing(site: Site, desk: Desk) -> None:
+    _absent(site, desk, lambda p: not any(t.strip() for t in p.x["descriptions"]) and not _later_page(p),
+            "The page has no description, so search engines pick a piece of its text.")
+
+
+def h1_missing(site: Site, desk: Desk) -> None:
+    _absent(site, desk, lambda p: not any(h["level"] == 1 and (h["text"] or h["alt"]).strip() for h in p.x["headings"]),
+            "No heading of the page is marked as its main one.")
 
 
 # --- the same text, title or description ------------------------------------------------------------------------------

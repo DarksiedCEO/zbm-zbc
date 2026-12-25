@@ -10,7 +10,7 @@ to switch off for a crawl that is judged here.
 
 from __future__ import annotations
 
-from crawl_rules import contact, content, index, links as link_rules, reads, structured
+from crawl_rules import contact, content, index, links as link_rules, listed, reads, structured
 from crawl_rules.reads import READS
 from crawl_rules.site import Desk, Rule, Site
 from crawl_rules.types import (
@@ -20,22 +20,23 @@ from crawl_rules.types import (
 
 __all__ = ["FINDINGS_MAX", "OVERLAPS", "PAGES_MAX", "READS", "RULES", "Client", "Finding", "Looked", "NotJudged", "Place",
            "RecordError", "Result", "State", "judge"]
-JUDGES: dict[str, Rule] = {rule: next(getattr(m, rule) for m in (contact, content, index, link_rules, structured)
+JUDGES: dict[str, Rule] = {rule: next(getattr(m, rule) for m in (contact, content, index, link_rules, listed, structured)
                                       if hasattr(m, rule)) for rule in RULES}
 
 
-def judge(pages: Records, links: Records, summary: Record, client: Client, *, findings_max: int | None = FINDINGS_MAX,
-          pages_max: int | None = PAGES_MAX) -> Result:
+def judge(pages: Records, links: Records, summary: Record, client: Client, *, robots: Records = (),
+          findings_max: int | None = FINDINGS_MAX, pages_max: int | None = PAGES_MAX) -> Result:
     """Judge one crawl by every rule in ``RULES``. ``findings_max`` limits the findings listed per rule and ``pages_max`` the
-    pages listed per finding; None lists all. The counts are exact whatever the limits."""
+    pages listed per finding; None lists all. The counts are exact whatever the limits. ``robots`` is ``Reader.robots`` of the same
+    crawl; without it robots.txt is judged by what our own crawler was told, and its sitemap lines are not judged."""
     if any(limit is not None and limit < 0 for limit in (findings_max, pages_max)):
         raise ValueError("a limit is 0 or more, or None for all")
     held, joined = list(pages), list(links)
     if summary.get("v", CONTRACT) != CONTRACT or any(r.get("v", CONTRACT) != CONTRACT for r in held):
         raise RecordError(f"the records do not follow {CONTRACT}")
-    held = [r for r in held if r.get("kind") in ("PAGE", "CHECK", None)]
+    held = [r for r in held if r.get("kind") in ("PAGE", "CHECK", "SITEMAP", None)]
     absent = reads.missing(held, joined, summary)
-    site = Site(held, joined, summary, client)
+    site = Site(held, joined, summary, client, list(robots))
     findings: list[Finding] = []
     not_judged: list[NotJudged] = []
     looked: list[Looked] = []

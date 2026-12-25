@@ -1,6 +1,6 @@
 """The record fields each rule reads, as data. A field that no rule names need not be handed over.
 
-A path starts with ``page``, ``link`` or ``summary``; ``[]`` stands for every entry of a list. ``extract`` paths hold for
+A path starts with ``page``, ``link``, ``robots`` or ``summary``; ``[]`` stands for every entry of a list. ``extract`` paths hold for
 ``rendered_extract`` as well. When a listed field is missing from the records, the rules that name it are not judged;
 fields that nobody names, and records of a kind these rules do not know, are ignored. ``OPTIONAL`` fields may be missing.
 """
@@ -15,6 +15,7 @@ BASE = ("page.url", "page.key", "page.kind", "page.state", "page.status", "page.
         "summary.seed", "page.absence_judgeable")
 KIND_OF_PAGE = ("page.extract.forms[].password", "page.extract.titles", "page.extract.headings[].level",
                 "page.extract.headings[].text", "page.extract.index_blockers", "page.extract.scripts")
+ROBOTS = ("robots.url", "robots.state", "robots.text", "robots.text_truncated")
 TEXT = ("page.extract.blocks[].kind", "page.extract.blocks[].place", "page.extract.blocks[].text")
 LINKS = ("link.from", "link.to", "link.to_key", "link.internal", "link.to_status", "link.to_state")
 HREFLANG = ("page.extract.hreflang[].hreflang", "page.extract.hreflang[].href")
@@ -22,7 +23,9 @@ CONTENT = (*KIND_OF_PAGE, *TEXT, "page.extract.offers", "summary.soft_404_site")
 READS: dict[str, tuple[str, ...]] = {rule: (*BASE, *own) for rule, own in {
     "tel_dead": ("page.extract.tel[].href", "page.extract.tel[].text"),
     "form_dead": ("page.extract.forms[].action", "page.extract.forms[].action_kind", "page.extract.forms[].check",
-                  "page.extract.scripts"),
+                  "page.extract.scripts", "page.extract.forms[].fields[].type", "page.extract.forms[].submit_buttons",
+                  "page.extract.forms[].submit_buttons_disabled"),
+    "server_error": ("link.from", "link.to_key"),
     "redirect_loop": ("page.headers", *LINKS),
     "broken_link": LINKS,
     "soft_404": (*CONTENT, *LINKS),
@@ -34,8 +37,11 @@ READS: dict[str, tuple[str, ...]] = {rule: (*BASE, *own) for rule, own in {
     "canonical_noindex_conflict": ("page.extract.canonicals", "page.extract.index_blockers"),
     "canonical_target_bad": ("page.extract.canonicals",),
     "canonical_multiple": ("page.extract.canonicals",),
+    "sitemap_noindex": ("page.in_sitemap", "page.extract.index_blockers"),
+    "robots_blocks_listed": ("page.in_sitemap", *ROBOTS),
     "js_only_content": CONTENT,
-    "robots_blocks_asset": ("page.extract.assets",),
+    "robots_blocks_asset": ("page.extract.assets", *ROBOTS),
+    "crawl_trap": ("link.from", "link.to_key"),
     "bot_content_differs": ("page.second_look",),
     "orphan_page": (*CONTENT, *LINKS, "page.in_sitemap", "page.extract.links_total", "page.extract.links", "page.extract.tel",
                     "page.extract.mailto_count", "page.extract.links_other", "page.extract.links_unreadable"),
@@ -44,11 +50,21 @@ READS: dict[str, tuple[str, ...]] = {rule: (*BASE, *own) for rule, own in {
                         "page.extract.offers[].currency", "page.extract.blocks[].heading_path",
                         "page.extract.headings[].level", "page.extract.headings[].text", *TEXT),
     "duplicate_page": (*CONTENT, *HREFLANG),
+    "title_missing": CONTENT,
+    "h1_missing": (*CONTENT, "page.extract.headings[].alt"),
+    "description_missing": (*CONTENT, "page.extract.descriptions"),
+    "huge_page": ("page.wire_bytes", "page.headers"),
+    "redirect_chain": ("link.from", "link.to_key"),
+    "sitemap_unreadable": ("page.sitemap",),
+    "sitemap_bad_url": ("page.in_sitemap",),
+    "robots_sitemap_dead": ROBOTS,
+    "schema_unparsable": ("page.extract.jsonld[].valid_json", "page.extract.jsonld[].error"),
     "title_duplicate": (*CONTENT, *HREFLANG),
     "thin_page": (*CONTENT, *HREFLANG, "page.extract.forms[].fields[].name", "page.extract.forms[].fields[].type",
                   "page.extract.forms[].action", "page.extract.forms[].action_kind", "page.extract.links[].url", "page.extract.images[].url"),
     "schema_incomplete": ("page.extract.jsonld[].nodes[].types", "page.extract.jsonld[].nodes[].issues",
-                          "page.extract.jsonld[].nodes[].props", "page.extract.offers[].item", "page.extract.offers[].name"),
+                          "page.extract.jsonld[].nodes[].props", "page.extract.titles",
+                          "page.extract.headings[].level", "page.extract.headings[].text", "page.extract.offers[].item", "page.extract.offers[].name"),
     "title_multiple": ("page.extract.titles",),
     "hreflang_bad_code": HREFLANG,
     "hreflang_no_return": HREFLANG,
@@ -60,7 +76,8 @@ READS: dict[str, tuple[str, ...]] = {rule: (*BASE, *own) for rule, own in {
 
 
 # Read when it is there; older records do not have it, and the rules then go by ``render`` alone.
-OPTIONAL = frozenset({"page.absence_judgeable"})
+OPTIONAL = frozenset({"page.absence_judgeable", "page.extract.forms[].submit_buttons",
+                      "page.extract.forms[].submit_buttons_disabled", *ROBOTS})
 Tree = dict[str, tuple[str, bool, "Tree"]]
 
 
