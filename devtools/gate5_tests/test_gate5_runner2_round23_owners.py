@@ -187,7 +187,8 @@ class Matrix(Two):
                 self.assertIsNone(refused(self.call, "close", "decisions", "--result", "FAIL"))
                 self.ks.stops.clear()
                 if word == "a FAIL head":  # the key store's word alone
-                    max(self.a.glob("rec-*.json")).unlink()
+                    for f in [f for f in self.a.glob("rec-*.json") if json.loads(f.read_text())["status"] in ("STOP", "FAIL")]:
+                        f.unlink()
             shutil.rmtree(self.root / ".gate5-stops", ignore_errors=True)
             (self.a / "STOP").unlink(missing_ok=True)
 
@@ -371,6 +372,22 @@ class Kills(Two):
                 points[how, word, first] = n
         self.assertEqual({k: v > 6 for k, v in points.items()}, dict.fromkeys(points, True), points)
 
+
+    def test_one_latch_that_gives_no_answer(self):
+        """The directory's own run is proven and its latch does not answer: the run of the place gets its latch all the same, by a command that only refuses."""
+        self.swap()
+        (self.b / "STOP").touch()
+        real = self.ks.get_stop
+
+        def one(run_id):
+            sr.need(run_id != self.ids["A"], "KEYSTORE_READ_FAILED")
+            return real(run_id)
+        with patch.object(self.ks, "get_stop", one):
+            self.look("begin", self.b)
+        self.assertEqual((real(self.ids["A"]), real(self.ids["B"])), (None, "STOP"))
+        (self.b / "STOP").unlink()
+        self.swap()
+        self.assertEqual((self.ended("A"), self.ended("B")), (True, True))  # A by its marker
 
     def test_a_typed_stop_goes_home_with_a_run_that_could_not_be_asked(self):
         self.swap()
