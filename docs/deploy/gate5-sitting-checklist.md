@@ -390,7 +390,7 @@ and compared with them by a test. This table explains what they mean.]
 |---|---|
 | baseline | (round 10b: captured after `begin baseline`, at most 30 minutes old) the raw baseline export: IDs equal the frozen target (round 4: each owner volume's `mountedOn.serviceId` equals that owner's bound service ID), names/domains/TCP proxies/source repo-branch-image per service equal the plan, captured within 2 h; the runner also checks that the 126 image source files (the Compliance Dockerfile and the files it copies into the image; IMAGE_SOURCE_COUNT) in this checkout match their f5fa44b6 sha256 (the image filesystem is not inspected) |
 | decisions | none; no OPEN/RECOMMENDED entry. Round 9: every entry is printed (id, status, blocks, fp). Round 10: Andre types the fp of EVERY entry, whatever its status; zero entries refuse `DECISIONS_EMPTY`; the note names every entry with its status and what each unresolved one still blocks (today DEFERRED D14, D16: admission). In an admission run, no entry may still block admission (`ADMISSION_BLOCKED_BY_DECISIONS:<ids>`, before anything is begun) |
-| production-branch-repoint | begin (round 20): the file of the four images as they run now, `services` with `deployment_commit`, `image_sha256`, `deployment_id`, `deployment_created_at`, `deployment_status` per service, `ledger_log_path` and `captured_at`. close: `services` (`source_repo`, `source_branch`, `branch_head_commit`, the row of the deployment that runs now, and `before`, the row of the one that ran at the begin), `ledger`, `unrelated_staged_changes`, `captured_at`; both digests of a service must be equal; where they are not the ones of the begin file, the close asks (round 21) |
+| production-branch-repoint | begin (round 20): the file of the four images as they run now, `services` with `deployment_commit`, `image_sha256`, `deployment_id`, `deployment_created_at`, `deployment_status` per service, `ledger_log_path` and `captured_at`. close: `services` (`source_repo`, `source_branch`, `branch_head_commit`, the row of the deployment that runs now, and `before`, the row of the one that ran when the file of the begin was read), `ledger`, `unrelated_staged_changes`, `captured_at`; both digests of a service must be equal; where they are not the ones of the begin file, the close asks (round 21) |
 | merge | `services` (four: repo, branch `production`, full commit, image digest = repoint), `result` PASS, `checked` |
 | new-resources | [Round 12, path A: ADOPT] a production export captured after this begin, on exactly the plan's target (every service and volume id, attachments), adopted volumes at the plan's path/size/region, client-portal empty (D01). Replaces the round-3 'new UUIDs' rule |
 | closed-configuration, owner-limits, control-activation, owner-activation:* | `staged_services` exactly the frozen phase's services (one owner per activation), `unrelated_staged_changes` 0, `readback_matches_frozen_plan` true, `captured_at` (round 17: on every staged readback). closed-configuration also `backup_first_due_utc_seconds` = 11:00 UTC on the day after the America/Los_Angeles date of this close (D12; recorded). owner-activation:ledger/legal/compliance/finance also `native_health` "healthy" and `control_authentication` "PASS". control-activation also `control_health` "healthy", `control_authentication` "PASS" and `alert_delivery_receipt_id`. Round 10: both also `captured_at`, after the step's UNKNOWN record, at most 30 minutes old (`HEALTH_NOT_FRESH`). owner-activation:seo also the four kill switches and the same two health fields (R3-Q2, Andre 2026-12-20), and (round 10b, R10-Q2) `captured_at` like the other owners |
@@ -1151,7 +1151,7 @@ This is option A, chosen by the coordinator after Andre's 05:39 PT "Fix all issu
 **secret-provision has no dead end.** Before the UNKNOWN record and the one-time latch, `begin` runs every refusal the
 writer can make from names alone (`WRITER_PRECHECK:<what>`); nothing is consumed by such a refusal. Values-level
 refusals (a malformed caller map or ledger grant, a wrongly typed value after 3 tries) are made by the writer in its
-preflight, before READY: nothing is recorded and the latch stays free. Only a refusal after READY (the full re-read
+preflight, before READY: nothing is recorded and the latch stays free. Only a refusal after GO (the full re-read
 before the first write shows a change, or a write fails) ends the step FAIL with the latch taken. [Round 15 correction
 (rt-inquisitor claim-falsified:1115): this paragraph said values-level refusals came after the latch; that stopped
 being true with R14-Q1.]
@@ -1249,8 +1249,12 @@ test_sitting_runner.test_writer_step_argv_and_proof).**
 - If the writer stops before READY (a refusal, a third wrong entry, Ctrl-C, a name that appeared in production after
   the binding), begin refuses `WRITER_PREFLIGHT_NOTHING_BEGUN:<rc>`. Nothing is recorded, no latch, no
   writer-state.json. Build a fresh inventory and binding and begin again.
-- After READY, a refusal or a stop still ends the step FAIL with the latch taken. Two cases: the full re-read before
+- After GO, a refusal or a stop still ends the step FAIL with the latch taken. Two cases: the full re-read before
   the first write shows a change, or a write fails.
+- [Round 23] Between READY and the record the runner asks the writer twice whether it still lives: right before the latch, and right before the
+  record, after whatever the keychain asks for. If the writer has ended (Ctrl-C reaches it, not the runner) or does not answer within 5 seconds
+  (Ctrl-Z), begin refuses `WRITER_PREFLIGHT_NOTHING_BEGUN:IT_ENDED_BEFORE_ITS_START` or `:IT_DOES_NOT_ANSWER`: no value is written, the step is not begun.
+  Give the same command again IN THIS RUN: the latch may be taken by then, and it holds this run only. For a new inventory export, make the binding again too.
 
 **secret-provision: fewer writer calls (R14-Q2, same yes; main-test edits to test_provision_operator and
 test_provision_operator_qualification).**
@@ -1727,9 +1731,10 @@ it again (`STEP_ALREADY_BEGUN_NO_RETRY`). `status` shows `open_step`: its action
    instant after the file is in place leaves the same bytes too: if that file is then lost before the next command, it reads as such a
    crash.
 2. The key store takes that head, does not say so, and does not show it when asked four more times over 3.5 seconds (all within 30 seconds).
-3. secret-provision: anything that ends the writer after GO before it is done; or, between its record and GO (a few milliseconds), a kill, a
-   run directory that cannot be looked at for 2 seconds, or a removal of the prepared bytes or a directory sync that fails four times in 3.5
-   seconds. The writer starts once per project, whatever happened (R6-Q1).
+3. secret-provision: anything that ends the writer after GO before it is done; or, between its last answer before the record and GO (one
+   write to the key store and a few milliseconds), the end of the writer, a kill, a run directory that cannot be looked at for 2 seconds, or
+   a removal of the prepared bytes or a directory sync that fails four times in 3.5 seconds. The writer starts once per project, whatever
+   happened (R6-Q1).
 4. compliance-commission: the one-shot was started and did not print COMMISSIONED_CLOSED (the Ledger did not answer, the service was
    stopped). Its store is no longer empty, so it refuses `EMPTY_STORE_REQUIRED` for ever. Do NOT run it again: close FAIL and contact the
    coordinator. Before you start it: the Ledger runs and is healthy.
@@ -1755,7 +1760,7 @@ not know before the step, created after the step's begin:
 
 | Shown at | Services |
 |---|---|
-| closed-configuration close (`converged_export`) | all seven staged services, with the status Railway shows (Compliance may show CRASHED: it stops at config.load by design here) |
+| closed-configuration close (`converged_export`) | all seven services of the phase, also one that is not in `staged_services` [Round 23], with the status Railway shows (Compliance may show CRASHED: it stops at config.load by design here). If Railway deployed nothing for a service because no value of it changed: deploy it once more; no second commit |
 | secret-commit close | those of the four repo services the writer wrote to |
 | routing close | detection, ledger, orchestrator, stripe-gateway |
 | crash-notification close | backup-trigger |
@@ -1812,7 +1817,7 @@ shows each digest with its service: compare it with Railway before you confirm.
 sitting: if production has another path, the topology file must change and a new plan be frozen.
 
 **The file of the begin is a claim** [Round 21; it replaces `images_again`]. The close says for itself, per service, what runs now and, under `before`,
-the deployment that ran when you gave the begin (`deployment_id`, `deployment_created_at`, `deployment_commit`, `image_sha256`). Read `before` on Railway
+the deployment that ran when you read the file of the begin (`deployment_id`, `deployment_created_at`, `deployment_commit`, `image_sha256`). Read `before` on Railway
 again (open the earlier deployment); do not copy it from the file of the begin. Where it differs from that file or from the baseline export, the close asks,
 service by service:
 - the DIGEST differs: the screen hides the last 12 characters of both. Either the file of the begin was copied wrong, or the image was CHANGED: both look
@@ -1822,8 +1827,8 @@ service by service:
 - only the id or the creation time differs: type `REPLACE <service> <chain head>`.
 The record keeps what was replaced and how it was confirmed. A digest that is wrong in the same way in both files is not noticed, and merge then
 refuses for good.
-[Round 22] `BEFORE_WAS_MADE_AFTER_THE_BEGIN:<service>`: the deployment under `before` was created after the begin, so it cannot be the one that ran then: it is the one the
-change made. Give the earlier one. If its image is another one than the image of now, redeploy that earlier deployment and read back again. A deployment id that the file of the begin gave to
+[Round 22, 23] `BEFORE_WAS_MADE_AFTER_THE_BEGIN:<service>`: the deployment under `before` was created after the file of the begin was read, so it cannot be the one that ran then:
+something was deployed since, by the change or by Railway, perhaps before you typed BEGIN. Change nothing on Railway between that file and BEGIN. Give the earlier one. If its image is another one than the image of now, redeploy that earlier deployment and read back again. A deployment id that the file of the begin gave to
 another service is asked at the terminal, and both services are named.
 
 **The way back while the repoint is only begun** [Round 21, tested]. As long as production-branch-repoint has not PASSED, the run can be given up: put the
@@ -1911,5 +1916,8 @@ exactly `deployment_status` and `stopped_at`, both text, as in `secret-commit.be
 - A value that is missing, of another type, or cut off so that it could still be a harmless one says nothing: the corrected file is judged again.
 - A `deployment_status` is about Compliance only in a file that has the key `compliance_deployments`. Without it (the readback of the four services, given by mistake) nothing ends:
   the refusal says which file belongs here. `stopped_at` and `railway_config_apply_used` count alone.
+- [Round 23] One row for EVERY deployment of Compliance, not only the latest: at least as many rows as the freeze, this run's records and the export beside the guard
+  show different ones. Fewer refuses `GUARD_HAS_FEWER_ROWS_THAN_COMPLIANCE_HAS_DEPLOYMENTS:<rows>_OF_<known>`, names them, and nothing is begun. A deployment that was
+  replaced has `deployment_status` REMOVED; open its log for `stopped_at`. One that Railway does not list any more: REMOVED, and `stopped_at` as you read it when it was the latest.
 
 **Decision fingerprints.** No decision text changed in Round 20: D01 stays `b50b1a14`, D07 stays `f391adba`.

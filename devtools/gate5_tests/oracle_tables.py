@@ -222,12 +222,12 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                              'service deployment_id and deployment_created_at (round 19: '
                                                              "Railway's own creation time; either the deployment the baseline "
                                                              'export showed or a newer one)',
-                                                             'Per service also `before`: the deployment that ran when you gave '
-                                                             'this begin (id, creation time, commit, image digest), read on '
-                                                             'Railway once more, not copied from the file of the begin. Where '
-                                                             'it differs from that file, the close asks about it (round 21): a '
-                                                             'file copied wrong at the begin is no obstacle, a changed image '
-                                                             'is',
+                                                             'Per service also `before`: the deployment that ran when you read '
+                                                             'the file of this begin (id, creation time, commit, image '
+                                                             'digest), read on Railway once more, not copied from the file of '
+                                                             'the begin. Where it differs from that file, the close asks about '
+                                                             'it (round 21): a file copied wrong at the begin is no obstacle, '
+                                                             'a changed image is',
                                                              'Begin first rehearses every later step in memory (round 18): the '
                                                              'evidence an honest operator would give, built from the frozen '
                                                              "plan and local git, goes through each step's own begin and close "
@@ -721,10 +721,10 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                                 'either the deployment the baseline export showed or a newer '
                                                                 'one)',
                                                                 'Per service also `before`: the deployment that ran when you '
-                                                                'gave this begin (id, creation time, commit, image digest), '
-                                                                'read on Railway once more, not copied from the file of the '
-                                                                'begin. Where it differs from that file, the close asks about '
-                                                                'it (round 21): a file copied wrong at the begin is no '
+                                                                'read the file of this begin (id, creation time, commit, image '
+                                                                'digest), read on Railway once more, not copied from the file '
+                                                                'of the begin. Where it differs from that file, the close asks '
+                                                                'about it (round 21): a file copied wrong at the begin is no '
                                                                 'obstacle, a changed image is',
                                                                 'Begin first rehearses every later step in memory (round 18): '
                                                                 'the evidence an honest operator would give, built from the '
@@ -1502,7 +1502,7 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                            "exactly this step's named checks are listed, not that they are "
                                                            'true']]}]]},
                     'DEPLOY_AGAIN': {'tuple': ['DEPLOYMENT_NOT_AFTER_THE_COMMIT:', 'DEPLOYMENT_NOT_AFTER_BEGIN:',
-                                               'NOT_DEPLOYED_SINCE:']},
+                                               'NOT_DEPLOYED_SINCE:', 'NOT_DEPLOYED:']},
                     'STEP_CHANGES': {'dict': [['production-branch-repoint', {'tuple': ['phase', 'later', {'tuple': []}]}],
                                               ['closed-configuration', {'tuple': ['phase', 'all', {'tuple': []}]}],
                                               ['secret-commit', {'tuple': ['writer', 'repo-sourced', {'tuple': []}]}],
@@ -1659,6 +1659,10 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                         'is begun, nothing gives a second start: not a new run, not `stop`, not a FAIL. If it '
                                         'goes wrong after that, only the coordinator can plan what comes next. If you are not '
                                         'ready to finish it now, do not type the phrase',
+                    'ALL_NEW': 'each of these must show, in converged_export, a deployment made after your commit, also one '
+                               'that you do not list in staged_services. Railway may deploy nothing for a service whose values '
+                               'did not change: then deploy it once more yourself; no second commit. Compliance stops at '
+                               'config.load by design: its new deployment may be CRASHED',
                     'BINDING_LIMIT': 2000000,
                     'CUSTODY_STEP': 'production-branch-repoint',
                     'REHEARSAL_PAUSE': {'seconds': 62.0},
@@ -1671,6 +1675,7 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                     'WRITER_STOP_POLL_SECONDS': 0.1,
                     'STOP_DURING_WRITER': 'STOP_DURING_WRITER',
                     'STOP_LOOK_PATIENCE_SECONDS': 2.0,
+                    'WRITER_ANSWER_SECONDS': 5.0,
                     'READY_LINE': {'re': 'READY (0|[1-9][0-9]{0,3})\\n', 'flags': 0},
                     'WRITER_GONE_SECONDS': 2.0,
                     'WRITER_SETTLE_SECONDS': 0.3,

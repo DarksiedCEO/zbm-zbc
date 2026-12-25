@@ -42,7 +42,7 @@ with open(_SELF_PATH, 'rb') as _self_file:
 # Every stdlib module this runner uses is imported here, at the top, before arguments are parsed (round 4: no lazy
 # import, e.g. zoneinfo, can resolve a module after the code manifest was checked).
 import argparse, copy, datetime as dt, errno, fcntl, hashlib, hmac, json, math, re, shutil  # noqa: E402,F401
-import importlib.abc, importlib.util, secrets, signal, stat, subprocess, time, types, unicodedata, uuid  # noqa: E402
+import importlib.abc, importlib.util, secrets, select, signal, stat, subprocess, time, types, unicodedata, uuid  # noqa: E402
 import codecs, contextlib, posixpath, textwrap  # noqa: E402
 from pathlib import Path  # noqa: E402
 from zoneinfo import ZoneInfo  # noqa: E402
@@ -465,7 +465,7 @@ STEPS = [
         'settings unchanged; captured_at = the instant of this readback (after this begin, at most 30 minutes old); '
         'record new rollback deployment IDs: per service deployment_id and deployment_created_at (round 19: Railway\'s own '
         'creation time; either the deployment the baseline export showed or a newer one)',
-        'Per service also `before`: the deployment that ran when you gave this begin (id, creation time, commit, image digest), read on Railway once more, '
+        'Per service also `before`: the deployment that ran when you read the file of this begin (id, creation time, commit, image digest), read on Railway once more, '
         'not copied from the file of the begin. Where it differs from that file, the close asks about it (round 21): a file copied '
         'wrong at the begin is no obstacle, a changed image is',
         'Begin first rehearses every later step in memory (round 18): the evidence an honest operator would give, built '
@@ -2073,9 +2073,9 @@ class Run:
             self.announced = starts = name in ONE_TIME_STEPS and status == 'UNKNOWN'  # from the claim on, too (onetime_not_lost)
             try:
                 fsync_dir(self.d)  # round 22 (R22-Q1): its name too, before the head can name it: a power cut in between still reads as a crash
-                for identity in identities:
-                    if identity not in claims:
-                        claim_held(identity, self.m['run_id'], name, self.ks)
+                new = [i for i in identities if i not in claims]
+                for identity in new or ([sha(data)] if starts and identities else []):  # round 23 (N16): the same files again: this try claims its own bytes
+                    claim_held(identity, self.m['run_id'], name, self.ks)
                 self._commit(tmp, r, seq, sha(data), live)
             finally:
                 if not self.announced:
@@ -2115,6 +2115,9 @@ class Run:
         name, status, f = r['step'], r['status'], self.d / ('rec-%04d.json' % seq)
         if live:
             still_here(self.d)  # round 22 (K29); a STOP or FAIL is written whatever stands at the path now
+            if _WRITER[0] is not None:
+                self._head_as_it_is()
+                writer_lives()
         self.announced = True  # until it lands
         try:
             self._anchor(seq, rsha, status)  # intent first
@@ -2166,6 +2169,18 @@ class Run:
             halt(self, name, 'RECORD_UNCERTAIN', 'RECORD_LINK_ERROR:' + link_error, revoke=status == 'PASS')
             raise Refused('RECORD_LINK_ERROR_RUN_STOPPED:' + link_error)
 
+    def _may_ask(self):
+        if isinstance(self.ks, MacKeychain):
+            with contextlib.suppress(OSError, ValueError):  # a record is written without a terminal to say it to
+                print(KEYCHAIN_MAY_ASK % self.HEAD_WRITE_SECONDS, file=sys.stderr, flush=True)
+
+    def _head_as_it_is(self):
+        """Round 23 (N17): the head is written with the value it has: whatever the keychain asks for that write it asks now, before the last look at the writer. If it
+        fails, or its end is not known, the head is what it was (there is no other value it could take), and nothing is begun."""
+        self._may_ask()
+        with key_store_deadline(self.HEAD_WRITE_SECONDS):
+            self.ks.set_head(self.m['run_id'], head_value(len(self.chain), self.chain.head_sha, self.chain[-1]['status']))
+
     ANCHOR_RETRY_SECONDS = (0.2, 0.5, 1.0, 2.0, 4.0)
 
     def _anchor(self, seq, rsha, status):
@@ -2174,9 +2189,7 @@ class Run:
         live = status not in ('FAIL', 'STOP')
         if live and _DEADLINE[0] is None:
             # Round 21 (rt-siphon landed): one total for the write and its read-backs, whatever the key store does; a STOP has halt's own.
-            if isinstance(self.ks, MacKeychain):
-                with contextlib.suppress(OSError, ValueError):  # a record is written without a terminal to say it to
-                    print(KEYCHAIN_MAY_ASK % self.HEAD_WRITE_SECONDS, file=sys.stderr, flush=True)
+            self._may_ask()
             with key_store_deadline(self.HEAD_SECONDS):
                 return self._anchor(seq, rsha, status)
         for delay in (*(() if live else self.ANCHOR_RETRY_SECONDS), None):
@@ -3797,11 +3810,11 @@ def deployments_rule(run, step, rows, redeployed):
     return ''.join(['; ' + x for x in for_each(sorted(rows), lambda n: deployment_rule(
         run, step, n, rows[n]['deployment_id'], rows[n]['deployment_created_at'], rows[n]['captured_at'], None if redeployed is None else n in redeployed)) if x])
 
-DEPLOY_AGAIN = ('DEPLOYMENT_NOT_AFTER_THE_COMMIT:', 'DEPLOYMENT_NOT_AFTER_BEGIN:', 'NOT_DEPLOYED_SINCE:')
+DEPLOY_AGAIN = ('DEPLOYMENT_NOT_AFTER_THE_COMMIT:', 'DEPLOYMENT_NOT_AFTER_BEGIN:', 'NOT_DEPLOYED_SINCE:', 'NOT_DEPLOYED:')
 
 def for_each(names, judge):
     """[judge(name)]; what one more deployment of a service clears is said of all services in one refusal (round 22, K31)."""
-    said, first, again = [], None, []
+    said, first, again = [], None, {}
     for n in names:
         try:
             said.append(judge(n))
@@ -3811,10 +3824,10 @@ def for_each(names, judge):
                     raise
                 break  # said when these are cleared
             first = first or str(e)
-            again.append(n)
+            again[n] = str(e).split(':')[0]
     if first is not None:
-        raise refused_with(first, [{'deploy_once_more': again, 'how': 'each of these runs a deployment made before the change was committed. Deploy each once more, then read back or export again. If you '
-                                    'committed service by service and deployed each after its own commit, say so in this step\'s close file: committed_at = {service: time} for every staged service'}])
+        raise refused_with(first, [{'deploy_once_more': list(again), 'why': again, 'how': 'each of these runs a deployment made before the change was committed, or none (NOT_DEPLOYED). Deploy each once more '
+                                    '(also one Railway did not deploy because no value of it changed: no second commit is needed), then read back or export again. If you committed service by service and deployed each after its own commit, say so in this step\'s close file: committed_at = {service: time} for every staged service'}])
     return said
 
 def newest_seen(run, name):
@@ -4288,7 +4301,8 @@ def _verify_kind(kind, ev, d, frozen, step, ctx, evidence_sha, now):
             compliance = next(s['latestDeployment'] for s in ev['converged_export']['services'] if s['service']['name'] == 'compliance')
             need(compliance is None or freeze_plan.DEPLOYMENT_STATUSES[compliance['status']] not in ('running', 'asleep'),
                  'COMPLIANCE_RUNS_BEFORE_COMMISSIONING:WAIT_AND_EXPORT_AGAIN')  # round 21: here a plain refusal; one step later the guard ends the run for it
-            ran = for_each(must_run(step, ev['staged_services']), lambda n: '%s (%s)' % (n, made_after(ev['converged_export'], n, step, changed_at(run, step, n))['status']))
+            # Round 23 (N14): every service of the phase, not only those the file lists as staged: the runner knows itself that all of them change (all variables again).
+            ran = for_each(must_run(step, expected_staged(step)), lambda n: '%s (%s)' % (n, made_after(ev['converged_export'], n, step, changed_at(run, step, n))['status']))
             converge_values(ev['converged_values'], frozen, due, begun['at'], now)
             return (note + '; converged: ' + proven + '; deployed after this step began, with the status Railway shows: ' + ', '.join(ran)
                     + '; the plan\'s non-secret values read back after the begin (converged_values); observer first due '
@@ -4852,7 +4866,7 @@ def images_before_check(ev, frozen, run):
     ledger_path_is_the_plans(ev['ledger_log_path'], frozen)
     others = deployments_rule(run, CUSTODY_STEP, {n: {**r, 'captured_at': ev['captured_at']} for n, r in rows.items()}, ())
     return ('images before the repoint, as claimed: ' + shown + others + '; LEDGER_LOG_PATH ' + ev['ledger_log_path'] + ', as ledger-switch sets it',
-            {'images_claimed': {n: {k: r[k] for k in CLAIMED} for n, r in rows.items()}, 'ledger_log_path': ev['ledger_log_path']})
+            {'images_claimed': {n: {k: r[k] for k in CLAIMED} for n, r in rows.items()}, 'images_captured_at': instant_of(ev['captured_at']), 'ledger_log_path': ev['ledger_log_path']})
 
 CLAIMED = ('deployment_id', 'deployment_created_at', 'image_sha256')
 
@@ -4888,7 +4902,7 @@ def replaced_rows(before, begun, run, now):
     return out
 
 def repoint_check(ev, frozen, run, now):
-    """The close of the repoint. Per service: `before`, the deployment that ran at the begin, and the row itself, the one that runs now: same
+    """The close of the repoint. Per service: `before`, the deployment that ran when the file of the begin was read, and the row itself, the one that runs now: same
     image, both of the pinned commit. Each hard refusal looks at these rows only, or is cleared by one more deployment of the service; the claim of the
     begin never refuses (images_before_check)."""
     need(type(ev) is dict and set(ev) == {'services', 'ledger', 'unrelated_staged_changes', 'captured_at'}
@@ -4909,7 +4923,7 @@ def repoint_check(ev, frozen, run, now):
         ids += sorted({r['deployment_id'].casefold(), was['deployment_id'].casefold()})
     need(len(set(ids)) == len(ids), 'READBACK_DEPLOYMENT_IDS_NOT_DISTINCT')
     begun = chain_record(run.chain, CUSTODY_STEP, 'UNKNOWN')
-    need(begun is not None and set((begun['facts'] or {}).get('images_claimed') or ()) == set(images), 'IMAGES_BEFORE_NOT_RECORDED')
+    need(begun is not None and set((begun['facts'] or {}).get('images_claimed') or ()) == set(images) and begun['facts'].get('images_captured_at'), 'IMAGES_BEFORE_NOT_RECORDED')
     shown = four_images(images)
     image_of_its_own(images, frozen)
     need(ev['unrelated_staged_changes'] == 0, 'REPOINT_STAGED_MISMATCH')
@@ -4925,18 +4939,23 @@ def repoint_check(ev, frozen, run, now):
         else:
             need(canonical_instant(r['deployment_created_at']) > canonical_instant(before[n]['deployment_created_at']), 'DEPLOYMENT_OLDER_THAN_THE_ONE_SEEN_LAST:' + n)
     for n, was in sorted(before.items()):
-        # Round 22 (K13): the deployment that ran at the begin was made by then. One made later cannot be it, whatever its page shows. By the Mac's clock it can look
-        # later only if that clock is behind: then the begin file, accepted before the begin, already named this very deployment.
+        # Round 22 (K13), round 23 (N27, rt-counterfeit early_change): what ran BEFORE is what was there when the file of the begin was READ (its captured_at), not when BEGIN
+        # was typed: a change made in between has made its deployments by then. One made later cannot be it, whatever its page shows. By the Mac's clock it can look
+        # later only if that clock is behind: then the begin file, accepted before the begin, already named this very deployment. By a clock that is ahead (CAPTURE_SKEW is allowed)
+        # a change made right after the reading looks earlier than it: so one with another image than the file says counts only from before that allowance.
+        read, same_image = begun['facts']['images_captured_at'], same_value('image_sha256', begun['facts']['images_claimed'][n]['image_sha256'], was['image_sha256'])
+        read = min(read, canonical_instant(begun['at'])) if same_image else stamp(dt.datetime.fromisoformat(read) - CAPTURE_SKEW)
         said = begun['facts']['images_claimed'][n]
         named = all([same_value(k, said[k], was[k]) for k in ('deployment_id', 'deployment_created_at')])
-        if not (named or canonical_instant(was['deployment_created_at']) <= canonical_instant(begun['at'])):
+        if not (named or canonical_instant(was['deployment_created_at']) <= read):
             raise refused_with('BEFORE_WAS_MADE_AFTER_THE_BEGIN:' + n, [{
-                'service': n, 'begin': begun['at'], 'your_before_was_created': was['deployment_created_at'], 'how': 'give under `before` the deployment that ran when you gave the begin, not the '
-                'one the change made. If its image is another one than the image of now: redeploy that earlier deployment, then read back again. If this deployment really ran '
-                'at the begin (it was made in the seconds before it): put the source branch back and start a new run; the repoint is only begun'}])
+                'service': n, 'the_file_of_the_begin_was_read': begun['facts']['images_captured_at'], 'begin': begun['at'], 'your_before_was_created': was['deployment_created_at'], 'in_that_file': said, 'how':
+                'something was deployed after you read the file of the begin. Give under `before` the deployment that ran when you read it, also if the new one ran by the time you typed BEGIN. If '
+                'its image is another one than the image of now: redeploy that earlier deployment, then read back again. If this deployment really ran when you read the file: (up to a '
+                'minute before): put the source branch back and start a new run; the repoint is only begun'}])
     replaced = {n: {'differs': rows, 'deployment_id': before[n]['deployment_id'], 'confirmed_by': LOOKED_UP if any([x['field'] == 'image_sha256' for x in rows]) else TYPED_NAME}
                 for n, rows in replaced_rows(before, begun, run, ev['services']).items()}
-    return ('repointed to production@' + pt.PRODUCTION_COMMIT + ', per service the same image as the deployment that ran at the begin: ' + shown
+    return ('repointed to production@' + pt.PRODUCTION_COMMIT + ', per service the same image as the deployment that ran when the file of the begin was read: ' + shown
             + '; LEDGER_LOG_PATH ' + ev['ledger']['ledger_log_path'] + ', as ledger-switch sets it'
             + ''.join(['; REPLACED for ' + n + ' (' + x['confirmed_by'] + '): ' + ', '.join([d['field'] + ' ' + d['now'] + ' in place of ' + d['earlier'] + ' (' + d['source'] + ')'
                        for d in x['differs']]) for n, x in sorted(replaced.items())]) + others,
@@ -5269,6 +5288,19 @@ def same_compliance(guard, export):
                 {'compliance': 'names', 'only_in_the_export': theirs, 'only_in_the_guard': ours},
                 {'how': 'one of the two files is older than the other, or a row or a name was left out. Nothing is begun. When no deployment of '
                  'Compliance is on its way any more, read the guard and take the export again, one right after the other'}])
+
+def every_compliance_row(guard, export, known):
+    """Round 23 (N15, rt-revenant f2_guard_rows): one row for each deployment of Compliance; that a row was left out cannot be seen in the guard. So it has at least as many as
+    there are different deployments of Compliance that the freeze, the records of this run (known: known_before) and the accepted export beside it show. Plain: nothing is begun."""
+    ld = next(s['latestDeployment'] for s in export['services'] if s['service']['name'] == 'compliance')
+    seen = {i.casefold(): (i, at, step) for i, at, step in [*([(ld['id'], ld['at'], 'the export of this begin')] if ld else []), *reversed(deployments_seen(known).get('compliance', []))]}
+    rows = len(guard['compliance_deployments'])
+    if rows < len(seen):
+        raise refused_with('GUARD_HAS_FEWER_ROWS_THAN_COMPLIANCE_HAS_DEPLOYMENTS:%d_OF_%d' % (rows, len(seen)), [
+            *[{'compliance_deployment': i, 'created': at, 'first_shown_by': step} for i, at, step in sorted(seen.values(), key=lambda x: canonical_instant(x[1]))],
+            {'how': 'the guard has one row for every deployment of Compliance, at least for these. Nothing is begun. Look at each on Railway: where did it stop? Add its row and read the guard again. One that '
+                    'was replaced is REMOVED: deployment_status REMOVED, stopped_at where its log ends. One that Railway does not list any more: REMOVED, and stopped_at as you read it when it was the '
+                    'latest (the guard of the step before). If nobody knows where it stopped, contact the coordinator'}])
 
 def compliance_guard(ev):
     """Content checks of guard evidence already parsed by guard_fatal_first (these refusals leave the step open)."""
@@ -5725,15 +5757,16 @@ RECORD_GONE = 'ONE_TIME_STEP_WAS_BEGUN_ITS_RECORD_IS_GONE'
 def onetime_not_lost(ks, target, claims, run=None):
     """Round 22: a step that starts once per project was begun, and the key store does not know it any more (it was put back from an older copy, or reset). The latch is
     taken BEFORE the evidence is claimed, and the claims are files on this disk: a claim of any run for such a step without a latch proves the loss.
-    run: this run too: it holds the latch and a claim for the step and has no record of it. Either a begin was cut off before its record (then the bytes it prepared are still
-    here: they are removed only when the record is in place, before GO), or the record was there and is gone: then GO may have been given.
+    run: this run too: it holds the latch and claims for the step and has no record of it. Either every begin was cut off before its record (then the bytes each of them prepared
+    are still here: they are removed only when the record is in place, before GO), or the record was there and is gone: then GO may have been given. Round 23 (N16, rt-revenant
+    f4_go_twice): so each claim needs the bytes that made it, not any bytes; each try makes one of its own (Run._write).
     Asked at every load, at init and right before the latch is taken. No way is offered: only production can say what the step did."""
     of = types.SimpleNamespace(m={'target': target}, ks=ks)
     for name in ONE_TIME_STEPS:
-        claimed = {mk['run_id'] for mk in claims.values() if mk['step'] == name}
+        claimed = {i: mk['run_id'] for i, mk in claims.items() if mk['step'] == name}
         if claimed and onetime_holder(of, name) is None:
             raise refused_with(LATCH_LOST + ':' + name, ask_railway(name, 'the key store does not know it any more: the keychain was put back from an older copy or reset'))
-        if run is not None and run.status(name) is None and run.m['run_id'] in claimed and name not in cut_off(run.d, run.key, run.m['run_id']):
+        if run is not None and run.status(name) is None and {i for i, r in claimed.items() if r == run.m['run_id']}.difference(*cut_off(run.d, run.key, run.m['run_id']).get(name, {}).values()):
             raise refused_with(RECORD_GONE + ':' + name, ask_railway(name, 'its record is not here any more: a file of this run was removed, or the run and the keychain were put back from older copies'))
 
 def ask_railway(name, how_so):
@@ -5743,12 +5776,13 @@ def ask_railway(name, how_so):
              'how': 'put nothing back and take nothing away. Contact the coordinator with what Railway shows'}]
 
 def cut_off(d, key, run_id):
-    """The one-time steps whose begin was cut off before its record was in place: {step: [the names of the bytes it prepared]}."""
+    """The one-time steps whose begin was cut off before its record was in place: {step: {the name of the bytes it prepared: the claims they account for, the evidence they
+    name and their own sha256}}."""
     out = {}
     for n in names_in(d):
         r = own_record(d, n, key, run_id) if PREPARED.fullmatch(n) else None
         if r is not None and r['step'] in ONE_TIME_STEPS and r['status'] == 'UNKNOWN':
-            out.setdefault(r['step'], []).append(n)
+            out.setdefault(r['step'], {})[n] = {*record_identities(r), sha(canonical(r))}
     return out
 
 def onetime_holder(run, name):
@@ -5759,6 +5793,7 @@ def latch_onetime(run, name):
     """Create the latch if it is free, then READ IT BACK (round 21, rt-splitsecond J30: between a look and the create another run can
     take it): the run id it holds now. create_onetime never replaces an item, so whoever reads its own id holds it for good."""
     if onetime_holder(run, name) is None:
+        writer_lives()  # round 23 (N17): after the reads, so that a password the keychain asks for is given by then
         run.ks.create_onetime(onetime_id(run, name), run.m['run_id'])
     return onetime_holder(run, name)
 
@@ -6040,7 +6075,12 @@ def begin_screen(name, kind, head, pre):
     return {'step': name, 'run_kind': kind, 'chain_head': head, 'actions': s['actions'] + ((ADMISSION_RUN_NOTE,) if kind == 'admission' else ()),
             'rollback': s['rollback'], 'pre_check': pre, 'forbidden_during_sitting': list(FORBIDDEN_DURING_SITTING),
             **({'starts_only_once': STARTS_ONLY_ONCE} if name in ONE_TIME_STEPS else {}),
-            **({'before_you_commit': NOTE_THE_TIME} if name in COMMITTED_STEPS else {}), **must_run_first(name)}
+            **({'before_you_commit': NOTE_THE_TIME} if name in COMMITTED_STEPS else {}), **must_run_first(name),
+            **({'the_close_wants_a_new_deployment_of': sorted(expected_staged(name)), 'about_the_new_deployments': ALL_NEW} if name == 'closed-configuration' else {})}
+
+# Round 23 (N14, rt-revenant f1_old_deployments).
+ALL_NEW = ('each of these must show, in converged_export, a deployment made after your commit, also one that you do not list in staged_services. Railway may deploy nothing for a service whose values '
+           'did not change: then deploy it once more yourself; no second commit. Compliance stops at config.load by design: its new deployment may be CRASHED')
 
 def _begin(d, name, frozen_path, binding, evidence, seen, export=None):
     s = BY_NAME.get(name); need(s is not None, 'UNKNOWN_STEP')
@@ -6077,6 +6117,7 @@ def _begin(d, name, frozen_path, binding, evidence, seen, export=None):
             need(not names_guard_key(exp), GUARD_IN_EXPORT)
             more, exp_facts = verify_close(s['pre_export'], exp, run, frozen, name, exp_sha)
             same_compliance(pre_ev, exp)
+            every_compliance_row(pre_ev, exp, known_before(frozen, run))
             pre, parts = pre + '; ' + more, [exp_sha]
         if s['pre'] == 'converge':
             # Round 13 (rt-puppeteer): the readable begin screen, one row per difference (current vs target).
@@ -6323,6 +6364,7 @@ class Rehearsal:
     def __init__(self, frozen, run, now):
         self.frozen, self.run, self.now = frozen, run, now
         self.state = expected_after('baseline', frozen, {})
+        self.compliance_ran = {i for i, _, _ in deployments_seen(known_before(frozen, run)).get('compliance', [])}  # round 23: every deployment of Compliance there was
         self.redeploy(self.state['services'])
         self.values = {}
 
@@ -6341,6 +6383,8 @@ class Rehearsal:
             e = self.state['services'][n]
             up = n != 'compliance' or legal
             e['latestDeployment'] = {'id': str(uuid.uuid4()), 'at': stamp(self.now), 'status': 'SUCCESS' if up else 'CRASHED'} if e['source'] else None
+            if n == 'compliance' and e['latestDeployment']:
+                self.compliance_ran.add(e['latestDeployment']['id'])
 
     # ---- the state production is in
     def apply(self, phase, only=None):
@@ -6405,7 +6449,8 @@ class Rehearsal:
         return out
 
     def guard(self):
-        return {'compliance_deployments': [{'deployment_status': self.state['services']['compliance']['latestDeployment']['status'], 'stopped_at': 'config.load'}],
+        now = self.state['services']['compliance']['latestDeployment']  # every other one was replaced, so Railway calls it REMOVED; each stopped at config.load by design
+        return {'compliance_deployments': [{'deployment_status': x, 'stopped_at': 'config.load'} for x in (now['status'], *['REMOVED' for _ in self.compliance_ran - {now['id']}])],
                 'compliance_variable_names': self.names('compliance'),
                 'railway_config_apply_used': False, 'captured_at': self.tick()}
 
@@ -6609,6 +6654,7 @@ class Rehearsal:
                 notes.append(note)
         if export is not None:
             same_compliance(ev, export)
+            every_compliance_row(ev, export, known_before(frozen, run))
         if s['pre'] == 'converge':
             facts = {**facts, 'converge_roles': converge_roles(converge_begin(ev, frozen, run, self.now)[0])}
         if name == CUSTODY_STEP:
@@ -6830,6 +6876,44 @@ def _wait_watching_stop(p, timeout, stop_dir):
             if time.monotonic() >= deadline:
                 raise
 
+# Round 23 (N17, rt-blackout q1_ready_window): READY says that the writer lived then. Right before the one-time latch and right before the head that names the record the
+# runner asks it once more, over the two pipes there are: ASK <number>, and the writer, which waits for GO, answers HERE <number>. Until then nothing is begun.
+WRITER_ANSWER_SECONDS = 5.0
+_WRITER = [None]  # while on_ready runs for a writer that was started: the question to it (WriterQuestion)
+
+def writer_lives():
+    """Refuses, plainly, unless the writer this command started lives and answers now (nothing to ask where none was started)."""
+    if _WRITER[0] is not None:
+        _WRITER[0].ask()
+
+class WriterQuestion:
+    """ASK <number> to the writer, HERE <the same number> from it within WRITER_ANSWER_SECONDS. Anything else on the pipe is no answer: one that came too late
+    for the question before stands there with that question's number."""
+    def __init__(self, p, ready_r, go_w):
+        self.p, self.ready_r, self.go_w, self.n = p, ready_r, go_w, 0
+    def ask(self):
+        self.n += 1
+        want, got, end = b'HERE %d\n' % self.n, b'', time.monotonic() + WRITER_ANSWER_SECONDS
+        if self.p.poll() is not None:
+            raise self.refusal('IT_ENDED_BEFORE_ITS_START')
+        try:
+            os.write(self.go_w, b'ASK %d\n' % self.n)
+        except BrokenPipeError:
+            raise self.refusal('IT_ENDED_BEFORE_ITS_START') from None
+        while got != want:
+            if not select.select([self.ready_r], [], [], max(0.0, end - time.monotonic()))[0]:
+                raise self.refusal('IT_DOES_NOT_ANSWER')
+            chunk = os.read(self.ready_r, len(want) - len(got))
+            if not chunk:
+                raise self.refusal('IT_ENDED_BEFORE_ITS_START')
+            got += chunk
+            need(want.startswith(got), 'WRITER_READY_INVALID')
+    @staticmethod
+    def refusal(why):
+        return refused_with('WRITER_PREFLIGHT_NOTHING_BEGUN:' + why, [{
+            'writer': 'it got no GO and no value was written; the step is not begun',
+            'how': 'give the same command again, in this run (Ctrl-C and Ctrl-Z reach the writer, not the runner). It asks for the hidden values again'}])
+
 READY_LINE = re.compile(rb'READY (0|[1-9][0-9]{0,3})\n')
 
 def group_gone(pid):
@@ -6917,8 +7001,7 @@ def _wait_ready(p, timeout, stop_dir, ready_r, go_w, on_ready, write_seconds=Non
     WRITER_STOP_POLL_SECONDS); the first complete `READY <n>` line runs on_ready (signals blocked) and answers GO.
     Anything else on the pipe refuses WRITER_READY_INVALID (the caller kills the group). Round 15 (rt-blackout
     partial-write-left:3654): READY after the preflight deadline refuses WRITER_TIMEOUT before on_ready (nothing is
-    recorded, no latch, no GO); when GO is answered a new deadline starts: write_seconds(n) for the n planned writes."""
-    import select
+    recorded, no latch, no GO); round 23: while on_ready runs, writer_lives asks this writer; when GO is answered a new deadline starts: write_seconds(n) for the n planned writes."""
     deadline, watch = time.monotonic() + timeout, StopWatch(stop_dir)
     buf, answered = b'', False
     while True:
@@ -6935,7 +7018,11 @@ def _wait_ready(p, timeout, stop_dir, ready_r, go_w, on_ready, write_seconds=Non
                 need(m is not None, 'WRITER_READY_INVALID')
                 need(time.monotonic() < deadline, 'WRITER_TIMEOUT')  # round 15: never record past the deadline
                 n = int(m.group(1))
-                need(on_ready(n) is True, 'WRITER_NOT_RELEASED')
+                _WRITER[0] = WriterQuestion(p, ready_r, go_w)
+                try:
+                    need(on_ready(n) is True, 'WRITER_NOT_RELEASED')
+                finally:
+                    _WRITER[0] = None
                 deadline = time.monotonic() + (write_seconds or writer_write_seconds)(n)  # the write phase's own
                 os.write(go_w, b'GO\n')
                 answered = True

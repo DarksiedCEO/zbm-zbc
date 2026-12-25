@@ -199,8 +199,10 @@ PROGRAMS = {
             "'SITTING_REFUSED: ' + credential_plan.shortened(safe_text(e), 300)",
         ), FINAL),
         **dict.fromkeys((
+            "'GUARD_HAS_FEWER_ROWS_THAN_COMPLIANCE_HAS_DEPLOYMENTS:%d_OF_%d' % (rows, len(seen))",
             "'WRITER_PREFLIGHT_NOTHING_BEGUN:' + str(rc)",
         ), NUMBER),
+        "'WRITER_PREFLIGHT_NOTHING_BEGUN:' + why": "one of the two literals of WriterQuestion.ask",
         **dict.fromkeys((
             "json.dumps(line)",
         ), LINES),

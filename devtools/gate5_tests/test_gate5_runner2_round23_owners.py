@@ -355,6 +355,25 @@ class Kills(Two):
         self.assertEqual({k: v > 6 for k, v in points.items()}, dict.fromkeys(points, True), points)
 
 
+    def test_the_one_file_for_two_that_cannot_be_looked_at(self):
+        """Killed right after it was written: nothing else holds the typed stop. While the disk gives no list of the markers, nobody is called not stopped."""
+        self.swap()
+        with self.killed_at(1, True), contextlib.suppress(Killed), contextlib.redirect_stdout(io.StringIO()):
+            self.look("stop", self.b)
+        self.assertEqual([p.name.count("+") for p in (self.root / ".gate5-stops").iterdir()], [2])
+        self.swap()
+        real = os.listdir
+
+        def no_list(p=".", *a):
+            if ".gate5-stops" in str(p):
+                raise OSError(5, "x")
+            return real(p, *a)
+        for x in "AB":
+            with patch.object(sr.os, "listdir", no_list):
+                self.assertEqual(self.ended(x), "UNKNOWN", x)
+        self.assertEqual((self.ended("A"), self.ended("B")), (True, True))
+
+
 class Places(Two):
     def test_an_old_marker_of_a_free_path(self):
         """C2: the three orders. A marker of a path is a word about that place: about the run that is anchored there, and about a start there; not about whose directory is put there."""

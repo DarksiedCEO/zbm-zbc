@@ -250,7 +250,7 @@ class EveryWrongFile(slips.Slips):
             truth = {n: {k: r[k] for k in KEYS} for n, r in good["services"].items()}
             if redeployed:
                 for i, n in enumerate(FOUR):
-                    truth[n].update(deployment_id=str(uuid.uuid4()), deployment_created_at=stamp(when(good["captured_at"]) - dt.timedelta(milliseconds=9 - i)))
+                    truth[n].update(deployment_id=str(uuid.uuid4()), deployment_created_at=stamp(when(good["captured_at"]) - dt.timedelta(seconds=61, milliseconds=9 - i)))  # round 23 (N27): more than the clock's allowance
             cases = {n: self.rows(n, truth, legal, begin_at) for n in FOUR}
             for names in [*itertools.combinations(FOUR, 1), *itertools.combinations(FOUR, 2)]:
                 for picked in itertools.product(*[cases[n] for n in names]):
@@ -375,7 +375,7 @@ class EveryWrongFile(slips.Slips):
 
     def test_a_begin_record_without_the_claim_refuses_by_name(self):
         close, run, now = self.at(REPOINT, "repoint")
-        for change in (lambda f: f.pop("images_claimed"), lambda f: f.update(images_claimed=None), lambda f: f["images_claimed"].pop("ledger")):
+        for change in (lambda f: f.pop("images_claimed"), lambda f: f.update(images_claimed=None), lambda f: f["images_claimed"].pop("ledger"), lambda f: f.pop("images_captured_at")):
             chain = copy.deepcopy(run.chain[:])
             change(next(r["facts"] for r in chain if (r["step"], r["status"]) == (REPOINT, "UNKNOWN")))
             broken = copy.copy(run)
@@ -387,7 +387,7 @@ class EveryWrongFile(slips.Slips):
         i = ev["services"]["ledger"]["deployment_id"] = str(uuid.uuid4())
         ev["services"]["ledger"]["deployment_created_at"] = stamp(when(ev["captured_at"]) - dt.timedelta(milliseconds=1))
         facts = self.accepted(REPOINT, "images_before", ev)
-        self.assertEqual(set(facts), {"images_claimed", "ledger_log_path"})
+        self.assertEqual(set(facts), {"images_claimed", "images_captured_at", "ledger_log_path"})
         self.assertIn(i, json.dumps(facts))
         run = copy.copy(run)
         run.chain = sr.Chain([*run.chain, {**run.chain[-1], "step": REPOINT, "status": "UNKNOWN", "facts": facts}], "0" * 64, False)

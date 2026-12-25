@@ -5,6 +5,7 @@ EXCLUDED = {
     "sitting_runner._SELF_PATH": "where the file is", "sitting_runner._SELF_BYTES": "the file itself",
     "sitting_runner.SELF_SHA256": "the file's own hash: the frozen plan pins it",
     "sitting_runner._SNAP": "process state: the snapshot", "sitting_runner._HELD": "process state: held signals",
+    "sitting_runner._WRITER": "process state: the question to the writer that was started",
     "sitting_runner._WINDOW": "process state: the interruptible window", "sitting_runner._DEADLINE": "process state: a halt's deadline",
     "provision_operator.STOPPING": "process state: a stop signal was seen", "sitting_runner.KEYSTORE": "the test seam (None)",
     "sitting_runner.NOBODY": "an Owners object without a run: round23_owners",
