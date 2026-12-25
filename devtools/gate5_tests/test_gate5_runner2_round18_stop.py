@@ -101,8 +101,8 @@ class OnePrimitive(unittest.TestCase):
 
 
 FILE_QUESTIONS = {
-    "exists:keystore": 1, "is_dir:code_entries": 1, "is_file:code_entries": 1, "is_symlink:code_entries": 1, "listdir:": 1,
-    "listdir:claims_as_they_stand": 1, "listdir:marks_of_two": 1, "listdir:names_in": 2, "listdir:registry_is_sound": 1,
+    "exists:keystore": 1, "is_dir:code_entries": 1, "is_file:code_entries": 1, "is_symlink:code_entries": 1, "iterdir:directory_of": 1,
+    "listdir:": 1, "listdir:claims_as_they_stand": 1, "listdir:marks_of_two": 1, "listdir:names_in": 2, "listdir:registry_is_sound": 1,
     "listdir:registry_state": 1, "lstat:_there_by_path": 1, "lstat:exists": 1, "lstat:is_kind": 1, "lstat:no_file_there": 1,
     "lstat:same_file": 2, "samestat:same_file": 1, "samestat:still_here": 1, "scandir:code_entries": 1, "stat:": 1, "stat:_load_chain": 1,
     "stat:bound_here": 1, "stat:create_manifest": 1, "stat:is_kind": 1, "stat:own_run": 1, "stat:owners": 1, "stat:run_dir": 1,

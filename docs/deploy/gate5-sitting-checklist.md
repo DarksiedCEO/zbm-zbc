@@ -499,6 +499,9 @@ About 5 minutes, with a throwaway run directory under `~/.codex/private/` and a 
    (Round 22) Check the clock of the Mac against the network (System Settings, "Set time and date automatically" is on; then compare it with
    https://time.gov or a phone): every rule "later than" of the sitting compares this clock with Railway's. If it is off by more than a second, set it
    before `init`. Find out where Railway shows the time of a commit of the environment WITH its seconds.
+   (Round 26) Look only: stage nothing, commit nothing and press no deploy, redeploy or rollback button in production. Write down the exact words: (a) the entry of one earlier commit in the activity of the
+   environment: an id, a time with seconds, the services, the deployments it started? (b) one deployment that came from it: does it say why it was made (commit, redeploy, rollback, push), and by whom?
+   (c) which of the words Redeploy, Rollback, Restart stand in the menu of that deployment and of an older one? Show all of it to the coordinator.
    (Round 23) Andre looks up in the password manager how many characters the real B2 key id and the real B2 application key have, and shows the values to nobody. The
    writer takes a key id of at least 10 and an application key of at least 20 characters. If one of his is shorter, stop and tell the coordinator: the writer would
    refuse the right value. Write the two numbers down: at secret-provision the screen says how many characters it read.
@@ -1854,6 +1857,11 @@ back, then deploy backup-trigger.
   `COMMITTED_AT_IS_THE_TIME_OF_A_DEPLOYMENT:<service>`; nothing has to be deployed for it. The files of compliance-commission, the owner-activations, control-activation and portal show no
   deployment: there the runner cannot see it, shows the time before the question of the close and asks you to look. At capacity the export shows the creation times: a
   `committed_at` that is one of them (to the second) counts for nothing there; the begin of the step counts, nothing has to be deployed for it, and the screen names the services to look at.
+  [Round 26] Times are compared to the second when one of the two has no fraction. In a close file that shows a deployment of the very same second the runner names the service and asks: a quick commit
+  can be like that, a copied time too.
+- [Round 26] **After a commit, until capacity is closed: no rollback, and no deploy or redeploy by hand**, but where the runner or this checklist asks for one; then redeploy the LATEST deployment of that
+  service, never an older one (only the repoint orders an older one). A rollback brings back the old image AND the old variables as a new deployment. No file shows that, so the close and capacity ask it.
+  **Limit:** a rollback that you do not know of is not seen.
 - **Several commits in one step.** One time is always enough: the time of the last commit; then every service has to be deployed after it. If you commit service by
   service and deploy each after its own commit, note the time of each and give `"committed_at": {"coordinator": "...", "observer": "..."}`: a time for every
   staged service and no other (`COMMITTED_AT_SERVICES`). Each deployment is then compared with its own commit. [Round 23] Not at compliance-commission and portal: their

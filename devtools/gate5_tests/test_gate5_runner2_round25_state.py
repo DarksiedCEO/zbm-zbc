@@ -121,12 +121,56 @@ class FromTheList(seven.Base):
             ev = self.walk_with(copy_of)
             self.assertIsNone(self.close("capacity", ev))
             self.assertNotIn("deploy_once_more", self.screen)
+            for text in (self.screen, self.chain()[-1]["note"]):  # round 26 (CF1): on the screen and in the record, whichever of the two it was
+                self.assertRegex(text, "LOOK at [a-z, ]*coordinator[a-z, ]* of control-activation")
+
+    def test_a_deployment_of_before_the_commit(self):
+        """Round 26, rt-counterfeit CF1: the observer was deployed after the begin and before the commit, and its time was copied: exactly, in whole seconds, or for itself alone. Never a silent PASS."""
+        step, own = "control-activation", {}
+
+        def early():
+            began = next(r["at"] for r in self.chain() if (r["step"], r["status"]) == (step, "UNKNOWN"))
+            return sr.stamp(dt.datetime.fromisoformat(began) + dt.timedelta(seconds=3))[:19] + ".412000Z"
+
+        def typed(how):
+            def times(ev):
+                own["at"], true = early(), ev["committed_at"]
+                self.assertLess(own["at"], true)
+                return {"true": true, "exact": own["at"], "second": own["at"][:19] + "Z", "each": {"coordinator": true, "observer": own["at"][:19] + "Z"}}[how]
+            return times
+        for how, want in (("true", "NOT_DEPLOYED_SINCE:control-activation:observer"), ("exact", None), ("second", None), ("each", None)):
+            rs.restart(self)
+            ev = self.walk_with(typed(how))
+            o22.service(ev["end_state_export"], "observer")["latestDeployment"].update(id="00000000-0000-4000-8000-00000000abcd", at=own["at"])
+            self.assertEqual(self.close("capacity", ev), want, how)
+            if want is None:
+                for text in (self.screen, self.chain()[-1]["note"]):
+                    self.assertRegex(text, "LOOK at [a-z, ]*observer of control-activation", how)
+                self.assertIn("rolled back", self.screen)
+
+    def test_the_same_second_is_asked_at_the_close(self):
+        """CF2: where the close file shows the deployment, an exact copy refuses; the same second may be an honest commit: the services are named before the question."""
+        step = "closed-configuration"
+        self.up_to(step)
+        self.assertIsNone(self.begin(step, self.files(step)))
+        ev = self.close_file(step)
+        at = o22.service(ev["converged_export"], "legal")["latestDeployment"]["at"]
+        self.assertIsNone(self.close(step, {**ev, "committed_at": at[:19] + "Z"} if at[20:26] != "000000" else ev))
+        self.assertIn("in_the_same_second_railway_made_the_deployment_of", self.screen)
+        self.assertIn("legal", self.screen.split("in_the_same_second_railway_made_the_deployment_of")[1][:200])
+        self.assertIn("rolled back", self.screen)
+
+    def test_the_comparison(self):
+        for given, made, want in (("2026-12-28T10:00:05Z", "2026-12-28T10:00:05.000000Z", "exact"), ("2026-12-28T02:00:05-08:00", "2026-12-28T10:00:05.412000Z", "second"),
+                                  ("2026-12-28T10:00:05.100000Z", "2026-12-28T10:00:05.412000Z", None), ("2026-12-28T10:00:05.412Z", "2026-12-28T10:00:05Z", "second"),
+                                  ("2026-12-28T10:00:06Z", "2026-12-28T10:00:05.999000Z", None)):
+            self.assertEqual(sr.same_moment(given, made), want, (given, made))
 
     def test_the_operator_is_told_what_the_runner_cannot_know(self):
         ev = self.walk_with(lambda ev: max(self.at("coordinator"), self.at("observer")))
         self.assertIsNone(self.close("capacity", ev))
         self.assertIn("LOOK at ", self.screen)
-        self.assertIn("of control-activation: committed_at of this step was copied", self.screen)
+        self.assertIn("of control-activation: committed_at of this step is the time of a deployment, to the second", self.screen)
         self.assertIn("deploy only that one once more", self.screen)
 
     def test_a_deployment_of_before_the_step_still_refuses(self):

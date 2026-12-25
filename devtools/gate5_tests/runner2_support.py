@@ -1486,8 +1486,23 @@ def records_of(run):
     return out
 
 
-def on_the_screen(e, before, after):
-    """The rules for every refusal that is printed. None, or what is wrong. before, after: records_of the run."""
+def beside_records(run):
+    """What a command can write beside its records (round 26, INQ-2, CF4): the doubt files of the run, the claims of its evidence, and its one-time latches."""
+    if run is None:
+        return set()
+    out = {f.name for f in Path(run).glob("guard-doubt-*.json")}
+    try:
+        run_id = _json.loads((Path(run) / "manifest.json").read_text())["run_id"]
+        for f in sr.registry_dir().iterdir() if sr.registry_dir().is_dir() else ():
+            if not f.name.startswith(".") and run_id in f.read_text():
+                out.add("claim " + f.name)
+    except (ValueError, OSError, KeyError, TypeError):
+        return out
+    return out | {"latch " + k for k, v in getattr(sr.KEYSTORE, "onetime", {}).items() if v == run_id}
+
+
+def on_the_screen(e, before, after, more=frozenset()):
+    """The rules for every refusal that is printed. None, or what is wrong. before, after: records_of the run. more: what is new beside its records."""
     code, c = str(e), sr.credential_plan
     word = code.split(":")[0]
     lines = c.screen(code, getattr(e, "more", ()), getattr(e, "stands", None))
@@ -1511,6 +1526,8 @@ def on_the_screen(e, before, after):
         return "%s is no answer and speaks of damage: %s" % (code, words)
     if ALONE[0] and stands == c.STANDS["nothing"] and [x for x in after if x not in before and x[1] in ("UNKNOWN", "PASS")]:
         return "%s says that nothing was recorded, and %s are new" % (code, [x for x in after if x not in before])
+    if ALONE[0] and stands == c.STANDS["nothing"] and more:
+        return "%s says that nothing was recorded, and %s are new" % (code, sorted(more))
     if stands in (c.STANDS["begun"], c.STANDS["closed"]) and ALONE[0] and before == after:
         return "%s says that the step is begun or closed, and no record is new" % code
     return None
@@ -1520,11 +1537,11 @@ def _watched(command, run_of_call):
     @functools.wraps(command)
     def go(*a, **k):
         run = run_of_call(*a, **k)
-        before = records_of(run)
+        before, beside = records_of(run), beside_records(run)
         try:
             return command(*a, **k)
         except sr.Refused as e:
-            wrong = on_the_screen(e, before, records_of(run))
+            wrong = on_the_screen(e, before, records_of(run), beside_records(run) - beside)
             if wrong:
                 raise AssertionError(wrong) from e
             raise
