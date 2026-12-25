@@ -146,6 +146,17 @@ CONTROL = {"request_id": "ctl-1", "result": "pass", "tested_at": "2026-10-30T12:
            "evidence": [{"kind": "report", "ref": "r-1", "sha256": "a" * 64}]}
 
 
+@pytest.mark.parametrize("control", ["C-01", "C-03", "C-06", "C-99"])
+def test_a_control_result_is_refused_by_the_callers_name_before_anything_else(control):
+    """Red team P16: only the owner check behind the route refused it, and an unknown control answered 404."""
+    h = harness()
+    h.svc.owner_caller = lambda cid: "audit_desk"
+    before = len(h.ledger.events)
+    r = h.post(f"/compliance/v1/controls/{control}/results", CONTROL, caller="audit_desk")
+    assert r.status_code == 403 and r.json()["detail"] == "this caller is not authorized for this route"
+    assert len(h.ledger.events) == before
+
+
 def test_audit_desk_reaches_nothing_else():
     h = harness()
     own = {ASK, "/compliance/v1/audit-desk/clients/{client_id}/activation"}

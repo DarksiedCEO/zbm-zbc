@@ -290,16 +290,18 @@ def create_app(service: ComplianceService, settings: config_mod.Settings) -> Fas
     app.state.service = service
     svc = service
 
+    def named_caller(token: Optional[str], allowed: tuple[str, ...] = ()) -> str:
+        """Who asks. ``allowed`` empty: any caller except the narrow ones, which reach only routes that name them."""
+        name = callers.identify(token)
+        if name is None:
+            raise Forbidden("caller token missing or not recognised")
+        if name not in allowed if allowed else name in NARROW_CALLERS:
+            raise Forbidden("this caller is not authorized for this route")
+        return name
+
     def caller(*allowed: str) -> Callable:
         def dep(x_compliance_caller_token: Optional[str] = Header(default=None)) -> str:
-            name = callers.identify(x_compliance_caller_token)
-            if name is None:
-                raise Forbidden("caller token missing or not recognised")
-            if allowed and name not in allowed:
-                raise Forbidden("this caller is not authorized for this route")
-            if not allowed and name in NARROW_CALLERS:
-                raise Forbidden("this caller is not authorized for this route")
-            return name
+            return named_caller(x_compliance_caller_token, allowed)
         return dep
 
     def andre(route: str) -> Callable:
@@ -533,6 +535,8 @@ def create_app(service: ComplianceService, settings: config_mod.Settings) -> Fas
         """RTM-11: who may push this control's result, checked BEFORE the body is validated."""
         if not re.fullmatch(r"C-[0-9]{2,3}", control_id):
             raise Invalid("control id format")
+        if callers.identify(request.headers.get(CALLER_HEADER)) in NARROW_CALLERS:
+            raise Forbidden("this caller is not authorized for this route")     # nor learns which controls exist
         owner = svc.owner_caller(control_id)
         if owner == "andre":
             try:
@@ -541,10 +545,7 @@ def create_app(service: ComplianceService, settings: config_mod.Settings) -> Fas
                 svc.founder_refused(f"controls/{control_id}/results", exc.reason)
                 raise
             return "andre"
-        who = callers.identify(request.headers.get(CALLER_HEADER))
-        if who is None:
-            raise Forbidden("caller token missing or not recognised")
-        return who
+        return named_caller(request.headers.get(CALLER_HEADER))
 
     @app.post("/compliance/v1/controls/{control_id}/results", dependencies=auth)
     def control_result(control_id: str, who: str = Depends(control_pusher),
