@@ -142,10 +142,11 @@ def test_the_memory_limit_ends_it():
 
 
 def test_a_kill_switch_ends_it_in_the_middle():
-    began = time.monotonic()
+    looks = []
 
     def guard():
-        if time.monotonic() - began > 1:
+        looks.append(1)
+        if len(looks) == 8:
             raise Killed("RENDER")
     with pytest.raises(Killed):
         RENDERER.render(HOME + "/", b"<script>while (true) {}</script>", {}, nothing, guard, 1000, 60.0)

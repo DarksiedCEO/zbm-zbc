@@ -56,6 +56,9 @@ CREATE TABLE IF NOT EXISTS template(
 CREATE TABLE IF NOT EXISTS pattern(
   crawl TEXT NOT NULL, name TEXT NOT NULL, dry INTEGER NOT NULL DEFAULT 0, wet INTEGER NOT NULL DEFAULT 0,
   closed INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(crawl, name)) STRICT;
+CREATE TABLE IF NOT EXISTS site(
+  id TEXT PRIMARY KEY, seed TEXT NOT NULL, hosts TEXT NOT NULL, config TEXT NOT NULL, every_s INTEGER NOT NULL,
+  next_at REAL NOT NULL, running TEXT, last_complete TEXT) STRICT;
 CREATE TABLE IF NOT EXISTS echo(
   crawl TEXT NOT NULL, name TEXT NOT NULL, key TEXT NOT NULL, PRIMARY KEY(crawl, name, key)) STRICT, WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS url_pattern ON url(crawl, pattern, state);
@@ -71,6 +74,7 @@ CREATE TABLE IF NOT EXISTS batch(
 """
 CHECK_PRIORITY = 100_000           # external links and assets wait for the pages
 SITEMAP_ONLY = 50_000              # listed but not (yet) linked: after everything reachable by clicks
+BRED = 60_000                      # found only through pages of its own address pattern
 _LEAF = ("url", "kind", "state", "reason", "status", "outcome", "fetched_at", "redirect_to", "raw_sha", "rendered_sha",
          "extract_sha", "rendered_extract_sha", "checked_at")
 _RESULT = frozenset("status headers ms ttfb_ms second sitemap wire_bytes fetched_at outcome redirect_to raw_sha "
@@ -112,6 +116,8 @@ class Found:
             return -1
         if self.kind in ("CHECK", "LOOK"):
             return CHECK_PRIORITY
+        if self.bred and not self.in_sitemap:          # what may be a trap comes after all that is vouched for
+            return BRED + (self.depth or 0)
         return SITEMAP_ONLY if self.depth is None else self.depth
 
 
@@ -259,7 +265,7 @@ class TenantStore(Db):
             con.execute("UPDATE url SET depth=?, priority=min(priority, ?), found_on=coalesce(found_on, ?)"
                         " WHERE crawl=? AND key=?", (f.depth, f.priority, f.found_on, *where))
         if not f.bred:                             # an ordinary page vouches for it
-            con.execute("UPDATE url SET bred=0 WHERE crawl=? AND key=? AND bred=1", where)
+            con.execute("UPDATE url SET bred=0, priority=? WHERE crawl=? AND key=? AND bred=1", (f.priority, *where))
         if f.kind == "PAGE" and old["kind"] == "CHECK" and old["state"] == "QUEUED":
             con.execute("UPDATE url SET kind='PAGE', priority=? WHERE crawl=? AND key=?", (f.priority, *where))
         trap = old["state"] == "SKIPPED" and old["reason"] != "ROBOTS"

@@ -91,3 +91,13 @@ def test_the_ceiling_holds_when_no_rule_sees_the_trap(rig, site):
     site["/robots.txt"], site["/sitemap.xml"] = "", (404, {}, "")
     crawl, state = rig.go(max_pages=60)
     assert state == "BUDGET" and len(site.paths()) == 60 and rig.store.crawl(crawl)["stopped_by"] == "max_pages"
+
+
+def test_pages_only_the_sitemap_names_come_before_what_may_be_a_trap(rig, site):
+    site["/sitemap.xml"] = "<urlset>" + "".join(f"<url><loc>{HOME}/only{i}</loc></url>" for i in range(5)) + "</urlset>"
+    site["/"] = link("/visit-0/?sid=1")
+    site["/visit-0/"] = endless("", TRAPS["session"])
+    for i in range(5):
+        site[f"/only{i}"] = prose(i)
+    rig.go(max_pages=12)
+    assert all(f"/only{i}" in site.paths() for i in range(5))

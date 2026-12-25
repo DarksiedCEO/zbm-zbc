@@ -20,6 +20,7 @@ import shutil
 import signal
 import subprocess
 import tempfile
+import threading
 import time
 from collections import Counter
 from collections.abc import Callable
@@ -118,6 +119,7 @@ class Renderer:
     def __init__(self, chrome: str = CHROME, memory: int = 1536 * 1024 ** 2,
                  agent: str = "Mozilla/5.0 (compatible; ZBM-SEO-Audit/0.1)"):
         self.chrome, self.memory, self.agent = chrome, memory, agent
+        self.one = threading.Lock()                    # one browser at a time, however many crawls want one
         if not (shutil.which(chrome) and shutil.which("unshare")):
             raise RendererUnavailable("Chrome or unshare is missing")
         test = subprocess.run([*_box(), "true"], capture_output=True, timeout=30)
@@ -126,6 +128,11 @@ class Renderer:
 
     def render(self, url: str, body: bytes, headers: dict, fetch: Callable[..., Answer], guard: Callable[[], None],
                max_bytes: int, deadline_s: float = 45.0) -> Rendered:
+        with self.one:
+            return self._render(url, body, headers, fetch, guard, max_bytes, deadline_s)
+
+    def _render(self, url: str, body: bytes, headers: dict, fetch: Callable[..., Answer], guard: Callable[[], None],
+                max_bytes: int, deadline_s: float) -> Rendered:
         profile = tempfile.mkdtemp(prefix="arachne-chrome-")
         if os.geteuid() == 0:
             os.chown(profile, int(NOBODY), int(NOBODY))

@@ -137,6 +137,16 @@ def test_the_command_line_crawls_a_test_site_and_exports_it(site, tmp_path):
     assert code == 3 and json.loads(out)["state"] == "KILLED"
 
 
+def test_the_schedule_from_the_command_line(tmp_path, monkeypatch, capsys):
+    monkeypatch.delenv("LEDGER_SERVICE_URL", raising=False)
+    base = ("--data", tmp_path / "d", "--tenant", "acme")
+    code, out = say("site-add", *base, "--seed", HOME + "/", "--every-hours", 24, "--config", '{"max_pages": 9}')
+    site = json.loads(out)
+    assert code == 0 and (site["id"], site["every_s"]) == ("shop.test", 86400) and '"max_pages": 9' in site["config"]
+    assert say("site-remove", *base, "--site", "shop.test") == (0, "")
+    assert say("run", "--data", tmp_path / "d")[0] == 2 and "ledger" in capsys.readouterr().err
+
+
 def test_a_real_crawl_without_the_ledger_is_refused_before_anything_is_opened(tmp_path, monkeypatch, capsys):
     monkeypatch.delenv("LEDGER_SERVICE_URL", raising=False)
     code, _ = say("crawl", "--data", tmp_path / "d", "--tenant", "acme", "--seed", "http://example.com/")

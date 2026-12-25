@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import codecs
 import hashlib
+import json
 import re
 from html.parser import HTMLParser
 from urllib.parse import urlsplit
@@ -14,12 +15,16 @@ from urllib.parse import urlsplit
 from arachne.urls import BadUrl, absolute, parse
 from primitives.parse import MAX_JSONLD_BLOCKS, MAX_JSONLD_BYTES, validate_jsonld
 
+BLOCKS_MAX, OFFERS_MAX, NODES_MAX = 4_000, 200, 5_000
 LINKS_MAX, IMAGES_MAX, SMALL_MAX, FORMS_MAX, FIELDS_MAX = 20_000, 5_000, 1_000, 100, 100
 TEXT_MAX, SHORT = 200_000, 500
 BLOCKS = frozenset(
     "address article aside blockquote body br button caption dd details div dl dt fieldset figcaption figure "
     "footer form h1 h2 h3 h4 h5 h6 header hr html iframe img input label legend li main nav ol option p "
     "pre section select summary table tbody td textarea tfoot th thead title tr ul video".split())
+INSIDE_A_BLOCK = frozenset("br iframe img input label option select textarea video".split())    # these do not end one
+KINDS = {"li": "list_item", "td": "table_cell", "th": "table_cell", "button": "button", "dt": "list_item",
+         "dd": "list_item"} | dict.fromkeys(("h1", "h2", "h3", "h4", "h5", "h6"), "heading")
 HEADINGS = ("h1", "h2", "h3", "h4", "h5", "h6")
 SILENT = ("script", "style", "noscript", "template", "svg")
 IN_HEAD = frozenset("html head title meta link script style noscript base template".split())
@@ -30,6 +35,14 @@ ROLES = {"navigation": "navigation", "banner": "header", "contentinfo": "footer"
 VOID = frozenset("area base br col embed hr img input link meta source track wbr".split())
 MICRODATA = ("name", "telephone", "streetaddress", "addresslocality", "addressregion", "postalcode", "address")
 UNSAFE = re.compile(r"log-?out|sign-?out|delete|remove|unsubscribe|cancel|destroy|checkout|cart|purchase|order", re.I)
+PRICE = ("price", "pricecurrency")
+STATES = ("A[LKZR]|C[AOT]|D[CE]|FL|GA|HI|I[DLNA]|K[SY]|LA|M[EDAINSOT]|N[EVHJMYCD]|O[HKR]|PA|RI|S[CD]|T[NX]|UT|V[TA]|"
+          "W[AVIY]")
+POSTAL = rf",? (?:{STATES}),? \d{{5}}(?:-\d{{4}})?(?!\d)"
+ADDRESS = re.compile(r"(?<![\d.$-])\d{1,6}[A-Za-z]?,? [A-Z0-9][^|<>]{3,90}?" + POSTAL)
+TOWN = re.compile(r"[A-Z][A-Za-z .'-]{1,40}" + POSTAL)
+COPYRIGHT = re.compile(r"(?:\u00a9|\(c\)|copyright)[\s\u00a9]*(?:\d{4}(?:\s*[-\u2013]\s*\d{4})?)?[\s,]*(?:by\s+)?"
+                       r"([^.|\u00b7\u2022]{2,80})", re.I)
 PHONE = re.compile(r"(?<![\d.\-/])(?:\+?1[ .\-]?)?(?:\(\d{3}\) ?|\d{3}[ .\-])\d{3}[ .\-]\d{4}(?![\d\-])")
 ENCODINGS = frozenset("utf-8 utf-16-le utf-16-be utf-16 cp1250 cp1251 cp1252 cp1253 cp1254 cp1255 cp1256 cp1257 cp1258 "
                       "cp874 cp866 iso8859-2 iso8859-3 iso8859-4 iso8859-5 iso8859-6 iso8859-7 iso8859-8 iso8859-10 "
@@ -103,6 +116,12 @@ class _Page(HTMLParser):
         self.ld: list[str] | None = None
         self.places: list[list] = []                   # [tag, place, how many of that tag are open inside]
         self.times: list[str] = []
+        self.blocks: list[dict] = []
+        self.now: list[str] = []                       # the text of the block that is open
+        self.kinds: list[str] = []                     # list item, cell, heading ... that is open, innermost last
+        self.path: list[tuple[int, str]] = []          # the headings this place stands under
+        self.tables: list[list[int]] = []              # row and column of each open table
+        self.prices: list[tuple[str, str]] = []
 
     # -------------------------------------------------------------------------------------------- open and close
 
@@ -115,6 +134,9 @@ class _Page(HTMLParser):
             return
         if tag in BLOCKS:
             self.handle_data(" ")
+            if tag not in INSIDE_A_BLOCK:
+                self._block()
+        self._table(tag)
         self._enter(tag, a)
         if "svg" not in self.silent:
             self._skeleton(tag, a)
@@ -124,8 +146,12 @@ class _Page(HTMLParser):
             elif tag in HEADINGS:
                 self._close_heading()
                 self.heading = {"level": int(tag[1]), "text": [], "alt": []}
+        if tag in KINDS and len(self.kinds) < 200:
+            self.kinds.append(tag)
         if tag in SILENT:
             self.silent.append(tag)
+        if (a.get("itemprop") or "").lower() in PRICE and a.get("content") and len(self.prices) < OFFERS_MAX:
+            self.prices.append((a["itemprop"].lower(), _clean(a["content"], 60)))
         name = (a.get("itemprop") or "").lower()
         if name in MICRODATA and len(self.props) < SMALL_MAX:
             if a.get("content") is not None:
@@ -138,7 +164,34 @@ class _Page(HTMLParser):
         if tag == "svg":
             self.handle_endtag(tag)
 
+    def _table(self, tag: str) -> None:
+        if tag == "table" and len(self.tables) < 20:
+            self.tables.append([0, 0])
+        elif self.tables and tag == "tr":
+            self.tables[-1] = [self.tables[-1][0] + 1, 0]
+        elif self.tables and tag in ("td", "th"):
+            self.tables[-1][1] += 1
+
+    def _block(self) -> None:
+        """Ends the open block: its text, what it is, the headings it stands under, the part of the page it is in."""
+        text, self.now = _clean("".join(self.now), 5_000), []
+        if not text or len(self.blocks) >= BLOCKS_MAX:
+            return
+        kind = KINDS[self.kinds[-1]] if self.kinds else "text"
+        cell = self.tables[-1] if self.tables and kind == "table_cell" else [None, None]
+        self.blocks.append({"kind": kind, "heading_path": [t for _, t in self.path], "row": cell[0], "column": cell[1],
+                            "place": self.places[-1][1] if self.places else "unknown", "text": text})
+        if kind == "heading":
+            level = int(self.kinds[-1][1])
+            self.path = [*[p for p in self.path if p[0] < level], (level, text[:200])]
+
     def handle_endtag(self, tag: str) -> None:
+        if tag in BLOCKS and tag not in INSIDE_A_BLOCK and not self.silent:
+            self._block()
+        if tag in self.kinds:
+            del self.kinds[len(self.kinds) - 1 - self.kinds[::-1].index(tag):]
+        if tag == "table" and self.tables:
+            self.tables.pop()
         if self.places and self.places[-1][0] == tag:
             self.places[-1][2] -= 1
             if self.places[-1][2] == 0:
@@ -174,6 +227,7 @@ class _Page(HTMLParser):
             self.title.append(data[:2000])
         elif not self.silent:
             if self.size < TEXT_MAX and self.body:
+                self.now.append(data[:TEXT_MAX - self.size])
                 self.text.append(data[:TEXT_MAX - self.size])
                 self.size += len(data)
             for part in (self.link, self.heading):
@@ -184,6 +238,7 @@ class _Page(HTMLParser):
 
     def finish(self) -> None:
         """What was never closed still counts: a browser shows it too."""
+        self._block()
         self._close_link()
         self._close_heading()
         if self.title is not None:
@@ -329,7 +384,8 @@ def _links(page: _Page, base: str) -> tuple[list[dict], list[dict], int, int, in
         scheme = href.split(":", 1)[0].lower() if ":" in href else ""
         if scheme == "tel":
             number = re.sub(r"[^\d+]", "", href[4:].split(";")[0])
-            tels.append({"href": href[:200], "number": number[:1] + number[1:].replace("+", ""), "text": text})
+            tels.append({"href": href[:200], "number": number[:1] + number[1:].replace("+", ""), "text": text,
+                         "place": raw["place"]})
         elif scheme in ("mailto", "sms", "javascript", "data", "about", "blob", "whatsapp", "fax", "callto"):
             mails += scheme == "mailto"
             other += scheme != "mailto"
@@ -369,30 +425,86 @@ def _link_header(value: str, base: str) -> list[dict]:
     return out
 
 
-def _nap(page: _Page, jsonld: list[dict], tels: list[dict], text: str) -> dict:
-    phones, addresses, names = {}, {}, {}
+def _nap(page: _Page, jsonld: list[dict], tels: list[dict], site_names: list[str]) -> dict:
+    """Every name, address and phone number as it stands on the page, with where it stands. Which one is right, and
+    whether two that differ are the same business, is for the reader of the record."""
+    out: dict[str, dict[tuple[str, str, str], None]] = {"phones": {}, "addresses": {}, "names": {}}
+
+    def add(into: str, value: str | None, source: str, place: str = "unknown") -> None:
+        if value and len(out[into]) < 100:
+            out[into].setdefault((_clean(value, 200), source, place))
     for block in jsonld:
         for node in block["nodes"]:
             p = node["props"]
             place = ", ".join(p[k] for k in ("street_address", "locality", "region", "postal_code") if p[k])
-            for into, value in ((phones, p["telephone"]), (addresses, place), (names, p["name"])):
-                if value:
-                    into.setdefault(value, "jsonld")
+            add("phones", p["telephone"], "jsonld", "structured_data")
+            add("addresses", place, "jsonld", "structured_data")
+            add("names", p["name"], "jsonld", "structured_data")
     for tel in tels:
-        if tel["number"]:
-            phones.setdefault(tel["number"], "tel")
-    parts = {}
+        add("phones", tel["number"], "tel", tel["place"])
+    parts: dict[str, str] = {}
     for name, value in page.props:
-        if value and name in ("telephone", "name"):
-            (phones if name == "telephone" else names).setdefault(value, "microdata")
+        if name in ("telephone", "name"):
+            add("phones" if name == "telephone" else "names", value, "microdata")
         elif value:
             parts.setdefault(name, value)
-    if place := ", ".join(parts[k] for k in MICRODATA[2:6] if k in parts) or parts.get("address"):
-        addresses.setdefault(place, "microdata")
-    for number in PHONE.findall(text)[:50]:
-        phones.setdefault(number, "text")
-    return {k: [{"value": v, "source": s} for v, s in list(found.items())[:50]]
-            for k, found in (("phones", phones), ("addresses", addresses), ("names", names))}
+    add("addresses", ", ".join(parts[k] for k in MICRODATA[2:6] if k in parts) or parts.get("address"), "microdata")
+    for name in site_names:
+        add("names", name, "site_name")
+    before = ""
+    for block in page.blocks:
+        text, where = block["text"], block["place"]
+        for number in PHONE.findall(text)[:20]:
+            add("phones", number, "text", where)
+        if m := COPYRIGHT.search(text):
+            add("names", re.split(r"\s+all rights", m.group(1), flags=re.I)[0].strip(" ,-"), "copyright", where)
+        found = [(m.start(), m.group()) for m in ADDRESS.finditer(text)][:20]
+        if not found and TOWN.match(text) and re.match(r"\d{1,6}[A-Za-z]? [A-Z]", before):
+            found = [(0, f"{before}, {TOWN.match(text).group()}")]             # street and town in lines of their own
+            before = ""
+        for at, address in found:
+            add("addresses", address, "text", where)
+            named = text[:at].strip(" ,:|-") or before
+            if 1 < len(named) <= 80 and not re.search(r"\d{3}", named):
+                add("names", named, "beside_address", where)
+        before = text
+    return {k: [{"value": v, "source": s, "place": p} for v, s, p in found] for k, found in out.items()}
+
+
+def _offers(page: _Page) -> list[dict]:
+    """What the page's structured data says something costs, in its own spelling: the page's claim, not a price."""
+    out: list[dict] = []
+
+    def text(v: object) -> str | None:
+        return _clean(v, 300) if isinstance(v, str) else None
+    for block in page.jsonld:
+        try:
+            todo = [(json.loads(block, parse_float=str, parse_int=str), None)]
+        except (ValueError, RecursionError):
+            continue
+        seen = 0
+        while todo and seen < NODES_MAX and len(out) < OFFERS_MAX:
+            node, item = todo.pop(0)
+            seen += 1
+            if isinstance(node, list):
+                todo = [*((x, item) for x in node[:500]), *todo]
+            elif isinstance(node, dict):
+                spec = node.get("priceSpecification")
+                spec = spec[0] if isinstance(spec, list) and spec else spec
+                spec = spec if isinstance(spec, dict) else {}
+                named = {k: text(node.get(k)) or text(spec.get(k)) for k in ("price", "lowPrice", "highPrice")}
+                if any(named.values()):
+                    out.append({"item": item, "name": text(node.get("name")), **named, "source": "jsonld",
+                                "currency": text(node.get("priceCurrency")) or text(spec.get("priceCurrency")),
+                                "period": text(spec.get("unitText")) or text(spec.get("billingDuration")),
+                                "availability": text(node.get("availability"))})
+                inner = [(v, text(node.get("name")) or item) for k, v in node.items() if isinstance(v, (dict, list))
+                         and k != "priceSpecification"]
+                todo = [*inner, *todo]
+    currency = next((v for k, v in page.prices if k == "pricecurrency"), None)
+    out += [{"item": None, "name": None, "price": v, "lowPrice": None, "highPrice": None, "currency": currency,
+             "period": None, "availability": None, "source": "microdata"} for k, v in page.prices if k == "price"]
+    return out[:OFFERS_MAX]
 
 
 def _refresh(metas: list[dict], header: str, base: str) -> dict | None:
@@ -453,7 +565,8 @@ def extract(body: bytes, url: str, headers: dict) -> dict:
         "images_total": page.images_total, "scripts": page.scripts,
         "assets": list(dict.fromkeys(u for h in page.assets if (u := _web(base, h)))),
         "forms": [_form(f, base) for f in page.forms], "jsonld": jsonld, "jsonld_raw_count": page.jsonld_count,
-        "nap": _nap(page, jsonld, tels, text), "meta_refresh": refresh, "viewport": "viewport" in metas,
+        "nap": _nap(page, jsonld, tels, metas.get("og:site_name", [])[:3]), "offers": _offers(page),
+        "blocks": page.blocks, "meta_refresh": refresh, "viewport": "viewport" in metas,
         "page_date": next((_clean(d, 40) for d in [*metas.get("article:published_time", []), *page.times] if d), None),
         "text": text, "text_length": len(text), "words": len(text.split()),
         "text_sha256": hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest(), "encoding": encoding,

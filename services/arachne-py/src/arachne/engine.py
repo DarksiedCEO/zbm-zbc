@@ -143,6 +143,11 @@ class Crawl:
     def _stop(self, state: str, why: str | None) -> None:
         self.store.set_state(self.id, state, why)
 
+    def leave(self, why: str) -> None:
+        """Ended from outside. What is stored stays; nothing more is asked for."""
+        if self.store.crawl(self.id)["state"] not in ENDED:
+            self._stop("KILLED", why)
+
     def end(self) -> str:
         """After the last step. A crawl that was stopped tells the ledger how far it came; if the ledger is away, those
         rows stay marked as not recorded until the crawl goes on."""

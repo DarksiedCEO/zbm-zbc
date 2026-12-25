@@ -6,7 +6,7 @@ instruction**. Read through `arachne.reader.Reader`, or the command line; never 
 
 ```bash
 cd services/arachne-py/src
-python -m arachne crawl  --data DIR --tenant T --seed URL [--loopback-test HOST=PORT ...] [--max-pages N] [--delay S] [--render] [--check-external] [--check-assets] [--previous ID] [--host NAME ...]
+python -m arachne crawl  --data DIR --tenant T --seed URL [--loopback-test HOST=PORT ...] [--max-pages N] [--delay S] [--render] [--check-external] [--check-assets] [--previous ID] [--host NAME ...] [--config JSON]
 python -m arachne crawl  --data DIR --tenant T --crawl ID [...]      # go on with a stopped crawl
 python -m arachne export --data DIR --tenant T --crawl ID --what pages|links|changes|summary|links-feed      # JSON lines
 ```
@@ -18,6 +18,9 @@ r.crawls(); r.summary(crawl_id); r.pages(crawl_id); r.page(crawl_id, url); r.lin
 r.changes(crawl_id); r.raw(crawl_id, url) -> bytes; r.rendered(crawl_id, url) -> bytes | None; r.verify(crawl_id)  # [faults]
 r.links_feed(crawl_id)
 ```
+
+`--config '{"own_site_consent": {"site": "shop.test", "reference": "bench-0001", "recorded_at": "2026-12-24T00:00:00Z"}}'`
+turns the second look on. Schedule: `site-add`, `sites`, `site-remove`, `run`.
 
 ## Local test sites (benchmark)
 `--loopback-test shop.test=8123` makes the name `shop.test` mean `http://shop.test/` served on `127.0.0.1:8123`.
@@ -61,11 +64,15 @@ Seed with `http://shop.test/`. `--delay 0` is accepted with `--loopback-test` on
 images inside the link; `place` = `content`, `navigation`, `header`, `footer`, `sidebar`, `comment`, `unknown`, from
 landmarks only),
 `links_total` (counted even past the cap of 20,000), `links_unreadable`, `links_other` (javascript:, sms: and
-the like), `tel` [{href, number, text}] (`number` = digits with a leading +, "" for an empty `tel:`; `text` = the words shown), `mailto_count`,
+the like), `tel` [{href, number, text, place}] (`number` = digits with a leading +, "" for an empty `tel:`; `text` = the words shown), `mailto_count`,
 `images` [{url, alt}] (alt null = attribute missing, "" = empty), `images_total`, `scripts`, `assets` [url],
 `forms` [{action, action_kind, method, fields:[{name, type}], password, check}] (never sent; `action_kind` is `http`, `same_page`, `javascript`, `mailto` or `other`, and `action` is kept as written when it is not a web address), `jsonld` (certified rule table's result),
-`jsonld_raw_count`, `nap` {phones, addresses, names}, each [{value, source}] (source `jsonld`, `tel`, `microdata`, `text`; `text` finds
-North American numbers only), `meta_refresh` {seconds, url},
+`jsonld_raw_count`, `nap` {phones, addresses, names}, each [{value, source, place}] (`place` as for links, or `structured_data`): every one as it stands on the page, unjudged. Sources
+`jsonld`, `tel`, `microdata`, `text` (North American numbers and US addresses only) and for names also `site_name`
+(og:site_name), `copyright`, `beside_address`; a name that only stands in a sentence is not found.
+`offers` [{item, name, price, lowPrice, highPrice, currency, period, availability, source}] (from JSON-LD and microdata,
+as written; the page's claim), `blocks` [{kind, heading_path, row, column, place, text}] (the visible text in page order;
+kind `text`, `heading`, `list_item`, `table_cell`, `button`; `heading_path` = the headings it stands under), `meta_refresh` {seconds, url},
 `viewport`, `page_date` (`article:published_time` or the first `<time datetime>`, as written, else null), `text` (visible, at most 200,000 characters), `text_length`, `words`, `text_sha256`, `encoding`,
 `encoding_source` (`bom`, `header`, `meta`, `default`), `replaced_chars`, `indexable`, `index_blockers` (`NOINDEX_META`, `NOINDEX_HEADER`, `CANONICAL_ELSEWHERE`; from the page alone, not its status), `errors`.
 Mail addresses are counted, not kept.
@@ -112,7 +119,8 @@ missing from such a pattern says nothing), `urls_dropped`, `requests`, `requests
 **Absence is a finding only when `complete` is true.**
 
 ## Changes
-- `links[].place` and `alt`, `links_feed`, `checked_at`, `lastmod`, `page_date`, `links_other`, the pace, `closed_patterns`, `TRAP_PATTERN`: added on Dec 24
+- `links[].place` and `alt`, `links_feed`, `checked_at`, `lastmod`, `page_date`, `links_other`, the pace, `closed_patterns`, `TRAP_PATTERN`, `blocks`, `offers`,
+  `nap[].place` and more name sources, `tel[].place`: added on Dec 24
   after v2 was announced; nothing announced was changed or removed.
 - **v2** (Dec 24, 2026, before any code read v1; from the benchmark engineer's eight gaps): records for canonical,
   hreflang and GET-form targets, `found_by`; `forms[].action_kind` and `check`; `tel` is now a list of objects;

@@ -14,7 +14,7 @@ from pathlib import Path
 
 SERVICE = Path(__file__).resolve().parents[1]
 LIMIT_S = 400
-# source file -> (tests that must notice, [(as written, as broken), ...])
+# source file (a trailing space: the same file, other tests) -> (tests that must notice, [(as written, as broken)])
 MUTANTS: dict[str, tuple[list[str], list[tuple[str, str]]]] = {
     "urls": (["test_urls.py"], [
         ('port in (None, 443 if scheme == "https" else 80)', "port is None"),
@@ -113,7 +113,7 @@ MUTANTS: dict[str, tuple[list[str], list[tuple[str, str]]]] = {
         ("if row[\"read_attempts\"] > READ_TRIES:", "if False:"),
         ("chain >= self.config.chain_max", "False"),
         ("same >= self.config.same_max", "False"),
-        ("inside and urls.repeats(url.path)", "False"),
+        ("urls.repeats(url.path)", "False"),
         ("chain = row[\"chain\"] + 1 if copy else 0", "chain = row[\"chain\"] + 1"),
         ("if self._probed() else 0", ""),
         ('skip="HOPS" if row["hops"] >= self.config.max_hops else None', "skip=None"),
@@ -134,6 +134,57 @@ MUTANTS: dict[str, tuple[list[str], list[tuple[str, str]]]] = {
         ('return self._stop("WAITING_LEDGER", "ledger")\n        if state', "pass\n        if state"),
         ('todo.append(to) if cost else todo.appendleft(to)', "todo.append(to)"),
         ("steps, cost = self._steps(rows[key])", "steps, cost = self._steps(rows[key])[0], 1"),
+    ]),
+    "engine ": (["test_patterns.py"], [
+        ("trap = None if others else", "trap ="),
+        ("copy = not others and", "copy ="),
+        ("others = bool(new - own)", "others = False"),
+        ("names[key] in shut and key not in known", "names[key] in shut"),
+        ("in known - passed]", "in known]"),
+        ("in known - passed]", "in set()]"),
+        ("while len(line) < 4 and", "while len(line) < 1 and"),
+        ("bred=page and key in own", "bred=page"),
+    ]),
+    "store ": (["test_patterns.py"], [
+        (" AND dry>=? AND", " AND ?<0 AND"),
+        ('" dry>=9*wet"', '" 1"'),
+        ("AND bred=1 AND state='QUEUED'", "AND state='QUEUED'"),
+        ("dry = not others and echoes <= 0", "dry = not others"),
+        ("if not f.bred:", "if False:"),
+    ]),
+    "engine  ": (["test_renderer.py"], [
+        ('extract["scripts"] == 0', "False"),
+        ('t["judged"] >= SAMPLES and', 't["judged"] >= 99 and'),
+        ('and not (raw["text_length"] < THIN and not raw["links"])', ""),
+        ("if script else None", "if None else None"),
+        ('if state == "RENDER" and self.rendering:', "if False:"),
+        ('["renders"] >= self.config.max_renders:', '["renders"] >= 10 ** 9:'),
+        ("self._settled(row, seen if needed else raw", "self._settled(row, raw"),
+    ]),
+    "renderer": (["test_renderer.py"], [
+        ('"unshare", "--net", "--pid"', '"unshare", "--pid"'),
+        ('if request["method"] != "GET":', "if False:"),
+        ('if paused.get("frameId") != self.frame:', "if False:"),
+        ("if any(host == t or", "if None and any(host == t or"),
+        ('if why in ("navigation", "frame"):', "if False:"),
+        ("if _memory(self.pid) > self.memory:", "if False:"),
+        ("            self.guard()\n            if _memory", "            if _memory"),
+        ("if now >= self.end:", "if False:"),
+        ('ask = {"expression": code, "contextId": world,', 'ask = {"expression": code,'),
+        ('"event-stream" in', '"no such thing" in'),
+        ("os.killpg(child, signal.SIGKILL)", "pass"),
+    ]),
+    "coordinator": (["test_coordinator.py"], [
+        ("(self.last_turn.get(r.tenant, 0), r.served)", "r.served"),
+        ("(self.last_turn.get(r.tenant, 0), r.served)", "(self.last_turn.get(r.tenant, 0), 0)"),
+        ("(missed + 1,", "(1,"),
+        ('row["last_complete"])\n            con', "None)\n            con"),
+        ("if state in HELD:", "if False:"),
+        ('if row["running"] is not None:\n                return', "if False:\n                return"),
+        ("if every_s < PERIOD_MIN:", "if False:"),
+        (">= SITES_MAX:", ">= 10 ** 6:"),
+        ('r.crawl.leave("REMOVED_FROM_SCHEDULE")', "pass"),
+        ("for key in [sites[rank] for sites in due if rank < len(sites)]:", "for key in due[0]:"),
     ]),
     "evidence": (["test_evidence.py"], [
         ("len(self._open(crawl)) <= OPEN_MAX", "True"),
@@ -164,11 +215,11 @@ def main(only: list[str]) -> int:
     work, alive, count = Path(tempfile.mkdtemp(prefix="arachne-mutants-")), 0, 0
     try:
         for name, (tests, changes) in MUTANTS.items():
-            for old, new in changes if not only or name in only else []:
+            for old, new in changes if not only or name.strip() in only else []:
                 count += 1
                 shutil.rmtree(work / "arachne-py", ignore_errors=True)
                 shutil.copytree(SERVICE, work / "arachne-py", ignore=shutil.ignore_patterns("__pycache__"))
-                path = work / "arachne-py/src/arachne" / f"{name}.py"
+                path = work / "arachne-py/src/arachne" / f"{name.strip()}.py"
                 text = path.read_text()
                 if old not in text:
                     print(f"NOT APPLIED {name}: {old!r}")

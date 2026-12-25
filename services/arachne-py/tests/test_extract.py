@@ -110,8 +110,10 @@ def test_name_address_phone_from_every_source():
              '"telephone":"213-555-0100","address":{"streetAddress":"1 Main St","addressLocality":"LA"}}</script>'
              '<p itemscope><span itemprop=telephone>213-555-0101</span></p>Call (213) 555-0102, no. 1234-567-890-1234')
     assert {(p["value"], p["source"]) for p in e["nap"]["phones"]} == {
-        ("213-555-0100", "jsonld"), ("213-555-0101", "microdata"), ("(213) 555-0102", "text")}
-    assert e["nap"]["addresses"] == [{"value": "1 Main St, LA", "source": "jsonld"}]
+        ("213-555-0100", "jsonld"), ("213-555-0101", "microdata"), ("213-555-0101", "text"),
+        ("(213) 555-0102", "text")}
+    assert e["nap"]["addresses"] == [
+        {"value": "1 Main St, LA", "source": "jsonld", "place": "structured_data"}]
 
 
 @pytest.mark.parametrize("body, content_type, expected", [
@@ -208,3 +210,61 @@ def test_the_date_a_page_gives_itself():
     assert page("<meta property=article:published_time content=2025-01-01><time datetime=2026-01-02>")["page_date"] == \
         "2025-01-01"
     assert page("<p>May 3")["page_date"] is None
+
+
+def test_blocks_say_what_the_text_is_and_what_it_stands_under():
+    html = ("<main><h1>Plans</h1><p>For <b>every</b> shop</p><section><h2>Pro</h2><div>$49<span>/mo</span></div>"
+            "<ul><li>Two seats<li>Support</ul></section><h2>Basic</h2><button>Buy</button></main>"
+            "<footer><table><tr><th>Day<th>Open<tr><td>Mon<td>9-5</table></footer>")
+    got = [(b["kind"], b["heading_path"], b["row"], b["column"], b["place"], b["text"]) for b in page(html)["blocks"]]
+    pro = ["Plans", "Pro"]
+    under = ["Plans", "Basic"]
+    assert got == [
+        ("heading", [], None, None, "content", "Plans"), ("text", ["Plans"], None, None, "content", "For every shop"),
+        ("heading", ["Plans"], None, None, "content", "Pro"), ("text", pro, None, None, "content", "$49/mo"),
+        ("list_item", pro, None, None, "content", "Two seats"), ("list_item", pro, None, None, "content", "Support"),
+        ("heading", pro, None, None, "content", "Basic"), ("button", under, None, None, "content", "Buy"),
+        ("table_cell", under, 1, 1, "footer", "Day"), ("table_cell", under, 1, 2, "footer", "Open"),
+        ("table_cell", under, 2, 1, "footer", "Mon"), ("table_cell", under, 2, 2, "footer", "9-5")]
+
+
+@pytest.mark.parametrize("html, addresses, names", [
+    ("<footer>Hat House, 12 Main St, Los Angeles, CA 90012</footer>",
+     ["12 Main St, Los Angeles, CA 90012"], ["Hat House"]),
+    ("<footer><p>Hat House</p><p>12 Main St<br>Los Angeles, CA 90012</p></footer>",
+     ["12 Main St Los Angeles, CA 90012"], ["Hat House"]),
+    ("<footer><div>12 Main St</div><div>Los Angeles, CA 90012-1234</div></footer>",
+     ["12 Main St, Los Angeles, CA 90012-1234"], []),
+    ("<footer>\u00a9 2020\u20132026 Hat House Inc. All rights reserved</footer>", [], ["Hat House Inc"]),
+    ("<footer>We sold 12 Hats in 2020 for $90012</footer>", [], []),
+    ("<footer>Visit 5 Oak Ave, Reno, NV 89501 or 7 Elm Rd, Troy, NY 12180</footer>",
+     ["5 Oak Ave, Reno, NV 89501", "7 Elm Rd, Troy, NY 12180"], ["Visit", "or"])])
+def test_names_and_addresses_in_running_text_are_recorded_as_found(html, addresses, names):
+    nap = page(html)["nap"]
+    assert [a["value"] for a in nap["addresses"]] == addresses
+    assert {n["value"] for n in nap["names"]} >= set(names) - {"or"}
+    assert {x["place"] for x in nap["addresses"] + nap["names"]} <= {"footer"}
+
+
+def test_two_spellings_on_one_page_are_both_kept():
+    nap = page("<header>12 Main St, Reno, NV 89501</header><footer>21 Main St, Reno, NV 89501</footer>"
+               "<meta property=og:site_name content='Hat House'>")["nap"]
+    assert [(a["value"][:2], a["place"]) for a in nap["addresses"]] == [("12", "header"), ("21", "footer")]
+    assert nap["names"][0] == {"value": "Hat House", "source": "site_name", "place": "unknown"}
+
+
+def test_prices_in_structured_data_are_kept_as_written():
+    e = page('<script type="application/ld+json">{"@type":"Product","name":"Hat","offers":[{"@type":"Offer",'
+             '"price":19.90,"priceCurrency":"USD"},{"@type":"Offer","name":"Club","priceSpecification":{"price":"5","unitText":"MONTH",'
+             '"priceCurrency":"EUR"}}]}</script><script type="application/ld+json">{broken</script>'
+             '<span itemprop=priceCurrency content=USD><b itemprop=price content="21.00">$21')
+    assert [(o["item"], o["name"], o["price"], o["currency"], o["period"], o["source"]) for o in e["offers"]] == [
+        ("Hat", None, "19.90", "USD", None, "jsonld"), ("Hat", "Club", "5", "EUR", "MONTH", "jsonld"),
+        (None, None, "21.00", "USD", None, "microdata")]
+
+
+def test_structured_data_without_end_is_bounded():
+    deep = "[" * 900 + "]" * 900
+    wide = '{"@graph":[' + ",".join(['{"price":"1"}'] * 6000) + "]}"
+    for block in (deep, wide, "[" * 100_000):
+        assert len(page(f'<script type="application/ld+json">{block}</script>')["offers"]) <= 200

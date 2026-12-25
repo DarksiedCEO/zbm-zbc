@@ -1,16 +1,20 @@
-"""python -m arachne crawl | export | verify | kill | lift: see docs/contract-v2.md."""
+"""python -m arachne crawl | export | verify | kill | lift | site-add | site-remove | sites | run.
+
+What the records mean: docs/contract-v2.md."""
 
 from __future__ import annotations
 
 import argparse
 import json
 import os
+import signal
 import sys
 from pathlib import Path
 
 from arachne import urls
 from arachne.config import Config
 from arachne.control import SCOPES, Control
+from arachne.coordinator import Coordinator, Schedule
 from arachne.engine import Crawl, open_stores
 from arachne.evidence import Evidence
 from arachne.outbound import Loopback, Outbound
@@ -42,8 +46,8 @@ def _crawl(a: argparse.Namespace) -> int:
         crawl = a.crawl
         if crawl is None:
             seed = urls.parse(a.seed)
-            config = Config(render=a.render, check_external=a.check_external, check_assets=a.check_assets,
-                            **({"max_pages": a.max_pages} if a.max_pages else {}))
+            config = Config(**{"render": a.render, "check_external": a.check_external, "check_assets": a.check_assets,
+                               **({"max_pages": a.max_pages} if a.max_pages else {}), **json.loads(a.config)})
             crawl = store.create_crawl(seed, [seed.host, *a.host], config.as_dict(), a.previous)
         renderer = Renderer() if json.loads(store.crawl(crawl)["config"])["render"] else None
         evidence = Evidence(store, Recorder(client)) if recorded else None
@@ -85,6 +89,39 @@ def _switch(a: argparse.Namespace) -> int:
     return 0
 
 
+def _sites(a: argparse.Namespace) -> int:
+    store = TenantStore(Path(a.data), a.tenant)
+    schedule = Schedule(store)
+    try:
+        if a.do == "site-add":
+            schedule.add(a.seed, round(a.every_hours * 3600), tuple(a.host), **json.loads(a.config))
+        elif a.do == "site-remove":
+            schedule.remove(a.site)
+        for site in schedule.sites():
+            print(json.dumps(site))
+    finally:
+        store.close()
+    return 0
+
+
+def _run(a: argparse.Namespace) -> int:
+    client = ledger_from_env(dict(os.environ))
+    if isinstance(client, UnconfiguredLedgerClient):
+        print("refused: the schedule needs the evidence ledger", file=sys.stderr)
+        return 2
+    read = PageReader()
+    c = Coordinator(Path(a.data), Outbound, read, lambda store: Evidence(store, Recorder(client)),
+                    Renderer() if a.render else None)
+    for sign in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(sign, lambda *_: c.stop.set())
+    try:
+        c.work(a.workers)
+    finally:
+        read.close()
+        c.close()
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="arachne")
     sub = p.add_subparsers(dest="do", required=True)
@@ -98,6 +135,7 @@ def main(argv: list[str] | None = None) -> int:
     crawl.add_argument("--previous", help="the crawl to continue: only what changed is fetched again")
     crawl.add_argument("--loopback-test", action="append", type=_site, metavar="NAME.test=PORT")
     crawl.add_argument("--max-pages", type=int)
+    crawl.add_argument("--config", default="{}", help="more settings as JSON, own_site_consent among them")
     crawl.add_argument("--delay", type=float, default=1.0)
     crawl.add_argument("--workers", type=int, default=2)
     for flag in ("--render", "--check-external", "--check-assets"):
@@ -109,10 +147,26 @@ def main(argv: list[str] | None = None) -> int:
         s.add_argument("--scope", required=True, choices=SCOPES)
         s.add_argument("--key", default="")
         s.add_argument("--reason", default="")
+    for name in ("site-add", "site-remove", "sites"):
+        s = sub.add_parser(name)
+        s.add_argument("--data", required=True)
+        s.add_argument("--tenant", required=True)
+        if name == "site-add":
+            s.add_argument("--seed", required=True)
+            s.add_argument("--every-hours", type=float, required=True)
+            s.add_argument("--host", action="append", default=[])
+            s.add_argument("--config", default="{}", help="settings of the crawl as JSON (arachne/config.py)")
+        if name == "site-remove":
+            s.add_argument("--site", required=True)
+    run = sub.add_parser("run", help="crawl every tenant's sites on their schedule")
+    run.add_argument("--data", required=True)
+    run.add_argument("--workers", type=int, default=4)
+    run.add_argument("--render", action="store_true")
     a = p.parse_args(argv)
     if a.do == "crawl" and (a.seed is None) == (a.crawl is None):
         p.error("crawl needs --seed or --crawl")
-    return {"crawl": _crawl, "export": _export, "verify": _verify, "kill": _switch, "lift": _switch}[a.do](a)
+    return {"crawl": _crawl, "export": _export, "verify": _verify, "kill": _switch, "lift": _switch, "run": _run,
+            "site-add": _sites, "site-remove": _sites, "sites": _sites}[a.do](a)
 
 
 if __name__ == "__main__":
