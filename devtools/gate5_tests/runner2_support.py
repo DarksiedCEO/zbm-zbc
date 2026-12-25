@@ -1490,6 +1490,10 @@ def on_the_screen(e, before, after):
             f.write(word + "\n")
     if any(x.get("how") == c.HOW_NONE for x in lines):
         return "no sentence for " + code
+    from sentence_meanings import meaning  # noqa: PLC0415
+    of_the_table = [x["how"] for x in lines if "how" in x and x not in list(getattr(e, "more", ()))]
+    if of_the_table and not all(w in of_the_table[0] for w in meaning(code) or ()):
+        return "%s has another sentence than the one it must have (%s): %s" % (code, meaning(code), of_the_table[0])
     stands = next((x["this_command"] for x in lines if "this_command" in x), None)
     words = " ".join(_json.dumps(v) for x in lines for k, v in x.items() if k != "this_command")
     if DOES_NOT_KNOW.search(words):

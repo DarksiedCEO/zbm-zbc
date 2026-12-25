@@ -17,11 +17,60 @@ GATE5 = TESTS.parents[1] / "deploy/gate5"
 sys.path.insert(0, str(GATE5))
 sys.path.insert(0, str(TESTS))
 import credential_plan as c  # noqa: E402
+import runner2_support as rs  # noqa: E402
+import sentence_meanings as sm  # noqa: E402
 import sitting_runner as sr  # noqa: E402
 import test_gate5_runner2_round19_end as end  # noqa: E402
 import test_gate5_runner2_round20_landed as landed  # noqa: E402
 
 STEPS = landed.STEPS
+
+
+class TheRightSentence(unittest.TestCase):
+    PINNED = {x: words for words, codes in sm.MEANS for x in codes.split()}
+
+    def test_every_code_of_the_table_has_a_meaning_and_no_other_code(self):
+        table = [x for _, codes in (*c.HOW, c.HOW_INSIDE) for x in codes.split()]
+        self.assertEqual((set(table) - set(self.PINNED), set(self.PINNED) - set(table)), (set(), set()), "write what the sentence of a new code must mean into sentence_meanings.py")
+        self.assertEqual(sorted(table), sorted(set(table)))  # and no code has two rows
+
+    def test_each_meaning_is_in_one_sentence_only(self):
+        """Else a wrong sentence could hold it too."""
+        sentences = {s for s, _ in (*c.HOW, c.HOW_INSIDE)}
+        self.assertEqual({w: n for w, _ in sm.MEANS for n in [sum(w in s for s in sentences)] if n != 1}, {})
+        ends = {s for _, s in c.HOW_ENDINGS}
+        self.assertEqual({w: n for w, _ in sm.ENDS for n in [sum(w in s for s in ends)] if n != 1}, {})
+
+    def test_each_code_leads_to_its_sentence(self):
+        self.assertGreater(len(self.PINNED), 460)
+        for x, words in self.PINNED.items():
+            for code in (x.replace("*", "X"), x.replace("*", "X") + ":legal:one-more"):
+                self.assertIn(words, c.how_of(code), code)
+
+    def test_a_code_that_is_known_by_its_end(self):
+        """R24-MUT-2: with the look-up by the end turned round, a mistyped path was told as a step that is not begun, and no test saw it."""
+        for words, ends in sm.ENDS:
+            for x in ends.split():
+                for code in ("THING" + x, "THING" + x + ":legal"):
+                    self.assertIn(words, c.how_of(code), code)
+        self.assertEqual({x for _, ends in sm.ENDS for x in ends.split()}, {x for x, _ in c.HOW_ENDINGS})
+        self.assertIn("Check the path you typed", c.how_of("EVIDENCE_UNREADABLE"))
+        self.assertIn("Check the path you typed", c.how_of("DECISIONS_UNREADABLE"))
+
+    def test_a_code_behind_another_word(self):
+        for code, words in (("PASS_COMMITTED_THEN_RUN_LOCKED", ("the step IS closed PASS", "another command is working on this run")), ("STEP_IS_BEGUN_THEN_THING_UNREADABLE", ("the step IS begun", "this file could not be read")),
+                            ("SITTING1_RECORD_MALFORMED:rec-0002.json", ("this is about sitting 1: ", "a file of this run")), ("SITTING1_THING_NOT_UTF8", ("this is about sitting 1: ", "plain JSON text")),
+                            ("NEW_IDS_BASELINE_STAGED", ("this is about the second file", "shows staged changes")), ("INVENTORY_BASELINE_STAGED", ("this is about the fresh export", "shows staged changes")),
+                            ("INVENTORY_NOT_FRESH", ("too old, or was read before",))):
+            for w in words:
+                self.assertIn(w, c.how_of(code), code)
+            self.assertTrue(all(w in c.how_of(code) for w in sm.meaning(code)), code)
+
+    def test_the_collector_says_no_to_a_wrong_sentence(self):
+        e = sr.Refused("EVIDENCE_UNREADABLE")
+        self.assertIsNone(rs.on_the_screen(e, [], []))
+        with patch.object(sr.credential_plan, "how_of", lambda text: "this step is not begun"):
+            self.assertIn("another sentence than the one it must have", rs.on_the_screen(e, [], []))
 
 
 class AStopThatHolds(landed.Landed):
