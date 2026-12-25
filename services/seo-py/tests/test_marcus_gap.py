@@ -66,10 +66,10 @@ def test_a_link_that_has_gone_is_no_gap_on_either_side():
 
 
 def test_order_and_reasons_of_the_four_parts():
-    g = run(both("https://a.example.com/directory/", title="Las Vegas plumbing directory"),
-            both("https://b.example.net/page", title="Cooking for two"))
+    g = run(both("https://a.example.net/directory/", title="Las Vegas plumbing directory"),
+            both("https://b.example.com/page", title="Cooking for two"))
     best, last = g.opportunities
-    assert (best.domain, last.domain) == ("example.com", "example.net")
+    assert (best.domain, last.domain) == ("example.net", "example.com")
     assert {k: p.value for k, p in best.parts.items()} == {"relevance": 0.7, "standing": None, "local": 1.0,
                                                           "winning": 0.8}
     assert best.score == round(0.4 * 0.7 + 0.2 + 0.2 * 0.8, 4)
@@ -89,10 +89,13 @@ def test_local_fit_reads_the_place_and_its_state(title, value):
     assert run(both("https://a.example.com/p", title=title)).opportunities[0].parts["local"].value == value
 
 
-def test_west_virginia_is_not_virginia():
-    c = Client(mh.CLIENT, ("X",), ("drain cleaning",), (), "Salem", "WV")
-    s = mh.store(OWN, mh.look(both("https://a.example.com/p", title="Salem, West Virginia")))
-    assert gap.find(Sites(s), c, RIVALS).opportunities[0].parts["local"].value == 1.0
+@pytest.mark.parametrize("state, title, value", [
+    ("WV", "Salem, West Virginia", 1.0), ("VA", "Salem, West Virginia", 0.0), ("VA", "Salem, Virginia", 1.0),
+    ("WV", "Salem, Virginia", 0.0), ("VA", "Trades of West Virginia", 0.0)])
+def test_west_virginia_is_not_virginia(state, title, value):
+    c = Client(mh.CLIENT, ("X",), ("drain cleaning",), (), "Salem", state)
+    s = mh.store(OWN, mh.look(both("https://a.example.com/p", title=title)))
+    assert gap.find(Sites(s), c, RIVALS).opportunities[0].parts["local"].value == value
 
 
 def test_a_site_known_only_from_the_graph_is_shown_with_unknown_parts_and_the_release_as_proof():

@@ -139,10 +139,9 @@ def local(sites: Sites, client: Client, links: tuple[Link, ...]) -> Part:
     if not links:
         return Part(None, "Local fit: not known (we know the site, not the linking page).")
     seen = [w for x in links for w in _near(x)] + _bodies(sites, links)
-    state = text.words(client.state_name)
-    others = [text.words(n) for n in nap.STATES if n != client.state_name]
-    here = any(text.holds_phrase(w, state) for w in seen)
-    elsewhere = next((" ".join(o) for o in others if any(_names_state(w, o, state) for w in seen)), None)
+    states = {s for w in seen for s in _states(w)}
+    here = client.state_name in states
+    elsewhere = min(states - {client.state_name}, default=None)
     for place in (client.city, *client.nearby):
         if any(text.holds_phrase(w, text.words(place)) for w in seen):
             if elsewhere and not here:
@@ -153,11 +152,14 @@ def local(sites: Sites, client: Client, links: tuple[Link, ...]) -> Part:
     return Part(0.0, "Nothing on the linking page that we read names your area.")
 
 
-def _names_state(words: tuple[str, ...], other: tuple[str, ...], own: tuple[str, ...]) -> bool:
-    """``other`` is named, and not only as a part of the client's own state ("Virginia" in "West Virginia")."""
-    if not text.holds_phrase(words, other):
-        return False
-    return not (len(own) > len(other) and text.holds_phrase(own, other) and text.holds_phrase(words, own))
+def _states(words: tuple[str, ...]) -> set[str]:
+    """The US states written out in these words; a longer name is read first ("West Virginia" is not "Virginia")."""
+    line, found = f" {' '.join(words)} ", set()
+    for name in sorted(nap.STATES, key=len, reverse=True):
+        if f" {name} " in line:
+            found.add(name)
+            line = line.replace(f" {name} ", " | ")
+    return found
 
 
 def _winning(sites: Sites, best: Kind, by: dict[str, Referrer]) -> Part:
