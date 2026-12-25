@@ -19,6 +19,7 @@ from typing import Any, Callable, Iterator
 import at_the_button
 import our_rules
 import report_page
+import restored
 import states as st
 from book import Book, Call, Job
 from clock import ClockUnsure, iso, parse_iso
@@ -261,6 +262,8 @@ class Worker:
         else:
             if j.hold:
                 self.write("lifted", j)
+            elif j.id in self.book.lost.doubt:  # nothing was due that may have been done before the restore
+                self.write("doubt_over", j)
         return False
 
     def _nobody_answers(self, j: Job, s: Silent) -> None:
@@ -336,6 +339,11 @@ class Worker:
             except No as n:
                 yield st.EV_CANNOT, n.code
                 return
+        gone = restored.act_lost(self.book.lost, j)
+        if gone:
+            if j.asked_again:
+                self._again_or(j, No(gone))
+            yield st.EV_CANNOT, gone
         if self._too_late(j):
             yield st.EV_DEADLINE, "DEADLINE"
         self._lift_before_step(j)
@@ -489,6 +497,12 @@ class Worker:
         if c and c.answer == "no":
             self._again_or(j, No(c.code))
         repeat = c is not None
+        done = restored.stands_in_the_way(self.book.lost, j, name) if c is None else None
+        if done == restored.SEEN:
+            self.write("known_sent", j, key=key, answer="yes", code="", facts={})
+            return j.calls[key]
+        if done:
+            self._again_or(j, No(done))
         if c is None:
             saved = self._save(j, body()) if body else None
             self.write("intended", j, still=self._same_words(j), key=key, request=saved)
@@ -539,7 +553,8 @@ class Worker:
 
         def send(b: dict) -> Any:
             before(b)
-            return self.near.mail.send(f"{j.id}:{j.key(name)}", b)
+            key = j.key("mail-" + name)
+            return self.near.mail.send(f"{j.id}:{j.key(name)}{j.calls[key].mark}", b)
 
         if j.addresses:  # another address is another message, with its own key
             name = f"{name}-to{j.addresses}"

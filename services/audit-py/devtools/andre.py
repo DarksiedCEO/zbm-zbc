@@ -4,6 +4,7 @@
   andre.py list                        every open order, those that need you first
   andre.py show ORDER                  one order, and what you can do with it
   andre.py report ORDER [--out FILE]   the report, to read before you release it
+  andre.py settled ORDER               a lost order that nobody will enter again
   andre.py release ORDER | reject ORDER | continue ORDER | seen ORDER
   andre.py stop ORDER WHY...           WHY in a few words, without names: it is kept
   andre.py address ORDER               asks for the right mail address
@@ -35,6 +36,7 @@ SURE = {
     "continue": "The order goes on.",
     "seen": "It leaves your list.",
     "address": "Every mail goes to the new address.",
+    "settled": "The lost order leaves your list. It cannot come back.",
 }
 
 
@@ -77,6 +79,8 @@ def settings():
 
 def show(o: dict) -> None:
     print(f"\n{o['order']}  {o['client']}: {o['stands']}")
+    if "order_id" in o:
+        print(f"  Its order id: {o['order_id']}")
     for w in o["waits"]:
         print(f"  {w['what']}\n    {w['happened']}\n    {w['do']}\n    If you do nothing: {w['otherwise']}")
     print("  You can: " + (", ".join(o["acts"]) or "nothing now"))

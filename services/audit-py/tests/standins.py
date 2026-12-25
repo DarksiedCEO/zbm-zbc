@@ -100,6 +100,7 @@ class World:
         self.size: dict = {}
         self.tried: set[str] = set()
         self.andre: str | None = None
+        self.restored_from: str | None = None  # the backup that somebody says this folder came from
         self.late: set[str] = set()
         self.heard, self.says_time = 0, True  # how often the ledger was asked for the time only
         self.scan_client: str | None = None
@@ -158,6 +159,7 @@ class World:
             link_key=KEY,
             settings=self.settings,
             andre=self.andre,
+            restored_from=self.restored_from,
         )
         for name in ("write_pending", "append_prepared", "clear_pending"):
             setattr(desk.log, name, self._numbered(name, getattr(desk.log, name)))

@@ -42,12 +42,23 @@ def open_desk(
     killed: Callable[[str], bool] = lambda job: False,
     settings: Settings = Settings(),
     andre: str | None = None,
+    restored_from: str | None = None,
 ) -> Office:
     files = KeptFiles(data_dir)
     try:
         local = replace(near, files=LocalFiles(files, CannotSay, Refusal))
         desk = AuditDesk(
-            data_dir, ledger, local, founder, clock, prices, killed, link_key=link_key, settings=settings, andre=andre
+            data_dir,
+            ledger,
+            local,
+            founder,
+            clock,
+            prices,
+            killed,
+            link_key=link_key,
+            settings=settings,
+            andre=andre,
+            restored_from=restored_from,
         )
         try:
             return Office(desk, ReportDesk(desk.links, portal_token), files)

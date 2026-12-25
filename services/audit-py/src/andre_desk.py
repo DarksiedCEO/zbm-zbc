@@ -8,6 +8,7 @@ Finance. Paths under ``/audit/v1/andre``; ``{n}`` is the order number, for examp
   GET  /orders/{n}/report   the report as the client would get it (``X-Report-SHA256``)
   POST /orders/{n}/acts     one of ``acts`` with ``request_id``, and ``reason`` or ``email`` where they belong
   POST /orders              a new order; the same one again is the same order
+An order that went with a disk (``restored.py``) is in the list too; its one act is ``settled``.
   POST /orders/{n}/cancel   the client's wish, taken down by Andre
 
 The same ``request_id`` with the same content is done once, at any later time (``again: true``); with other content it
@@ -144,6 +145,11 @@ class AndreDesk:
         number, what = m[1], (m[2] or "/show")[1:]
         if method != ("POST" if what in ("acts", "cancel") else "GET"):
             raise _Answer(405, "This is not possible here.", "METHOD")
+        if number not in map(sow_number, self.desk.book.jobs) and (gone := self._gone(number)):
+            if what == "show":
+                return what, lambda: self._show_lost(gone)
+            if what == "acts":
+                return what, lambda: self._settle(gone, _object(raw, "ACT_FORM"))
         run = {
             "show": lambda: self._show(self._find(number)),
             "report": lambda: self._report(self._find(number)),
@@ -158,9 +164,13 @@ class AndreDesk:
                 return j
         raise Refused("NO_SUCH_JOB")
 
+    def _gone(self, number: str) -> str | None:
+        return next((job for job in list(self.desk.book.lost.orders) if sow_number(job) == number), None)
+
     # ---- reads
     def _list(self) -> dict:
         rows = [self._show(j) for j in list(self.desk.book.jobs.values()) if not j.at_rest]
+        rows += [self._show_lost(job) for job in list(self.desk.book.lost.orders)]
         return {"ok": True, "orders": sorted(rows, key=lambda r: (not r["needs_you"], r["since"] or ""))}
 
     def _show(self, j: Job) -> dict:
@@ -184,6 +194,31 @@ class AndreDesk:
             "waits": waits,
             "acts": self._possible(j),
         }
+
+    def _show_lost(self, job: str) -> dict:
+        order_id, client, state = self.desk.book.lost.orders[job]
+        w = words.plain("ORDER_LOST", words.STATES[state])
+        return {
+            "ok": True,
+            "order": sow_number(job),
+            "client": client,
+            "order_id": order_id,  # the same one brings the order back
+            "stands": "went with the disk; it had come to this point: " + words.STATES[state],
+            "state": "LOST",
+            "since": None,
+            "needs_you": True,
+            "waits": [
+                {"what": w.subject, "happened": w.happened, "do": w.do, "otherwise": w.otherwise, "code": "ORDER_LOST"}
+            ],
+            "acts": {"settled": {"act": "settled"}},
+        }
+
+    def _settle(self, job: str, body: dict) -> dict:
+        if set(body) != {"act", "request_id"} or body["act"] != "settled":
+            raise Refused("ACT_FORM")
+        again = self.desk.settle_lost(self.desk.founder.token, job)
+        said = words.DONE_BEFORE if again else words.DONE["settled"]
+        return {"ok": True, "again": again, "said": said, "order": sow_number(job)}
 
     def _possible(self, j: Job) -> dict[str, dict]:
         """What the desk would take now. It judges each act again when it comes."""
