@@ -549,7 +549,6 @@ class Said(unittest.TestCase):
         "stop": ({"INTERRUPTED_NOTHING_STOPPED"}, "nothing"), "main": ({"not needed: a run is stopped whatever became of its plan"}, "help"),
         "stop_without_the_records": ({"INTERRUPTED_NOTHING_STOPPED", "NO_RUN_IS_PROVEN_TO_BE_STOPPED", "STOPPED", "THIS_IS_A_COPY_OF_A_RUN_DIRECTORY:NO_RUN_WAS_STOPPED"},
                                      "STOPPED only if every owner is held: Matrix"),
-        "guard_doubt": ({"type the phrase: the run is stopped for good, and you contac"}, "what the phrase will do, said before it is typed; a loaded run"),
         "whose_stop": ({"nobody can say yet whether the run whose directory this is, "}, "that it is not known")}
 
     def test_no_other_text_says_stopped(self):

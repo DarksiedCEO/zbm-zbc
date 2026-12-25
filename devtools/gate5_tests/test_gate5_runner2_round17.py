@@ -791,7 +791,7 @@ class BroadHandlers(unittest.TestCase):
     MODULE_LEVEL = 2
     EXPECTED = {
         "load_evidence_full": 1, "_tmp_with": 1, "interruptible.__enter__": 1, "sitting1_held.__enter__": 1,
-        "verify_pre": 1, "_begin": 1, "Command.__enter__": 1, "run_writer_process": 1, "_close": 1, "verify_close": 1, "rehearse": 1}
+        "guard_in_form": 1, "verify_pre": 1, "_begin": 1, "Command.__enter__": 1, "run_writer_process": 1, "_close": 1, "verify_close": 1, "rehearse": 1}
 
     def test_the_list(self):
         got = {}
