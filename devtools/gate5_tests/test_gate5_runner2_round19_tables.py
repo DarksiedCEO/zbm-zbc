@@ -38,6 +38,8 @@ WHY_NOT = {  # table -> (how many of its entries no case notices, why)
     "sitting_runner.ORDERS": (5, "keys of lines that give an order: runner2_support.on_the_screen refuses an order behind a record, wherever one is printed"),
     "sitting_runner.HEALTH_STEPS": (1, "owner-activation:seo: its evidence kind has the same refusal code of its own"),
     "sitting_runner.ENDS": (18, "the class and the text of each of the 9 causes, for the reader (round20_ends compares them); that a name is in the table has its case"),
+    "sitting_runner.OUR_FILES": (4, "which files of the runner are recognised: test_gate5_runner2_round26_small.Files"),
+    "sitting_runner.LOST_BY_TIME": (1, "one line on a screen: test_gate5_runner2_round25_state.TooLate"),
     "sitting_runner.KEPT_NOWHERE": (1, "one line on a screen: test_gate5_runner2_round23_kept_nowhere"),
     "sitting_runner._CORE": (8, "names on a screen: the row of backup-proof in MUST_RUN_FIRST"),
     "sitting_runner.STOP_EXIT": (2, "the exit status of the real `stop`: test_gate5_runner2_round22_state.StopAlwaysWorks"),
@@ -118,6 +120,7 @@ RAISED_ELSEWHERE = {
     **{"decision|bad text in " + k: "refused:DECISIONS_TEXT_CHARACTER:\"D01-a\":NOT_OUR_WORDS" for k in ("decided_by", "question", "resolution")},
     **{"the guard says|" + c + " typed": "refused:%s|asked:%s|halted:%s" % (c, phrase, c) for c, phrase in (
         ("COMPLIANCE_STARTED_PAST_CONFIG_LOAD", "COMPLIANCE RAN PAST CONFIG.LOAD"), ("RAILWAY_CONFIG_APPLY_USED", "RAILWAY CONFIG APPLY WAS USED"))},
+    **{"one time|sitting " + s: "refused:ONE_TIME_STEP_ALREADY_STARTED" for s in ("secret-provision", "compliance-commission")},  # round 26: need_the_latch names the run that holds it
     # round 22 (Q-b): guard_faults names every fault itself
     **{"compliance-commission|commission_guard||without " + k: "refused:GUARD_EVIDENCE_MALFORMED:NOTHING_BEGUN_CORRECT_THE_FILE_AND_GIVE_IT_AGAIN" for k in ("staged_on_compliance", "unrelated_staged_changes")},
     # round 22: the case itself says whether the refusal told what to do

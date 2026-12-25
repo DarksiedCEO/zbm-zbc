@@ -67,7 +67,7 @@ class OnePrimitive(unittest.TestCase):
             ("literal", "MacKeychain.set_stop"): 1, ("literal", "Run._anchor"): 1, ("literal", "Run._append"): 1,
             ("literal", "Run._commit"): 1, ("literal", "Run.append"): 1, ("literal", "chain_state"): 1,
             ("literal", "halt"): 1, ("literal", "_key_store_first"): 1, ("literal", "own_end"): 1, ("literal", "Run._write"): 1, ("literal", "latch_read"): 1, ("literal", "_load_chain"): 3, ("literal", "read_record"): 1,
-            ("literal", "revoke_due"): 1, ("literal", "why_stopped"): 1})
+            ("literal", "revoke_due"): 1, ("literal", "why_stopped"): 2, ("literal", "LatchWatch.run"): 1})
 
     def test_every_file_system_question(self):
         """Any other way to look (exists, stat, a directory listing...) is a new entry here."""
@@ -103,10 +103,10 @@ class OnePrimitive(unittest.TestCase):
 FILE_QUESTIONS = {
     "exists:keystore": 1, "is_dir:code_entries": 1, "is_file:code_entries": 1, "is_symlink:code_entries": 1, "iterdir:directory_of": 1,
     "listdir:": 1, "listdir:claims_as_they_stand": 1, "listdir:marks_of_two": 1, "listdir:names_in": 2, "listdir:registry_is_sound": 1,
-    "listdir:registry_state": 1, "lstat:_there_by_path": 1, "lstat:exists": 1, "lstat:is_kind": 1, "lstat:no_file_there": 1,
-    "lstat:same_file": 2, "samestat:same_file": 1, "samestat:still_here": 1, "scandir:code_entries": 1, "stat:": 1, "stat:_load_chain": 1,
-    "stat:bound_here": 1, "stat:create_manifest": 1, "stat:is_kind": 1, "stat:own_run": 1, "stat:owners": 1, "stat:run_dir": 1,
-    "stat:still_here": 2, "walk:image_source_files": 1}
+    "listdir:registry_state": 1, "listdir:runs_below": 1, "lstat:_there_by_path": 1, "lstat:exists": 1, "lstat:is_kind": 1,
+    "lstat:no_file_there": 1, "lstat:same_file": 2, "samestat:same_file": 1, "samestat:still_here": 1, "scandir:code_entries": 1,
+    "stat:": 1, "stat:_load_chain": 1, "stat:bound_here": 1, "stat:create_manifest": 1, "stat:is_kind": 1, "stat:own_run": 1,
+    "stat:owners": 1, "stat:run_dir": 1, "stat:still_here": 2, "walk:image_source_files": 1}
 CHILD_PROCESSES = {
     "sitting_runner.py": {("run", "run_tool"): 1, ("Popen", "run_writer_process"): 1},
     "provision_operator.py": {("run", "CLI.call"): 1, ("run", "openssl"): 1},  # each checks returncode itself

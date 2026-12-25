@@ -6,6 +6,9 @@ import io
 import json
 import os
 import sys
+import tempfile
+import time
+import types
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -85,6 +88,48 @@ class TheRunningCommand(proof.Once):
         return got
 
 
+class WhileTheWriterRuns(unittest.TestCase):
+    """The real wait for a real process that got its GO; the key store is a stand-in."""
+    WRITER = ("import os,sys,time\na=sys.argv\nos.write(int(a[a.index('--ready-fd')+1]),b'READY 1\\n')\nos.read(int(a[a.index('--go-fd')+1]),9)\n"
+              "time.sleep(float(a[1]))\nopen(a[a.index('--state')+1],'w').write('x')\n")
+
+    def go(self, seconds, get_stop):
+        """(how it ended, seconds it took, whether the writer came to its end)."""
+        with tempfile.TemporaryDirectory() as d:
+            d, ks, one = Path(d).resolve(), types.SimpleNamespace(get_stop=get_stop), "11111111-1111-4111-8111-111111111111"
+            state, began = d / "state", time.monotonic()
+            argv = [sys.executable, "-I", "-c", self.WRITER, str(seconds), "--state", str(state)]
+            with patch.object(sr, "KEYSTORE", ks), patch.object(sr, "PRIVATE_ROOT", d), patch.object(sr, "WRITER_LATCH_POLL_SECONDS", 0.1), patch.object(sr, "proven_bound", lambda x: sr.Owners(one, one)):
+                try:
+                    how = sr.run_writer_process(argv, timeout=20, on_ready=lambda n: True, write_seconds=lambda n: 20).returncode
+                except sr.Refused as e:
+                    how = str(e)
+            return how, time.monotonic() - began, state.exists()
+
+    def test_the_latch_ends_it(self):
+        began = time.monotonic()
+        how, took, done = self.go(15, lambda i: "STOP" if time.monotonic() > began + 0.5 else None)
+        self.assertEqual((how, done), ("STOP_DURING_WRITER", False))
+        self.assertLess(took, 6)
+
+    def test_a_key_store_that_hangs_or_fails_harms_nothing(self):
+        def fails(i):
+            raise sr.Refused("KEYSTORE_READ_FAILED")
+        for answer in (lambda i: time.sleep(4), fails, lambda i: "ST", lambda i: None):
+            how, took, done = self.go(1, answer)
+            self.assertEqual((how, done), (0, True))
+            self.assertLess(took, 3.5)  # nobody waited for it
+
+    def test_it_ends_with_the_writer(self):
+        asked = []
+        self.assertEqual(self.go(0.5, asked.append)[0], 0)
+        time.sleep(0.3)
+        n = len(asked)
+        self.assertGreater(n, 0)
+        time.sleep(0.5)
+        self.assertEqual(len(asked), n)
+
+
 class AClose(r4.Base):
     def test_no_pass_after_it(self):
         for at in range(1, 200):
@@ -129,7 +174,7 @@ class TheOtherTerminal(r4.Base):
         rc, said = self.stops(lambda p: None, True)
         last = json.loads(said.strip().splitlines()[-1])
         self.assertEqual((rc, last["held_by"], self.on_disk()), (3, ["KEY_STORE"], []))
-        self.assertIn("press Ctrl-C in its own terminal", last["the_disk_did_not_take_it"])
+        self.assertIn("press Ctrl-C there", last["the_disk_did_not_take_it"])
         got, screen = self.stops(no, True)
         self.assertEqual(got, "THE_EARLIER_STOP_HOLDS:NOT")
         self.assertIn("KEY_STORE", screen)

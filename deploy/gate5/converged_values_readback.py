@@ -52,7 +52,11 @@ def _load(name):
     spec = importlib.util.spec_from_file_location(name, str(HERE / (name + '.py')))
     module = importlib.util.module_from_spec(spec)
     sys.modules[name] = module
-    spec.loader.exec_module(module)
+    try:
+        spec.loader.exec_module(module)
+    except BaseException:
+        sys.modules.pop(name, None)  # round 26 (rt-blackout BLACKOUT-7): never a half-loaded one
+        raise
     return module
 
 
@@ -207,7 +211,11 @@ def safe_text(s):
 
 def tell(code):
     """Round 25: the sentence beside a refusal, as the runner's (credential_plan.screen)."""
-    for line in _load('credential_plan').screen('FROZEN_PLAN' if code == 'PLAN' else code, ()):
+    try:
+        lines = _load('credential_plan').screen('FROZEN_PLAN' if code == 'PLAN' else code, ())
+    except Exception:  # noqa: BLE001 - the one file with the sentences gives no answer
+        lines = [{'how': 'a file of the program beside this one could not be read. Exchange nothing and give the same command again. If it stays so, look whether the disk is connected; then call the coordinator'}]
+    for line in lines:
         print(json.dumps(line), file=sys.stderr)
 
 

@@ -100,8 +100,8 @@ EARLY = {
         sr.provision_operator, "AUTHORIZED_TARGET", {**sr.provision_operator.AUTHORIZED_TARGET, "project_id": "x"})]),
     "BASELINE_STALE:STOP_AND_CONTACT_THE_COORDINATOR_NO_FRESH_RUN_RECOVERY": (
         "closed-configuration", frozen_with, lambda: [patch.object(sr, "BASELINE_MAX_GAP", dt.timedelta(seconds=1))]),
-    "FIRST_DUE_TOO_SOON": ("control-activation", frozen_with, lambda: [patch.object(sr, "FIRST_DUE_MARGIN", dt.timedelta(days=3))]),
-    "FIRST_DUE_IN_PAST": ("control-activation", frozen_with, lambda: [patch.object(sr, "first_due_for", lambda now: 1_000_000_000)]),
+    "FIRST_DUE_TOO_SOON": ("secret-provision", frozen_with, lambda: [patch.object(sr, "FIRST_DUE_MARGIN", dt.timedelta(days=3))]),
+    "FIRST_DUE_IN_PAST": ("secret-provision", frozen_with, lambda: [patch.object(sr, "first_due_for", lambda now: 1_000_000_000)]),
     # the frozen plan's own operations
     "PLAN_DOES_NOT_CONVERGE:*": ("baseline", lambda: plan_with(keep("closed-configuration", lambda o: o["tool"] != "delete_variables"))),
     "CONVERGE_VALUES_SCHEMA:*": ("closed-configuration", lambda: plan_with(lambda f: next(
@@ -226,11 +226,11 @@ LATE = {
         EVIDENCE_REGISTRY_BROKEN EVIDENCE_REGISTRY_BUSY EVIDENCE_REGISTRY_CONFLICT EVIDENCE_REGISTRY_ENTRY:MOVE_THE_FOREIGN_ENTRY_ASIDE_DO_NOT_DELETE_IT EVIDENCE_REGISTRY_MISSING
         EVIDENCE_REGISTRY_UNANCHORED FROZEN_PLAN ONE_TIME_LATCH_HELD_BY_ANOTHER_RUN:* PLAN_CHANGED PLAN_KIND_NOT_RUN_KIND
         PLAN_NOT_BOUND_TO_RUN PLAN_TARGET_NOT_BOUND_TO_RUN RECORD_EXISTS RUN_ALREADY_INITIALISED RUN_DIR_ANCHORED RUN_KIND
-        EVIDENCE_REGISTRY_UNREADABLE:* RUN_STATE_UNREADABLE:* RUN_STATE_UNREADABLE:FILE RUN_DIR_UNREADABLE:* STOP_FILE_UNREADABLE:NOT_KNOWN_WHETHER_STOPPED_TRY_AGAIN
+        EVIDENCE_REGISTRY_UNREADABLE:* EVIDENCE_REGISTRY_UNREADABLE:MARKER RUN_STATE_UNREADABLE:* RUN_STATE_UNREADABLE:FILE RUN_DIR_UNREADABLE:* STOP_FILE_UNREADABLE:NOT_KNOWN_WHETHER_STOPPED_TRY_AGAIN
         KEYSTORE_READ_FAILED WRITER_STATE_UNREADABLE
         CAUSE_WITHOUT_A_ROW INIT_HALF_DONE_USE_A_NEW_RUN_DIRECTORY:* RUN_LOCKED RUN_NOT_INITIALISED WRITER_CODE_DRIFT:*""",
     "COMMAND: how the command was typed: an option missing or too many, another file, a wrong confirmation: plain refusals": """
-        EVIDENCE_HAS_A_BYTE_ORDER_MARK:SAVE_IT_WITHOUT_ONE
+        EVIDENCE_HAS_A_BYTE_ORDER_MARK:SAVE_IT_WITHOUT_ONE THIS_IS_A_FILE_OF_THE_RUNNER
         BINDING_MUST_BE_PRIVATE BINDING_REQUIRED BINDING_SHA_MISSING EVIDENCE_REQUIRED INTERRUPTED_NOTHING_BEGUN NOT_APPROVED REPLACEMENT_NOT_CONFIRMED:*
         PRE_EVIDENCE_REQUIRED RESULT *_REQUIRED STEP_NOT_IN_RUN_KIND STEP_NOT_OPEN STEP_TAKES_NO_EVIDENCE
         STEP_TAKES_NO_PRE_EVIDENCE STEP_TAKES_NO_PRODUCTION_EXPORT TERMINAL_REQUIRED TERMINAL_UNAVAILABLE:* CANNOT_PRINT:* UNKNOWN_STEP EVIDENCE_ALREADY_USED
@@ -315,7 +315,7 @@ class Codes:
 
 RELAYS = {"_verify_kind": 2, "export_for": 1, "within_six_hours": 1, "sitting1_held.__enter__": 1, "Command.__exit__": 1, "decisions_obj": 1, "run_tool": 3, "stop_seen": 1,
           "baseline_check": 1, "secret_scan": 3, "Command.__enter__": 1, "name_list": 1, "guard_first": 1, "guard_doubt": 1, "refused_with": 1, "commit_refused": 1, "for_each": 1, "all_damage": 1, "need": 2,
-          "state_read": 1, "confirm_decisions": 1, "open_run": 2, "registry_guard": 1}
+          "state_read": 1, "confirm_decisions": 1, "open_run": 2, "registry_told": 1, "step_in_time": 1}
 
 
 # Round 20 (coordinator's review): a code whose end is computed could hide a new one. Each, with every place that makes it (one more

@@ -1233,10 +1233,18 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                       'owner-activation:seo', 'control-activation']},
                     'TIME_FOR_EACH': '. If you commit service by service, note the time of each: committed_at can also be '
                                      '{service: time} for every staged service',
+                    'NOTHING_BY_HAND': 'was a service rolled back, or deployed or redeployed by hand, since the commit, '
+                                       'without the runner or the checklist asking for it? A rollback brings back the old '
+                                       'image and the old variables as a new deployment, and no file shows that. If so, or if '
+                                       'you do not know: answer no to the question, and call the coordinator',
                     'NO_COMMIT_HERE': 'nothing is staged: the names the writer set are live already. There is no commit in '
                                       'this step: leave committed_at out of the close file; deploy the services after this '
                                       'begin. If you do commit something here: note the time just before, with the seconds, '
                                       'and give it as committed_at',
+                    'OUR_FILES': {'dict': [['gate5-frozen-plan-v1', 'the frozen plan'],
+                                           ['gate5-run-manifest-v4', 'the manifest of a run'],
+                                           ['gate5-run-record-v3', 'a record of a run'],
+                                           ['gate5-guard-doubt-v1', 'a doubt a run recorded']]},
                     'CODE_NAME': {'re': '[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}', 'flags': 32},
                     'PINNED_PLAN_STEPS': {'tuple': ['decisions', 'production-branch-repoint', 'merge']},
                     'STATUS_LOCK_WAIT_SECONDS': 3.0,
@@ -1294,6 +1302,8 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                   'EVIDENCE_MARKER_MALFORMED', 'EVIDENCE_MARKER_DUPLICATE_KEY',
                                                   'EVIDENCE_MARKER_NON_FINITE_NUMBER', 'EVIDENCE_MARKER_NOT_AN_OBJECT',
                                                   'EVIDENCE_MARKER_TOO_MANY_VALUES', 'EVIDENCE_MARKER_BAD_CHARACTER']},
+                    'NOTHING_BACK': 'put nothing back and take nothing away, neither this directory nor the keychain nor the '
+                                    'run directory. Contact the coordinator',
                     'DECISION_FP_HEX': 8,
                     'DECISION_TEXT_WIDTH': 100,
                     'DECISION_TEXT_PREFIX': '  | ',
@@ -1567,12 +1577,12 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                               ['crash-notification', {'tuple': ['crash target', 'all', {'tuple': []}]}],
                                               ['schedule-activation', {'tuple': ['phase', 'later', {'tuple': []}]}],
                                               ['portal', {'tuple': ['phase', 'later', {'tuple': []}]}]]},
-                    'COPIED_HOW': 'committed_at of this step was copied from the list of deployments: it is the time of a '
-                                  'deployment, not of the commit. Nothing has to be deployed for that. The runner knows only '
-                                  'that these deployments were made after the step was begun, not that they came after its '
-                                  'commit. Look at the activity of the production environment on Railway now: a service that '
-                                  'was deployed BEFORE the commit does not run the change; deploy only that one once more, and '
-                                  'export again',
+                    'COPIED_HOW': 'committed_at of this step is the time of a deployment, to the second: it was probably '
+                                  'copied from the list of deployments, and is not the time of the commit. Nothing has to be '
+                                  'deployed for that. The runner knows only that these deployments were made after the step '
+                                  'was begun, not that they came after its commit. Look at the activity of the production '
+                                  'environment on Railway now: a service that was deployed BEFORE the commit does not run the '
+                                  'change; deploy only that one once more, and export again',
                     'FIRST_DUE_ANEW': 'If observer itself has an old number (the day changed after you staged it): note the '
                                       'time, set BACKUP_FIRST_DUE_UTC_SECONDS=%s on observer, commit, deploy observer, read '
                                       'its values and make the export again, and close with backup_first_due_utc_seconds the '
@@ -1674,6 +1684,9 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                     'ONE_TIME_STEPS': {'tuple': ['secret-provision', 'compliance-commission']},
                     'LATCH_LOST': 'ONE_TIME_LATCH_LOST',
                     'RECORD_GONE': 'ONE_TIME_STEP_WAS_BEGUN_ITS_RECORD_IS_GONE',
+                    'LOST_BY_TIME': {'dict': [['this_run_cannot_be_completed_any_more',
+                                               'the first due that closed-configuration recorded is over, or less than an hour '
+                                               'away: control-activation and schedule-activation will refuse']]},
                     'TOO_LATE': {'tuple': ['BASELINE_STALE', 'ADMISSION_BASELINE_STALE', 'ADMISSION_CAPACITY_STALE',
                                            'FIRST_DUE_IN_PAST', 'FIRST_DUE_TOO_SOON']},
                     'LATE_HOW': 'activate, commit and deploy nothing more, and contact the coordinator',
@@ -1751,6 +1764,7 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                     'CUSTODY_STEP': 'production-branch-repoint',
                     'REHEARSAL_PAUSE': {'seconds': 62.0},
                     'REPOINT_TIME_RESERVE': {'seconds': 9000.0},
+                    'BASELINE_TOO_OLD': 'NOT_READY:production-branch-repoint:BASELINE_TOO_OLD_FOR_THE_STEPS_AHEAD',
                     'SIX_HOUR_STEPS': {'tuple': ['closed-configuration', 'admission']},
                     'ADMISSION_BASELINE_STALE': 'ADMISSION_BASELINE_STALE:RERUN_AS_A_NEW_ADMISSION_RUN',
                     'ADMISSION_CAPACITY_STALE': 'ADMISSION_CAPACITY_STALE:RERUN_AS_A_NEW_ADMISSION_RUN',
@@ -1760,6 +1774,7 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                     'WRITER_STOP_POLL_SECONDS': 0.1,
                     'STOP_DURING_WRITER': 'STOP_DURING_WRITER',
                     'STOP_LOOK_PATIENCE_SECONDS': 2.0,
+                    'WRITER_LATCH_POLL_SECONDS': 3.0,
                     'WRITER_ANSWER_SECONDS': 5.0,
                     'READY_LINE': {'re': 'READY (0|[1-9][0-9]{0,3})\\n', 'flags': 0},
                     'WRITER_GONE_SECONDS': 2.0,
@@ -2322,7 +2337,10 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                             'take one_client_growth_bytes out of the file: there is no client before opening, '
                                             'so nobody can have measured it; close again']]},
                      'LARGEST_FILE': 2000000,
-                     'BESIDE_THE_MEASUREMENT': {'set': ['end_state_export', 'portal_health_read_from']}},
+                     'BESIDE_THE_MEASUREMENT': {'set': ['end_state_export', 'portal_health_read_from']},
+                     'NO_SENTENCES': 'credential_plan.py beside this program could not be read. Exchange nothing and give the '
+                                     'same command again. If it stays so, look whether the disk is connected; then call the '
+                                     'coordinator'},
  'converged_values_readback': {'PLAN_LIMIT': 4000000,
                                'SERVICE_SLOT': {'re': '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}',
                                                 'flags': 32}},

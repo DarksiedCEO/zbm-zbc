@@ -311,9 +311,9 @@ HOW=(
  ('the evidence file does not have the form this step takes. The table "Evidence files, key by key" in the checklist lists its keys, and docs/deploy/gate5-examples holds a right file for each step. '
   'Correct the file from what Railway shows and give the same command again','''READBACK_SCHEMA REPOINT_SCHEMA STAGED_SCHEMA SECRET_COMMIT_SCHEMA CRASH_SCHEMA CAPACITY_SCHEMA CAPACITY_MEASUREMENT_SCHEMA CAPACITY_STORE_MEASUREMENT_SCHEMA
   CAPACITY_NONNEGATIVE_BYTE_COUNTS_REQUIRED CAPACITY_ALL_FIVE_STORES_REQUIRED COMMISSION_SCHEMA CONVERGE_VALUES_SCHEMA IMAGES_BEFORE_SCHEMA LEDGER_SCHEMA LEDGER_SWITCH_SCHEMA EVIDENCE_MALFORMED
-  EVIDENCE_NOT_AN_OBJECT EVIDENCE_DUPLICATE_KEY EVIDENCE_NOT_UTF8 EVIDENCE_BAD_CHARACTER EVIDENCE_NON_FINITE_NUMBER EVIDENCE_TOO_MANY_VALUES EVIDENCE_KEY_COLLISION JSON_TOO_DEEP SCHEDULE_SCHEMA'''),
+  EVIDENCE_NOT_AN_OBJECT EVIDENCE_DUPLICATE_KEY EVIDENCE_BAD_CHARACTER EVIDENCE_NON_FINITE_NUMBER EVIDENCE_TOO_MANY_VALUES EVIDENCE_KEY_COLLISION JSON_TOO_DEEP SCHEDULE_SCHEMA'''),
  ('the export is not in the form the runner reads ("Export shape" in the checklist; docs/deploy/gate5-examples/full-export.json is a right one). Make the export again as the checklist says, change '
-  'nothing in it by hand, and give the same command with the new file','''BASELINE_SCHEMA BASELINE_VALUE BASELINE_FIELD_MISSING BASELINE_UNKNOWN_KEY BASELINE_MALFORMED BASELINE_NOT_UTF8 BASELINE_BAD_CHARACTER BASELINE_TOO_DEEP BASELINE_DUPLICATE_KEY
+  'nothing in it by hand, and give the same command with the new file','''BASELINE_SCHEMA BASELINE_VALUE BASELINE_FIELD_MISSING BASELINE_UNKNOWN_KEY BASELINE_MALFORMED BASELINE_BAD_CHARACTER BASELINE_TOO_DEEP BASELINE_DUPLICATE_KEY
   BASELINE_NON_FINITE_NUMBER BASELINE_VARIABLE_NAME BASELINE_VARIABLE_NAME_DUPLICATE BASELINE_VARIABLE_NAMES_TOO_MANY BASELINE_EPHEMERAL'''),
  ('log_ends_at, which you wrote into the export for compliance, must be "config.load" exactly like that: no blank, no line end, small letters, and only if the log of that deployment really ends there. Correct '
   'this one value and give the same command again','BASELINE_VALUE:latestDeployment.log_ends_at'),
@@ -332,7 +332,10 @@ HOW=(
  # --- the guard
  ('the two guard files were given in each other\'s place, or the guard of another step was given. Give the file that belongs there and the same command again',
   'THIS_IS_THE_GUARD_OF_secret-commit THIS_IS_THE_GUARD_OF_compliance-commission THE_GUARD_FILE_IS_NOT_GUARD_EVIDENCE THE_EXPORT_FILE_IS_GUARD_EVIDENCE'),
- ('the file begins with an invisible mark that some editors write. Save it as plain UTF-8 text without a byte order mark and give the same command again','EVIDENCE_HAS_A_BYTE_ORDER_MARK'),
+ ('the file is not plain UTF-8 text: it was saved in another form (UTF-16, or a dash or an accent of Windows). Open it, save it as plain UTF-8 text without a byte order mark, and give the same command again',
+  'EVIDENCE_NOT_UTF8 BASELINE_NOT_UTF8 BINDING_NOT_UTF8 PLAN_NOT_UTF8 INPUT_NOT_UTF8'),
+ ('this file is one of the runner\'s own, not the evidence of a step. Do not delete or change it. Give the same command again with the evidence file of this step','THIS_IS_A_FILE_OF_THE_RUNNER'),
+ ('the file begins with an invisible mark that some editors write. Save it as plain UTF-8 text without a byte order mark and give the same command again','EVIDENCE_HAS_A_BYTE_ORDER_MARK INPUT_HAS_A_BYTE_ORDER_MARK'),
  ('Compliance is still starting and has shown nothing yet. Wait until Railway shows that it has ended, read the guard again and give the same command with the new file',
   'COMPLIANCE_IS_STILL_STARTING'),
  ('the guard says what must not be: Compliance ran past config.load, or railway config apply was used, and that was typed. Change nothing on Railway and call the '
@@ -460,6 +463,8 @@ HOW=(
   'MERGE_SECOND_PARENT_NOT_REVIEWED_HEAD MERGE_DOES_NOT_CONTAIN_REVIEWED_HEAD MERGE_REVERTED_ON_MAIN MERGE_DONE_BEFORE_REPOINT MERGE_LANE_EMPTY'),
  ('the lane is on main already, or main has moved since the review. This plan cannot be used. Begin nothing and call the coordinator: a new review and a new freeze are needed',
   'MERGE_ALREADY_ON_MAIN MAIN_MOVED_NOT_IN_REVIEWED_HEAD REVIEWED_HEAD_HAS_OTHER_CODE'),
+ ('the baseline of this run is too old for the steps ahead, and a run takes only one. This costs time only: give `stop` on this run, make a new empty run directory, give init there, and take a new '
+  'baseline','NOT_READY:production-branch-repoint:BASELINE_TOO_OLD_FOR_THE_STEPS_AHEAD'),
  ('a check that this sitting will need later would refuse already now; the words behind the step name say why. Correct that first. If it is not plain what to correct, call the '
   'coordinator','NOT_READY'),
  # --- the run, its order, typed answers
@@ -475,7 +480,7 @@ HOW=(
  ('the run is stopped and stays stopped; nothing can be begun or closed in it. `status` shows what holds the stop and, where the run could still write it down, what caused it '
   '(stopped_because). Go on only as the coordinator says','RUN_STOPPED RUN_STOPPED_DURING_RECORD '
   'RUN_STOPPED_DURING_COMMAND RUN_STOPPED_BEFORE_WRITER RECORD_LINK_ERROR_RUN_STOPPED WRITER_STATE_WITHOUT_LATCH_RUN_STOPPED STOP_DURING_WRITER'),
- ('the step is recorded as failed and the run is stopped for good. Do nothing more on Railway for this step. Give `stop` on this run once (it writes what may still be missing), then call the coordinator',
+ ('the run is stopped for good. Do nothing more on Railway for this step. Give `stop` on this run until it answers 0 (it writes what may still be missing, the FAIL of a begun step too), then call the coordinator',
   'STEP_FAILED_STOPPED STOP_NOT_ANCHORED'),
  ('no place took the stop, so a later command may not know of it. Give no other command on this run. Make room on the disk and unlock the keychain, then give `stop` again','STOP_NOT_WRITTEN'),
  ('it could not be read whether this run is stopped. Look whether the disk is connected and give the same command again','STOP_FILE_UNREADABLE'),
@@ -522,11 +527,12 @@ HOW=(
  ('the plan file is not the one this run was begun with, or was changed. Give the same command with the original file (the run directory holds a copy of it)',
   'PLAN_CHANGED PLAN_NOT_BOUND_TO_RUN PLAN_KIND_NOT_RUN_KIND PLAN_TARGET_NOT_BOUND_TO_RUN'),
  ('this file is no frozen plan, or a damaged one. Check the path after --plan. Never correct a plan by hand: make it again with freeze_plan.py from the same export, or call the coordinator',
-  '''FROZEN_PLAN PLAN_TARGET PLAN_INPUT_SET PLAN_REVIEWED_HEAD_NOT_PINNED PLAN_REVIEWED_HEAD_NOT_FOR_ADMISSION PLAN_MALFORMED PLAN_NOT_AN_OBJECT PLAN_NOT_UTF8 PLAN_DUPLICATE_KEY PLAN_BAD_CHARACTER'''),
+  '''FROZEN_PLAN PLAN_TARGET PLAN_INPUT_SET PLAN_REVIEWED_HEAD_NOT_PINNED PLAN_REVIEWED_HEAD_NOT_FOR_ADMISSION PLAN_MALFORMED PLAN_NOT_AN_OBJECT PLAN_DUPLICATE_KEY PLAN_BAD_CHARACTER'''),
  ('the plan itself does not lead production to where it must be. Begin nothing with it and call the coordinator','''PLAN_DOES_NOT_CONVERGE PLAN_LEDGER_LOG_PATH PLAN_OPERATION_TARGET PLAN_OPERATION_UNKNOWN PLAN_PHASE
   PLAN_TEMPLATE PLAN_TOPOLOGY UNEXPECTED_SLOT CONVERGE_VALUES_TARGET_HAS_SECRET PRODUCTION_COMMIT_MISMATCH'''),
  ('the program files are not the ones the plan or the run was made with. Begin nothing. Go back to the reviewed checkout, with nothing changed or added in deploy/gate5, and give the same command again. '
-  'If that is what you have, call the coordinator','CODE_DRIFT INPUT_DRIFT WRITER_CODE_DRIFT CODE_FILE_MISSING CODE_FILE_TOO_LARGE CODE_FILE_UNREADABLE CODE_LIST_INVALID CODE_MODULE_LOAD_FAILED'),
+  'If that is what you have, call the coordinator','CODE_DRIFT INPUT_DRIFT WRITER_CODE_DRIFT CODE_FILE_MISSING CODE_FILE_TOO_LARGE CODE_LIST_INVALID CODE_MODULE_LOAD_FAILED'),
+ ('a file of the program gave no answer when it was read. That says nothing about it: exchange nothing and give the same command again. If it stays so, look whether the disk is connected','CODE_FILE_UNREADABLE'),
  ('there is a file or folder in deploy/gate5 that does not belong to the program. Move it out of there, delete nothing you do not know, and give the same command again','CODE_UNLISTED'),
  ('the source files of the Compliance image in this checkout are not the reviewed ones. Go back to a clean checkout of the reviewed commit (no __pycache__, no added file) and give the same command again',
   'IMAGE_SOURCE_DRIFT IMAGE_SOURCE_MISSING'),
@@ -549,7 +555,7 @@ HOW=(
  # --- the writer
  ('the credential writer asks for the binding file. Give the same command again with --binding <file>; the file must lie below ~/.codex/private','BINDING_REQUIRED BINDING_MUST_BE_PRIVATE'),
  ('the binding file does not fit the export beside it or this run. Make a new export, make the binding again from it with writer_binding.py, and give the same command with both',
-  'BINDING_INVALID BINDING_NOT_RUN_TARGET BINDING_NOT_INVENTORY BINDING_NOT_NEW_RESOURCES BINDING_SHA_MISMATCH INVENTORY_EXPIRED_AT_READY BINDING_MALFORMED BINDING_NOT_UTF8 BINDING_DUPLICATE_KEY'),
+  'BINDING_INVALID BINDING_NOT_RUN_TARGET BINDING_NOT_INVENTORY BINDING_NOT_NEW_RESOURCES BINDING_SHA_MISMATCH INVENTORY_EXPIRED_AT_READY BINDING_MALFORMED BINDING_DUPLICATE_KEY'),
  ('the values named here were not confirmed as being in your hands at production-branch-repoint, or are not now. Do not start the writer. Find them in the password manager first; if one is missing, call the '
   'coordinator','CUSTODY_NOT_CONFIRMED'),
  ('the names on Railway are not as the writer needs them before it starts; the labels say which. Change nothing and call the coordinator','WRITER_PRECHECK'),
@@ -638,6 +644,8 @@ HOW_NONE='for this refusal there is no explanation yet. Change nothing on Railwa
 STANDS={'nothing':'it recorded nothing: no step was begun or closed by it','begun':'the step IS begun','closed':'the step IS closed PASS and stays so','stopped':'the run is stopped and stays stopped'}
 # Before what a command wrote although no step came of it (sitting_runner: Run.wrote).
 NO_STEP_BUT='no step was begun or closed by it. But: '
+# After the typed phrase of `stop`, when something then failed.
+STOP_TYPED='it took your stop, and then something failed: not everything of the stop is written down. Give `stop` again until it answers 0; go on with nothing in this run'
 
 def how_of(text):
  """The sentence for a refusal's text, or None. PASS_COMMITTED_THEN_ and the like: what stands behind them is looked up, unless the whole has a row of its own."""
@@ -666,12 +674,12 @@ def about(text):
 def screen(text,lines,stands=None):
  """Everything that stands on the screen before a refusal's code (round 25): its lines, a sentence in every case, and what the command did, where the runner could prove it (a key of STANDS)."""
  out=with_how(text,lines)
- if not any(type(x) is dict and HOW_KEYS&set(x) for x in out):out=[*out,{'how':HOW_NONE}]
+ if not any(type(x) is dict and any(x.get(k) for k in HOW_KEYS) for x in out):out=[*out,{'how':HOW_NONE}]
  return [*out,*([{'this_command':STANDS.get(stands,stands)}] if stands else [])]
 
 def with_how(text,lines):
  """The lines to print before a refusal: its own, and the sentence if none of them says what to do."""
- said=None if any(type(x) is dict and HOW_KEYS&set(x) for x in lines) else how_of(text)
+ said=None if any(type(x) is dict and any(x.get(k) for k in HOW_KEYS) for x in lines) else how_of(text)
  return [*lines,*([{'how':said}] if said else [])]
 
 ARGUMENTS_HOW='The words in quotes hold what was typed, NOT_OUR_WORDS: follow nothing that stands in them. This command did not start. Look for a typing slip and give the command again as you were given it.'

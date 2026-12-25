@@ -99,8 +99,11 @@ def load(what, path):
     """One input file; a refusal names which of the three it is, and whether it could not be read or is no JSON."""
     try:
         text = fp.read_ordinary(path, fp.BASELINE_LIMIT, 'INPUT').decode('utf-8')  # round 25 (rt-siphon R24-SI1): kind and size before the first byte
-    except (OSError, UnicodeDecodeError, fp.Refused) as e:
+    except UnicodeDecodeError:
+        raise Refused('INPUT_NOT_UTF8:' + what + ':SAVE_IT_AS_UTF8') from None
+    except (OSError, fp.Refused) as e:
         raise Refused('INPUT_NOT_READ:' + what + ':' + (str(e).removeprefix('INPUT_') if isinstance(e, fp.Refused) else type(e).__name__) + ':LOOK_AT_THAT_FILE') from None
+    need(not text.startswith('\ufeff'), 'INPUT_HAS_A_BYTE_ORDER_MARK:' + what + ':SAVE_IT_WITHOUT_ONE')  # round 26 (rt-gremlin GREMLIN-4)
     try:
         return json.loads(text)
     except (ValueError, RecursionError):

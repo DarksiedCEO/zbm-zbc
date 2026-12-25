@@ -1468,7 +1468,7 @@ def phase_roles(frozen, phase_name):
 
 # ---- round 25: what stands on the screen, checked wherever a refusal leaves a command, in whatever test of the suite
 SAYS_IT_AGAIN = _re.compile(r"(?:same|this) (?:begin|close|command)(?: \w+)? again|give the same (?:begin|command)", _re.I)
-DOES_NOT_KNOW = _re.compile(r"[Nn]othing (?:was|is|has been) (?:begun|closed|written|recorded|stopped|done|lost)|[Nn]o step was begun")
+DOES_NOT_KNOW = _re.compile(r"[Nn]othing (?:was|is|has been) (?:begun|closed|written|recorded|stopped|done|lost)|[Nn]o step was begun|recorded as (?:failed|closed|begun)")
 RESTORES = _re.compile(r"damaged|put (?:it|them|the (?:exact|whole|original)|back)", _re.I)
 INVENTED = _re.compile(r"[A-Z]|[a-z ]+|KILLED_HERE")  # a refusal a test makes up; no code of ours is one letter or a word in small letters
 ALONE = [True]  # a test with several processes on one run sets it to False: what is new on the disk may then be another one's
@@ -1513,6 +1513,9 @@ def on_the_screen(e, before, after, more=frozenset()):
             f.write(word + "\n")
     if any(x.get("how") == c.HOW_NONE for x in lines):
         return "no sentence for " + code
+    empty = [k for x in lines for k in c.HOW_KEYS & set(x) if not x[k] or (k in ("how", "next") and (type(x[k]) is not str or len(x[k].split()) < 4))]
+    if empty:
+        return "%s has a line that is to say what to do, and says nothing: %s" % (code, sorted(empty))
     of_the_table = [x["how"] for x in lines if "how" in x and x not in list(getattr(e, "more", ()))]
     if of_the_table and not all(w in of_the_table[0] for w in meaning(code) or ()):
         return "%s has another sentence than the one it must have (%s): %s" % (code, meaning(code), of_the_table[0])

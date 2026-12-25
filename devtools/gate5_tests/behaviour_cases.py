@@ -281,7 +281,7 @@ def text_cases():
 
     def judged(guard, answered):
         """guard_first of a file: its outcome, what was asked, and what ended the run. (the guard rule, round 25)"""
-        asked, halted, run = [], [], types.SimpleNamespace(d=Path("/nowhere"), m={"run_id": "r"}, key=b"k")
+        asked, halted, run = [], [], types.SimpleNamespace(wrote=[], d=Path("/nowhere"), m={"run_id": "r"}, key=b"k")
 
         def ask(prompt):
             asked.append(re.search('"([^"]+)"', prompt).group(1))
@@ -525,7 +525,7 @@ def credential_cases():
 def named_way(code):
     """Whether a refusal of the registry comes with what to do about it."""
     try:
-        sr.registry_guard(lambda: sr.need(False, code))
+        sr.registry_guard(lambda: sr.need(False, code), types.SimpleNamespace(get_registry=lambda i: None))
     except sr.Refused as e:
         raise sr.Refused(str(e) + "|says what to do:%s" % bool(getattr(e, "more", ()))) from None
 
@@ -569,7 +569,7 @@ def synced(name):
 
 
 def refusal_after(landed):
-    e = sr.Command(Path("/x"), "merge").how_it_stands(types.SimpleNamespace(halted=False, landed=landed, chain=sr.Chain([], "0" * 64, False), status=lambda n: None), sr.Refused("X"))
+    e = sr.Command(Path("/x"), "merge").how_it_stands(types.SimpleNamespace(halted=False, accepted=False, wrote=[], landed=landed, chain=sr.Chain([], "0" * 64, False), status=lambda n: None), sr.Refused("X"))
     return str(e), [sorted(m) for m in getattr(e, "more", ())]
 
 
