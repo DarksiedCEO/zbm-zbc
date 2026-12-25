@@ -9,6 +9,7 @@ from typing import Any
 
 CONTRACT = "arachne.v2"
 VERSION = "seo-crawl-rules/1"
+# The limits that ``judge`` uses unless it is told others.
 PAGES_MAX = 20  # pages listed in one finding; ``more`` counts the rest
 FINDINGS_MAX = 50  # findings of one rule; ``Looked.not_listed`` counts the rest
 EXAMPLES_MAX = 5
@@ -122,7 +123,7 @@ class Looked:
     judged: int  # pages, links, files or offers, whatever the rule looks at
     not_judged: int
     found: int  # causes, listed or not
-    not_listed: int  # causes beyond FINDINGS_MAX
+    not_listed: int  # causes beyond the limit
 
 
 @dataclass(frozen=True, slots=True)

@@ -364,6 +364,25 @@ def test_the_output_is_bounded_and_says_what_is_left_out() -> None:
     assert all(len(p) <= 160 for f in result.findings for p in f.proof)
 
 
+def test_the_limits_can_be_changed_and_the_counts_stay_exact() -> None:
+    pages = [*CLEAN, *(page(f"/x{i}", 100 + i, body=["Soon."]) for i in range(60)),
+             *(page(f"/y{i}", 200 + i, x={"titles": [f"Lamp Y{i}", "Shop"]}) for i in range(30))]
+
+    def counts(**limits: int | None) -> tuple[int, int, int, int, int, int]:
+        result = judge(pages, LINKS, SUMMARY, OWN, **limits)
+        thin = next(r for r in result.looked if r.rule == "thin_page")
+        shared = next((f for f in result.findings if f.rule == "title_multiple"), None)
+        assert thin.found == 60 and (shared is None or len(shared.pages) + shared.more == 29)
+        return (sum(f.rule == "thin_page" for f in result.findings), thin.found, thin.not_listed,
+                len(shared.pages) if shared else -1, shared.more if shared else -1, len(result.looked))
+    assert counts() == (50, 60, 10, 20, 9, len(RULES))
+    assert counts(findings_max=None, pages_max=None) == (60, 60, 0, 29, 0, len(RULES))
+    assert counts(findings_max=3, pages_max=0) == (3, 60, 57, 0, 29, len(RULES))
+    assert counts(findings_max=0) == (0, 60, 60, -1, -1, len(RULES))
+    with pytest.raises(ValueError, match="0 or more"):
+        counts(pages_max=-1)
+
+
 def test_proof_is_one_printable_line() -> None:
     bad = page("/x", 20, x={"titles": ["A\nB\u202e" + "x" * 500, "Shop"]})
     (one,) = crawl(bad).findings

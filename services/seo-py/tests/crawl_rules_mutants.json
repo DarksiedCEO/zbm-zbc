@@ -1,8 +1,8 @@
 [
  {"file":"src/crawl_rules/site.py","old":"elif not rows:","new":"elif True:","tests":"tests/test_crawl_rules.py"},
  {"file":"src/crawl_rules/site.py","old":"State.PARTLY if self.judged else State.NOT_JUDGED","new":"State.NONE_FOUND","tests":"tests/test_crawl_rules.py"},
- {"file":"src/crawl_rules/site.py","old":"others[:PAGES_MAX]","new":"others","tests":"tests/test_crawl_rules.py"},
- {"file":"src/crawl_rules/site.py","old":"self.findings[:FINDINGS_MAX]","new":"self.findings","tests":"tests/test_crawl_rules.py"},
+ {"file":"src/crawl_rules/site.py","old":"others[:self.pages_max]), len","new":"others), len","tests":"tests/test_crawl_rules.py"},
+ {"file":"src/crawl_rules/site.py","old":"self.findings[:findings_max]","new":"self.findings","tests":"tests/test_crawl_rules.py"},
  {"file":"src/crawl_rules/site.py","old":"if p.service or p.r[\"depth\"] == 0:","new":"if p.service:","tests":"tests/test_crawl_rules.py"},
  {"file":"src/crawl_rules/site.py","old":"if says and short and not p.x[\"offers\"]:","new":"if says and not p.x[\"offers\"]:","tests":"tests/test_crawl_rules.py"},
  {"file":"src/crawl_rules/site.py","old":"and not p.service and p.url not in self.notices","new":"and p.url not in self.notices","tests":"tests/test_crawl_rules.py"},
