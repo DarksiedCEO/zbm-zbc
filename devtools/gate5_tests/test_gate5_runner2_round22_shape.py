@@ -18,7 +18,7 @@ import test_gate5_runner2 as T  # noqa: E402
 import test_gate5_runner2_round19_files as r19f  # noqa: E402
 
 WRONG = "GUARD_EVIDENCE_MALFORMED:NOTHING_BEGUN_CORRECT_THE_FILE_AND_GIVE_IT_AGAIN"
-USED, PAST, NO_TEXT = "RAILWAY_CONFIG_APPLY_USED", "COMPLIANCE_STARTED_PAST_CONFIG_LOAD", "GUARD_EVIDENCE_UNDECODABLE"
+USED, PAST, NO_TEXT = "RAILWAY_CONFIG_APPLY_USED", "COMPLIANCE_STARTED_PAST_CONFIG_LOAD", "EVIDENCE_NOT_UTF8"
 OTHERS = {"secret-commit": "THIS_IS_THE_GUARD_OF_compliance-commission:NOTHING_BEGUN_GIVE_THE_GUARD_OF_THIS_STEP",
           "compliance-commission": "THIS_IS_THE_GUARD_OF_secret-commit:NOTHING_BEGUN_GIVE_THE_GUARD_OF_THIS_STEP"}
 CRASHED = {"deployment_status": "CRASHED", "stopped_at": "config.load"}
@@ -99,6 +99,7 @@ class Shape(r19f.Files):
             self.assertIsNone(self.give(step, json.dumps(self.guard))[0])  # the same run, after all of them
             self.assertEqual(self.status_of(step), "UNKNOWN")
 
+    @rs.types_the_phrase()
     def test_the_guard_of_the_other_step(self):
         for step in self.STEPS:
             self.at(step)
@@ -128,6 +129,7 @@ class Shape(r19f.Files):
                     n += 1
         self.assertEqual(n, 2 * 7 * (15 + 11))
 
+    @rs.types_the_phrase()
     def test_through_the_real_begin(self):
         """Each shape and each damage once with a fact, the facts in turn: the run ends."""
         for step in self.STEPS:
@@ -138,6 +140,7 @@ class Shape(r19f.Files):
                 self.assertEqual(self.give(step, change(state(self.guard)))[0], code, (step, what))
                 self.assertOpen(step, False, (step, what))
 
+    @rs.types_the_phrase()
     def test_a_readback_of_other_services_is_no_guard(self):
         """Round 23, N1: the operator's own readback of the four services (they run: SUCCESS) in the place of the guard says nothing about Compliance."""
         quote = lambda sign: lambda t: "Here's the readback:\n\n" + "\n".join(sign + x for x in t.split("\n")) + "\n\nThat's all.\n"  # noqa: E731
@@ -181,7 +184,7 @@ class Shape(r19f.Files):
         for step in self.STEPS:
             self.at(step)
             self.assertEqual(self.give(step, b"\xff\xfe\xfd" + b"\x80" * 20)[0], NO_TEXT)
-            self.assertOpen(step, False, step)
+            self.assertOpen(step, True, step)
 
 
 class Values(unittest.TestCase):

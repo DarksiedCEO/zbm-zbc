@@ -33,6 +33,7 @@ def _typist_patch():
         return []
     return [patch.object(sr, "read_fingerprint", runner2_support.fingerprint_typist())]
 from test_sitting_runner import synthetic_baseline  # noqa: E402
+import runner2_support as rs  # noqa: E402
 from runner2_support import IMAGES, chain_pass  # noqa: E402
 from table_pins import K  # noqa: E402
 
@@ -470,6 +471,7 @@ class ComplianceGuards(Base):
             self.assertIsNone(sr.record(self.run, "secret-commit"))
             self.assertFalse((self.run / "STOP").exists())
 
+    @rs.types_the_phrase()
     def test_fatal_findings_write_stop(self):
         cases = [
             (

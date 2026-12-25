@@ -117,7 +117,7 @@ RAISED_ELSEWHERE = {
                                                                           "GROWTH_IS_NOT_MEASURED_HERE")},
     **{"decision|bad text in " + k: "refused:DECISIONS_TEXT_CHARACTER:\"D01-a\":NOT_OUR_WORDS" for k in ("decided_by", "question", "resolution")},
     **{"halts on|" + c: "refused:%s|halted:%s" % (c, c) for c in (
-        "COMPLIANCE_STARTED_PAST_CONFIG_LOAD", "GUARD_EVIDENCE_UNDECODABLE", "RAILWAY_CONFIG_APPLY_USED")},
+        "COMPLIANCE_STARTED_PAST_CONFIG_LOAD", "RAILWAY_CONFIG_APPLY_USED")},
     # round 22 (Q-b): guard_faults names every fault itself
     **{"compliance-commission|commission_guard||without " + k: "refused:GUARD_EVIDENCE_MALFORMED:NOTHING_BEGUN_CORRECT_THE_FILE_AND_GIVE_IT_AGAIN" for k in ("staged_on_compliance", "unrelated_staged_changes")},
     # round 22: the case itself says whether the refusal told what to do

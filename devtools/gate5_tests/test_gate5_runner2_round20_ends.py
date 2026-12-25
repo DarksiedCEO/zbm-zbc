@@ -40,13 +40,13 @@ NOBLOCK = lambda: patch.object(sr, "open_blockers", lambda n: [])  # noqa: E731
 # taken back was started and its outcome is unknown. Round 22: damage is no cause.
 CAUSES = {"STOP_SEEN": "operator", "STOP_COMMAND": "operator", "OPERATOR_FAIL": "operator", "SIGNAL": "operator", "SITTING1_STOPPED": "operator",
           "RAILWAY_CONFIG_APPLY_USED": "fact", "COMPLIANCE_STARTED_PAST_CONFIG_LOAD": "fact",
-          "GUARD_EVIDENCE_UNDECODABLE": "fact", "RECORD_UNCERTAIN": "begun", "WRITER_UNFINISHED": "begun"}
+          "RECORD_UNCERTAIN": "begun", "WRITER_UNFINISHED": "begun"}
 # every call that ends a run, and every one that makes a stop durable for a cause or a computed source: (function, as written)
 HALTS = {("Command.look_at_sitting1", "'SITTING1_STOPPED'"), ("Run._commit", "'RECORD_UNCERTAIN'"), ("Run._commit", "'STOP_SEEN'"), ("Run.append", "'STOP_SEEN'"),
          ("_close_locked", "'OPERATOR_FAIL' if reason is None else 'WRITER_UNFINISHED'"), ("_run_writer", "'STOP_SEEN'"),
-         ("_run_writer", "'WRITER_UNFINISHED'"), ("end_or_leave", "*ends"), ("guard_first", "fatal"), ("guard_first", "str(e)"),
+         ("_run_writer", "'WRITER_UNFINISHED'"), ("end_or_leave", "*ends"), ("guard_doubt", "fact"),
          ("sitting1_bound.__enter__", "'SITTING1_STOPPED'"),
-         ("_stop", "'STOP_COMMAND'"), ("stop_seen", "'STOP_SEEN'"), ("verify_pre", "str(e)")}
+         ("_stop", "'STOP_COMMAND'"), ("stop_seen", "'STOP_SEEN'")}
 SEEN = {("_close_locked", "decided='OPERATOR_FAIL'"), ("halt", "decided=cause"), ("latch_read", "found=('KEY_STORE',),of=run_id,who=who"), ("load_chain", "found=('CHAIN',)"),
         ("_key_store_first", "found=('CHAIN',),of=x,who=who"), ("_key_store_first", "found=('KEY_STORE',),of=x,who=who"), ("_key_store_first", "who=who"),
         ("status.look", "found=tuple(found),of=here[0].place or here[0].own,who=here[0]"), ("sitting1_is_stopped", "who=who"), ("Command.look_at_sitting1", "who=Owners(bound)"),
@@ -143,9 +143,10 @@ CLAUSES = {
     "create_manifest": ["(Refused, ValueError) raise", "Refused raise", "FileExistsError raise", "OSError raise"],
     "decisions_obj": ["freeze_plan.Refused raise"], "exists": ["FileNotFoundError answer"],
     "export_for": ["freeze_plan.Refused raise", "(KeyError, TypeError, AttributeError, ValueError, IndexError, OverflowError, RecursionError) raise"],
-    "for_each": ["Refused raise"], "group_gone": ["ProcessLookupError answer", "PermissionError answer"],
-    "guard_faults.is_a_time": ["Refused answer"], "guard_first": ["Refused answer", "Refused raise"], "guard_text": ["UnicodeDecodeError answer"],
-    "halt": ["(Refused, OSError) raise"], "instant_or_none": ["(ValueError, OverflowError) answer"],
+    "for_each": ["Refused raise"], "group_gone": ["ProcessLookupError answer", "PermissionError answer"], "guard_doubt": ["Refused answer"],
+    "guard_doubts": ["(Refused, OSError, AttributeError) answer"], "guard_faults.is_a_time": ["Refused answer"],
+    "guard_first": ["Refused answer", "Refused raise"], "guard_says": ["(ValueError, RecursionError) answer"],
+    "guard_text": ["UnicodeDecodeError answer"], "halt": ["(Refused, OSError) raise"], "instant_or_none": ["(ValueError, OverflowError) answer"],
     "interruptible.__enter__": ["BaseException raise"], "is_kind": ["(FileNotFoundError, NotADirectoryError) answer"],
     "items_gone": ["Refused answer"], "keep_plan": ["(Refused, OSError) answer"], "latch_stop": ["(Refused, OSError) answer"],
     "latches": ["(Refused, OSError) answer"], "left_the_question": ["Refused answer"], "load_evidence_full": ["Refused raise", "Exception raise"],
@@ -538,15 +539,16 @@ class GuardText(r13.LiveBase):
         with NOBLOCK():
             return refused(sr.main, ["begin", "secret-commit", "--run", str(self.run), "--plan", str(self.plan), "--evidence", str(f)]), sr.status(self.run)["stopped"]
 
+    @rs.types_the_phrase()
     def test_each_kind_of_file(self):
-        """On the lost-run list: the guard's fatal facts, and bytes that are no text. Not on it (Q-b): a wrong shape or damage alone."""
+        """On the lost-run list: the guard's fatal facts, once a person typed them (round 25). Not on it: a wrong shape, damage, or bytes that are no text."""
         good = json.dumps(T.guard()).encode()
         fatal, bom = good.replace(b'"railway_config_apply_used": false', b'"railway_config_apply_used": true'), b"\xef\xbb\xbf"
         self.assertNotEqual(good, fatal)
         for name, data, want in (
                 ("a mark and a fatal fact", bom + fatal, ("RAILWAY_CONFIG_APPLY_USED", True)),
                 ("a fatal fact", fatal, ("RAILWAY_CONFIG_APPLY_USED", True)),
-                ("no text", b"\xff\xfe\xfd" + b"\x80" * 20, ("GUARD_EVIDENCE_UNDECODABLE", True)),
+                ("no text", b"\xff\xfe\xfd" + b"\x80" * 20, ("EVIDENCE_NOT_UTF8", False)),
                 ("cut off, one of its own keys", b'{"compliance_deployments": [{"deployment_status": "CRASHED", "stopped_at": "config.load"', ("EVIDENCE_MALFORMED", False)),
                 ("cut off, and a fact in it", b'{"compliance_deployments": [{"deployment_status": "SUCCESS", "stopped_at": "config.load"', ("COMPLIANCE_STARTED_PAST_CONFIG_LOAD", True)),
                 ("a wrong shape", json.dumps({**T.guard(), "note": 1}).encode(), ("GUARD_EVIDENCE_MALFORMED:NOTHING_BEGUN_CORRECT_THE_FILE_AND_GIVE_IT_AGAIN", False)),

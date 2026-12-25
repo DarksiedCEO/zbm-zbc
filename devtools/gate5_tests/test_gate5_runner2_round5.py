@@ -387,6 +387,7 @@ class FatalGuardFactFirst(r4.Base):
     """rt-gremlin validation-inconsistent:1718 (review): railway_config_apply_used=true is dropped (GUARD_SCHEMA, run
     not stopped) when any unrelated part of the guard evidence is malformed."""
 
+    @rs.types_the_phrase()
     def test_fatal_fact_stops_despite_malformed_rows(self):
         self.history(*before("secret-commit"))
         g = T.guard()

@@ -180,6 +180,7 @@ class GuardReader(r19f.Files):
                 "start cut off": text[3:], "start cut off by two": text[2:], "a comma twice": text.replace(", ", ",, ", 1), "no comma": text[:i].rstrip(", ") + " " + text[i:],
                 "a quote before the fact": text[:i] + '" ' + text[i:]}
 
+    @rs.types_the_phrase()
     def test_the_begin_ends_the_run(self):
         self.at("secret-commit")
         for name in self.damaged():

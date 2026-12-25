@@ -189,7 +189,8 @@ class NotEnded(seven.Base):
         got, more = self.more("begin", COMMIT, "--evidence", self.ev(short), "--production-export", self.ev(export))
         self.assertIn("GUARD_HAS_FEWER_ROWS", got)
         for text in (more[-1]["how"], CHECKLIST.replace("`", "").replace("*", "")):
-            self.assertIn("its log ends elsewhere, or nobody knows where it stopped: give no guard, type nothing, leave the step as it is and contact the coordinator", text)
+            self.assertIn("nds elsewhere, or nobody knows where it stopped: give no guard, type nothing, leave the step as it is and contact the coordinator", text)
+            self.assertIn("never started", text)
             self.assertNotIn("stopped_at where its log ends", text)
         self.assertIs(self.state()[1], False)
 

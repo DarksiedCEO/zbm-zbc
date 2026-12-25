@@ -125,7 +125,9 @@ class StopOrdering(r4.Base):
         self.assertEqual(self.status_of("baseline"), "FAIL")
         self.assertEqual(sr.main(["stop", "--run", str(self.run), "--plan", str(self.plan)]), 0)  # round 23 (N4)
 
-    def test_fatal_guard_at_begin_with_key_store_and_disk_down_leaves_the_marker(self):
+    @rs.types_the_phrase()
+    def test_a_guard_whose_doubt_cannot_be_recorded(self):
+        """Round 25 (the guard rule): what the guard says is recorded before it is asked. Where the disk takes nothing, nothing is asked and nothing begun or ended; `stop` stops the run even then."""
         self.history(*before("secret-commit"))
         g = {**T.guard(), "railway_config_apply_used": True}
         evf = self.ev(g)
@@ -143,8 +145,11 @@ class StopOrdering(r4.Base):
         with patch.object(self.ks, "set_stop", refuse), rs.disk(open=ro_open), \
                 patch.object(sr, "open_blockers", lambda n: []):
             r = self.try_call("begin", "secret-commit", "--evidence", evf)
+            self.assertIn("NOT_DONE:OSError", str(r))
+            self.assertEqual((stop_marker(self.root, self.run).exists(), self.status_of("secret-commit")), (False, None))
+            with self.assertRaisesRegex(sr.Refused, "^STEP_FAILED_STOPPED:"):  # stopped; the records are for a later `stop`
+                sr.main(["stop", "--run", str(self.run)])
         self.ks.faults = []
-        self.assertIsInstance(r, sr.Refused)
         self.assertTrue(stop_marker(self.root, self.run).exists())
         self.assertTrue(self.stopped())
         with patch.object(sr, "open_blockers", lambda n: []):
@@ -222,12 +227,14 @@ class GuardEvidenceStrict(r4.Base):
 
     WRONG = "GUARD_EVIDENCE_MALFORMED:NOTHING_BEGUN_CORRECT_THE_FILE_AND_GIVE_IT_AGAIN"  # round 22 (Q-b): plain
 
+    @rs.types_the_phrase()
     def test_unhashable_status_before_a_fatal_row_is_fatal(self):
         g = T.guard()
         g["compliance_deployments"] = [{"stopped_at": "config.load", "deployment_status": ["CRASHED"]},
                                        {"stopped_at": "api.listen", "deployment_status": "SUCCESS"}]
         self.given("secret-commit", g, "COMPLIANCE_STARTED_PAST_CONFIG_LOAD", True)
 
+    @rs.types_the_phrase()
     def test_config_apply_values_that_are_no_boolean(self):
         """One that says yes ends the run; one that says no, or nothing, is corrected (Q-b)."""
         for i, v in enumerate((1, "true", "yes", 0, None)):

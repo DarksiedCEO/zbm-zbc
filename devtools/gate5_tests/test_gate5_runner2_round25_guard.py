@@ -5,6 +5,7 @@ from pathlib import Path
 
 TESTS = Path(__file__).resolve().parent
 sys.path[:0] = [str(TESTS.parents[1] / "deploy/gate5"), str(TESTS)]
+import runner2_support as rs  # noqa: E402
 import sitting_runner as sr  # noqa: E402
 import test_gate5_runner2_round19_files as r19f  # noqa: E402
 
@@ -28,6 +29,7 @@ class Spelling(r19f.Files):
                     self.assertOpen(step, True, rows)
             self.assertIsNone(self.given(step, row("CRASHED")))  # the same run, the word corrected
 
+    @rs.types_the_phrase()
     def test_a_fact_in_other_letters_is_the_same_fact(self):
         for step in self.STEPS:
             for bad in (row("Success"), row("success "), row("Sleeping", ""), row("Crashed", ""), row("Crashed", " "), row("crashed", "listener")):

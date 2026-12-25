@@ -41,6 +41,7 @@ def _typist_patch():
     if not hasattr(sr, "read_fingerprint"):
         return []
     return [patch.object(sr, "read_fingerprint", runner2_support.fingerprint_typist())]
+import runner2_support as rs  # noqa: E402
 from runner2_support import IMAGES, att as att_for, MemoryKeyStore, binding_for, chain_pass, share_keystore  # noqa: E402
 from test_gate5_runner2 import (FOUR, WRITER_NAMES, baseline, commission, commission_guard, guard,  # noqa: E402
                                 readback, routing_rb, staged)
@@ -1338,6 +1339,7 @@ class Round3MutationKills(Base):
         self.assertEqual(recs[1]["note"], "OPERATOR_FAIL:" + "R" * 86 + "...[CUT:134]..." + "R" * 80)  # round 20: the cause first; round 22: the cut is said
         self.assertEqual(recs[2]["note"], "OPERATOR_FAIL:" + "R" * 86 + "...[CUT:134]..." + "R" * 80)
 
+    @rs.types_the_phrase()
     def test_guard_fatal_at_begin_writes_a_chained_stop(self):
         if not R3:
             self.fail("round 3")

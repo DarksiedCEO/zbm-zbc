@@ -335,8 +335,8 @@ HOW=(
  ('the file begins with an invisible mark that some editors write. Save it as plain UTF-8 text without a byte order mark and give the same command again','EVIDENCE_HAS_A_BYTE_ORDER_MARK'),
  ('Compliance is still starting and has shown nothing yet. Wait until Railway shows that it has ended, read the guard again and give the same command with the new file',
   'COMPLIANCE_IS_STILL_STARTING'),
- ('the guard says what must not be: Compliance ran past config.load, or railway config apply was used, or the file is no text. Change nothing on Railway and call the '
-  'coordinator','COMPLIANCE_STARTED_PAST_CONFIG_LOAD RAILWAY_CONFIG_APPLY_USED GUARD_EVIDENCE_UNDECODABLE'),
+ ('the guard says what must not be: Compliance ran past config.load, or railway config apply was used, and that was typed. Change nothing on Railway and call the '
+  'coordinator','COMPLIANCE_STARTED_PAST_CONFIG_LOAD RAILWAY_CONFIG_APPLY_USED'),
  ('the guard file is not in its form. docs/deploy/gate5-examples holds a right one for this step: correct the file from what Railway shows and give the same command again',
   'GUARD_EVIDENCE_MALFORMED'),
  ('the names in the guard are not the ones Compliance must have at this point. Read the variable names of compliance on Railway again; if they are really like that, change nothing and call the coordinator',
@@ -609,6 +609,7 @@ HOW=(
   'same command with it','SECRET_COMMIT_STAGED_OVER_LIVE'),
  ('the name of the run directory holds a character that nobody sees. Make a new directory, type its name by hand with plain letters, and give the command with it',
   'RUN_DIR_NAME_CANNOT_BE_READ_AGAIN'),
+ ('the guard file says something that would end this run. Look at Railway again: correct the file, or contact the coordinator','THE_GUARD_SAYS_WHAT_MUST_NOT_BE'),
 )
 # The runner's own words for its insides: no file and no operator makes them. If one is ever seen, the program is wrong.
 HOW_INSIDE=('this must not happen: it is an error in the program, not in what you did. Change nothing, give no further command, and send the whole screen to the coordinator','''CAUSE_WITHOUT_A_ROW UNKNOWN_EVIDENCE_KIND

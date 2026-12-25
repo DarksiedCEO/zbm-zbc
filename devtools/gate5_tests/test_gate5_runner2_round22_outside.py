@@ -128,6 +128,7 @@ class GuardText(r19f.Files):
     def one_a_line(self, **more):
         return json.dumps({**self.guard, **more}, indent=1)
 
+    @rs.types_the_phrase()
     def test_a_stated_fact_ends_the_run_behind_any_sign(self):
         for step in self.STEPS:
             for sign in self.SIGNS:

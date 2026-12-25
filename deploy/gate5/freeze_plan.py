@@ -1057,7 +1057,7 @@ def compliance_unfit(ld, place=COMPLIANCE_PLACES[0], freezing=False):
          'write "log_ends_at": "config.load" beside its status in latestDeployment, and give the file again. ' + (
          'It does not, or Railway shows its log no more: deploy Compliance once more before you freeze; it must end at config.load. The checklist says what to look at before that ("Days before the '
          'freeze: Compliance")' if freezing else 'There is no log of ours (its image was not pulled, it never started): deploy Compliance once more, wait until it has ended at config.load, and '
-         'export again. Its log ends anywhere else, or it fails again: contact the coordinator')}]
+         'export again; in the guard the row of this one says stopped_at "never started". Its log ends anywhere else, or it fails again: contact the coordinator')}]
 
 def with_lines(e, lines):
     e.more = lines

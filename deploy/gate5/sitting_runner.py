@@ -156,7 +156,7 @@ STOPPED_STATUSES = frozenset({'CRASHED', 'FAILED', 'REMOVED'})
 STILL_STARTING = frozenset({'BUILDING', 'DEPLOYING', 'INITIALIZING', 'QUEUED', 'WAITING'})
 # A pre-check finding that the store may already be dirty, or that the IaC was applied, ends the run.
 # Round 22 (Q-b, Andre 2026-12-24 13:51 PT): a guard of a wrong shape is not among them: it is refused, corrected and given again.
-GUARD_FATAL = frozenset({'COMPLIANCE_STARTED_PAST_CONFIG_LOAD', 'RAILWAY_CONFIG_APPLY_USED', 'GUARD_EVIDENCE_UNDECODABLE'})
+GUARD_FATAL = frozenset({'COMPLIANCE_STARTED_PAST_CONFIG_LOAD', 'RAILWAY_CONFIG_APPLY_USED'})
 GUARD_MALFORMED = 'GUARD_EVIDENCE_MALFORMED:NOTHING_BEGUN_CORRECT_THE_FILE_AND_GIVE_IT_AGAIN'
 # Sitting-start image source check, enforced at baseline close: these files in the checkout the runner runs from
 # must be byte-identical to their f5fa44b6 versions (the pinned Compliance image's source commit). The image
@@ -181,6 +181,7 @@ MANIFEST = 'manifest.json'
 RECORD_FILE = re.compile(r'rec-([0-9]{4})\.json')
 # Nothing else may exist in a run directory (no sub-directory); a crash leftover .tmp-* is a stop condition (round 7).
 PLAN_COPY = 'plan.json'  # round 22 (K33): the exact plan file, kept beside the records; no command trusts it, a refusal names it
+DOUBT_FILE = re.compile(r'guard-doubt-([0-9]{4})\.json')  # Round 25 (Andre, 2026-12-25): what a guard file said that must not be, and the answer
 RUN_DIR_FIXED = frozenset({MANIFEST, 'STOP', 'writer-state.json', PLAN_COPY})
 MANIFEST_SCHEMA = 'gate5-run-manifest-v4'  # round 10: kind and sitting1
 RECORD_SCHEMA = 'gate5-run-record-v3'
@@ -1229,7 +1230,7 @@ def entries(d):
     attacker who can write the directory but holds no key could otherwise put text in front of the operator). Round 7: a
     crash leftover (STRAY_TMP) is listed; load_chain makes it a stop condition."""
     names = [e for e in names_in(d) if not PREPARED.fullmatch(e)]
-    own = [e for e in names if e in RUN_DIR_FIXED or RECORD_FILE.fullmatch(e) or STRAY_TMP.fullmatch(e)]
+    own = [e for e in names if e in RUN_DIR_FIXED or RECORD_FILE.fullmatch(e) or STRAY_TMP.fullmatch(e) or DOUBT_FILE.fullmatch(e)]
     return own, len(own) != len(names)
 
 # Round 18/19 (class B): ONE function answers "is this run stopped, and why": stop_sighted. It looks at the STOP file, then at
@@ -1264,9 +1265,8 @@ ENDS = {
     'OPERATOR_FAIL': ('operator', 'the typed CLOSE <step> FAIL'),
     'SIGNAL': ('operator', 'TERM, HUP or INT while a step is begun'),
     'SITTING1_STOPPED': ('operator', 'the sitting-1 run of an admission run is stopped'),
-    'RAILWAY_CONFIG_APPLY_USED': ('fact', 'the guard says so'),
-    'COMPLIANCE_STARTED_PAST_CONFIG_LOAD': ('fact', 'the guard says so'),
-    'GUARD_EVIDENCE_UNDECODABLE': ('fact', 'the guard file is no text in any encoding (approved, round 6)'),
+    'RAILWAY_CONFIG_APPLY_USED': ('fact', 'the guard says so, and the operator typed that it is so'),
+    'COMPLIANCE_STARTED_PAST_CONFIG_LOAD': ('fact', 'the guard says so, and the operator typed that it is so'),
     'RECORD_UNCERTAIN': ('begun', 'a record announced in the key store that did not land, or a write a crash left half done'),
     'WRITER_UNFINISHED': ('begun', 'the writer was released, or left a state file, and did not finish'),
 }
@@ -3199,6 +3199,10 @@ def status(d):
                 out['control_schedule_activation_deadline'] = first_due_deadline(due)
             except Refused as e:
                 out['control_schedule_activation_deadline'] = 'UNAVAILABLE:' + credential_plan.shortened(safe_text(e), 60)
+        if known is not None and known.key is not None and m is not None:
+            doubts = guard_doubts(types.SimpleNamespace(d=d, m=m, key=known.key))
+            if doubts:
+                out['guard_doubts'] = doubts
         answered(out, latch)
         if out['stop_held_by']:
             out['stopped_because'] = why_stopped(chain)
@@ -5527,7 +5531,7 @@ COMMISSION_GUARD_EXTRA = frozenset({'staged_on_compliance', 'unrelated_staged_ch
 
 def guard_fatal_first(ev, extra=frozenset()):
     """Round 6: the guard evidence of secret-commit and compliance-commission is judged FIRST. Round 22 (Q-b): a wrong shape is a plain refusal that names each fault (a fatal
-    fact in such a file ends the run all the same: guard_first). In a well-formed guard railway_config_apply_used must be false, and every deployment row
+    fact in such a file is asked back all the same: guard_first). In a well-formed guard railway_config_apply_used must be false, and every deployment row
     stopped at config.load with a stopped status. Q-f: when the ONLY fault is a deployment that is still
     starting (it stopped nowhere yet), the refusal is plain (it is not in GUARD_FATAL): nothing begun, the run goes on."""
     faults = guard_faults(ev, extra)
@@ -5535,11 +5539,17 @@ def guard_fatal_first(ev, extra=frozenset()):
         raise refused_with(GUARD_MALFORMED, faults)
     need(ev['railway_config_apply_used'] is False, 'RAILWAY_CONFIG_APPLY_USED')
     starting = [x for x in ev['compliance_deployments'] if x['deployment_status'] in STILL_STARTING and x['stopped_at'] in ('', 'config.load')]
-    need(all(x in starting or x['stopped_at'] == 'config.load' and x['deployment_status'] in STOPPED_STATUSES
+    need(all(x in starting or never_started(x) or x['stopped_at'] == 'config.load' and x['deployment_status'] in STOPPED_STATUSES
              for x in ev['compliance_deployments']), 'COMPLIANCE_STARTED_PAST_CONFIG_LOAD')
     need(not starting, 'COMPLIANCE_IS_STILL_STARTING:WAIT_AND_READ_THE_GUARD_AGAIN')
 
 GUARD_ROW = frozenset({'deployment_status', 'stopped_at'})
+
+NEVER_STARTED = 'never started'  # Round 25 (Andre, 2026-12-25; rt-nemesis NEM-1): the one true word for a deployment of which no process of ours ever ran (its image was not pulled, or Railway skipped it)
+NEVER_STATUSES = ('FAILED', 'SKIPPED', 'REMOVED')
+
+def never_started(row):
+    return row['stopped_at'] == NEVER_STARTED and row['deployment_status'] in NEVER_STATUSES
 
 def guard_faults(ev, extra):
     """What is wrong with the shape of a guard, one line each; empty: exactly its keys, each with its type."""
@@ -5565,10 +5575,14 @@ def guard_faults(ev, extra):
         if not (type(x) is dict and set(x) == GUARD_ROW and all(type(v) is str for v in x.values())) and len(out) < 8:
             out.append({'wrong': 'row %d of compliance_deployments' % (n + 1), 'it_must_be': 'exactly deployment_status and stopped_at, both text in quotes',
                         'not_a_key_of_a_row': quoted(set(x) - GUARD_ROW) if type(x) is dict else []})
-        for k, words in (('deployment_status', tuple(freeze_plan.DEPLOYMENT_STATUSES)), ('stopped_at', ('config.load',))) if type(x) is dict else ():
+        for k, words in (('deployment_status', tuple(freeze_plan.DEPLOYMENT_STATUSES)), ('stopped_at', ('config.load', NEVER_STARTED))) if type(x) is dict else ():
             right = next((w for w in words if type(x.get(k)) is str and x[k] != w and spelled(x[k]) == spelled(w)), None)
             if right is not None and len(out) < 8:  # round 25 (rt-gremlin GREMLIN-1)
                 out.append({'wrong': 'row %d of compliance_deployments, %s' % (n + 1, k), 'your_word': credential_plan.outside(x[k]), 'it_must_be': 'exactly ' + json.dumps(right) + ', in these letters and without a blank'})
+        if type(x) is dict and x.get('stopped_at') == NEVER_STARTED and type(x.get('deployment_status')) is str and freeze_plan.DEPLOYMENT_STATUSES.get(x['deployment_status']) in ('down', 'passing') \
+                and x['deployment_status'] not in NEVER_STATUSES and len(out) < 8:
+            out.append({'wrong': 'row %d of compliance_deployments' % (n + 1), 'it_must_be': '"never started" stands only beside FAILED, SKIPPED or REMOVED. CRASHED: a process ran, its log says where it ended. Still '
+                        'starting: "" until it has ended'})
     asks('compliance_variable_names', lambda v: type(v) is list and all(type(n) is str and VARIABLE_NAME.fullmatch(n) for n in v) and len(v) == len(set(v)),
          'a list of the names of variables, each once, names only')
     # Round 8 (rt-inquisitor claim-falsified checklist:669): an impossible instant (2026-02-30T...) is a wrong shape too.
@@ -5623,15 +5637,16 @@ def every_compliance_row(guard, export, known):
             *[{'compliance_deployment': i, 'created': at, 'first_shown_by': step} for i, at, step in sorted(seen.values(), key=lambda x: canonical_instant(x[1]))],
             {'how': 'the guard has one row for every deployment of Compliance, at least for these. Look at each on Railway: where did it stop? Add its row and read the guard again. One that '
                     'was replaced is REMOVED: deployment_status REMOVED, stopped_at config.load if its log ends there. One that Railway does not list any more: REMOVED, and stopped_at as you read it when it '
-                    'was the latest (the guard of the step before). If one has no log of ours (its image never started), its log ends elsewhere, or nobody knows where it stopped: give no guard, type nothing, leave the step as it is and contact '
-                    'the coordinator. Waiting costs nothing; a row with any other stopped_at ends the run'}])
+                    'was the latest (the guard of the step before). If it never started (no log of ours: its image was not pulled, or Railway skipped it): stopped_at "never started". If its log ends elsewhere, or nobody knows where it stopped: give no guard, '
+                    'type nothing, leave the step as it is and contact the coordinator. Waiting costs nothing'}])
 
 def compliance_guard(ev):
     """Content checks of guard evidence already parsed by guard_fatal_first (these refusals leave the step open)."""
     deps, names = ev['compliance_deployments'], ev['compliance_variable_names']
     need('COMPLIANCE_LEGAL_URL' not in names, 'COMPLIANCE_LEGAL_URL_PRESENT')
     need(all(n in names for n in LEGAL_TOKENS), 'COMPLIANCE_LEGAL_TOKENS_ABSENT')
-    return (f'compliance guard: {len(deps)} deployment(s), each stopped at config.load; Legal triple incomplete; '
+    never = sum(map(never_started, deps))
+    return (f'compliance guard: {len(deps)} deployment(s), each stopped at config.load' + (f' but {never} that never started' if never else '') + '; Legal triple incomplete; '
             'no config apply')
 
 # ------------------------------------------------------------------------------------------------ transitions
@@ -5973,7 +5988,7 @@ def guard_fact(key, v, cut=False, ours=True):
         return next((x for x in (guard_fact(key, i, ours=ours) for i in v if type(i) is not list) if x), None)
     if _mark(key) == 'railwayconfigapplyused':
         return 'RAILWAY_CONFIG_APPLY_USED' if v is True or is_int(v) and v != 0 or type(v) is str and v.strip().casefold() in ('true', 'yes', '1') else None
-    harmless = {'stoppedat': ('', 'config.load'), 'deploymentstatus': ('', *STOPPED_STATUSES, *STILL_STARTING)}.get(_mark(key))
+    harmless = {'stoppedat': ('', 'config.load', NEVER_STARTED), 'deploymentstatus': ('', *STOPPED_STATUSES, *NEVER_STATUSES, *STILL_STARTING)}.get(_mark(key))
     if harmless is None or not ours and _mark(key) == 'deploymentstatus' or type(v) is not str or any([
             spelled(v) == spelled(x) or cut and spelled(x).startswith(spelled(v)) for x in harmless]):
         return None
@@ -6011,7 +6026,7 @@ def guard_fatal_scan(data):
     "guard evidence unreadable => fatal"; kept by Q-b): looked at with invalid bytes replaced and NULs dropped, so that the refusal can name a fact they show."""
     text = guard_text(data)
     if text is None:
-        return _guard_fatal_text(data.decode('utf-8', 'replace').replace('\x00', ''))[0] or 'GUARD_EVIDENCE_UNDECODABLE'
+        return _guard_fatal_text(data.decode('utf-8', 'replace').replace('\x00', ''))[0]
     return _guard_fatal_text(text)[0]
 
 def _guard_fatal_text(text):
@@ -6032,14 +6047,64 @@ def _guard_fatal_text(text):
 NOT_A_GUARD = 'THE_GUARD_FILE_IS_NOT_GUARD_EVIDENCE:NOTHING_BEGUN_GIVE_THE_GUARD_WITH_--evidence'
 GUARD_IN_EXPORT = 'THE_EXPORT_FILE_IS_GUARD_EVIDENCE:NOTHING_BEGUN_GIVE_THE_EXPORT_WITH_--production-export'
 
+DOUBT_PHRASES = {'COMPLIANCE_STARTED_PAST_CONFIG_LOAD': 'COMPLIANCE RAN PAST CONFIG.LOAD', 'RAILWAY_CONFIG_APPLY_USED': 'RAILWAY CONFIG APPLY WAS USED'}
+DOUBT_CODE = 'THE_GUARD_SAYS_WHAT_MUST_NOT_BE:NOTHING_BEGUN_NOTHING_ENDED'
+
+def guard_says(data):
+    """What the file says at the keys that can state a fact, as it stands there: [{key: value}], short."""
+    text, out = guard_text(data) or '', []
+    def hook(ps):
+        out.extend({k: v} for k, v in ps if _mark(k) in ('stoppedat', 'deploymentstatus', 'railwayconfigapplyused') and type(v) is not dict)
+        return dict(ps)
+    try:
+        json.loads(text, object_pairs_hook=hook)
+    except (ValueError, RecursionError):
+        out = [{k: text[at:at + 60]} for read in (placed_keys, paired_keys) for k, at in read(text) if _mark(k) in ('stoppedat', 'deploymentstatus', 'railwayconfigapplyused')]
+    return [{credential_plan.shortened(safe_text(k), 40): credential_plan.outside(v if type(v) is str else json.dumps(v)) for k, v in x.items()} for x in out[:20]]
+
+def guard_doubt(run, name, fact, data):
+    """Round 25 (Andre, 2026-12-25): a guard that is not clean never lets the step go on; it ends the run only when a person has read what the runner read and types that it is so. The doubt is recorded first
+    (guard-doubt-<n>.json, with this run's HMAC, never changed or removed) and `status` shows it. Any other answer, no terminal and Ctrl-C: nothing begun, nothing ended."""
+    said, phrase = guard_says(data), DOUBT_PHRASES[fact]
+    n = 1 + max([int(DOUBT_FILE.fullmatch(e).group(1)) for e in names_in(run.d) if DOUBT_FILE.fullmatch(e)], default=0)
+    r = {'schema': 'gate5-guard-doubt-v1', 'run_id': run.m['run_id'], 'n': n, 'step': name, 'at': dt.datetime.now(dt.timezone.utc).isoformat(), 'fact': fact, 'file_sha256': sha(data), 'the_file_says': said}
+    write_new(run.d / ('guard-doubt-%04d.json' % n), {**r, 'hmac': mac(run.key, r)})
+    say(run.d, run, name, json.dumps({'the_guard_says_what_must_not_be': fact, 'the_file_says': said, 'if_it_is_so': 'type the phrase: the run is stopped for good, and you contact the coordinator',
+                                      'if_the_file_is_wrong': 'type anything else, or nothing: nothing is begun and nothing is ended. Look at Railway again and correct the file'}, indent=1))
+    answer = None
+    try:
+        with interruptible():
+            answer = ask('Type exactly "%s" only if that is what you saw on Railway: ' % phrase)
+    except Refused as e:
+        said_no = str(e)
+    else:
+        said_no = 'another answer'
+    if answer == phrase:
+        halt(run, name, fact, 'TYPED_BY_THE_OPERATOR')
+        raise Refused(fact)
+    raise refused_with(DOUBT_CODE, [{'fact': fact, 'recorded_as': 'guard-doubt-%04d.json' % n, 'answer': said_no, 'how': 'Look at every deployment of Compliance on Railway again. The '
+                                     'file was wrong: correct it and give the same begin again. It is as the file says: change nothing on Railway, contact the coordinator, and give the same file and the phrase'}])
+
+def guard_doubts(run):
+    """The doubts recorded in this run, for `status` and the begin screen: a file without this run's HMAC is named as that."""
+    out = []
+    for e in sorted(x for x in names_in(run.d) if DOUBT_FILE.fullmatch(x)):
+        try:
+            r = strict_json(bounded_read(run.d / e, RECORD_LIMIT, 'RECORD'), 'RECORD')[1]
+            ok = r.get('run_id') == run.m['run_id'] and mac_ok(run.key, r)
+        except (Refused, OSError, AttributeError):
+            ok = False
+        out.append({k: r[k] for k in ('n', 'at', 'step', 'fact', 'the_file_says')} if ok else {'file': e, 'not_proven': 'it is not as this run wrote it'})
+    return out
+
 def guard_first(run, name, evidence, kind):
     """Round 6b, at begin of a guarded step: the guard evidence is judged before anything else (identity, secret scan,
     timestamps). Round 19 (class C), by content, with no exemption for a word in it:
       - it parses strictly and has no guard key (names_guard_key): another file was given by mistake (the export, a readback, any
         JSON): a plain refusal, nothing begun; after the one-time writer such a mistake must not end the run;
-      - it parses strictly and has one: a fatal fact halts, in a guard of a wrong shape too; a wrong shape alone is a plain refusal that names each fault (Q-b); the guard of the
+      - it parses strictly and has one: a fatal fact is recorded and asked back, in a guard of a wrong shape too, and only the typed phrase halts (guard_doubt); a wrong shape alone is a plain refusal that names each fault (Q-b); the guard of the
         other step is named as that;
-      - it does not parse strictly: guard_fatal_scan: a stated fact halts, and bytes that are no text; anything else is a plain refusal.
+      - it does not parse strictly: guard_fatal_scan: a stated fact is asked back in the same way; anything else, also bytes that are no text, is a plain refusal.
     Round 20: an unexpected error in here is no fact: a plain refusal (load_evidence, verify_pre). File-level refusals before anything
     is read (missing, unreadable, not a regular file, too large) leave the run open."""
     data = bounded_read(evidence, EVIDENCE_LIMIT, 'EVIDENCE')
@@ -6053,11 +6118,10 @@ def guard_first(run, name, evidence, kind):
     if unread or guard_faults(obj, GUARD_KINDS[kind]):
         fatal = guard_fatal_scan(data)
         if fatal is not None:
-            halt(run, name, fatal, 'MALFORMED_EVIDENCE')
-            raise Refused(fatal)
+            guard_doubt(run, name, fatal, data)
         if unread:
             raise refused_with(unread, [{'how': 'this file cannot be read as it stands. Correct it (a comma, a quote, a line cut off, a key that stands there twice) and '
-                                         'give the same begin again'}] + ([] if _guard_fatal_text(guard_text(data))[1] else [
+                                         'give the same begin again'}] + ([] if _guard_fatal_text(guard_text(data) or '')[1] else [
                                              {'which_file': 'it shows no key of the Compliance guard. The guard belongs behind --evidence: what you read of the deployments and variables of Compliance'}]))
         other = next(k for k in GUARD_KINDS if k != kind)
         need(guard_faults(obj, GUARD_KINDS[other]), 'THIS_IS_THE_GUARD_OF_' + next(x['name'] for x in STEPS if x['pre'] == other) + ':NOTHING_BEGUN_GIVE_THE_GUARD_OF_THIS_STEP')
@@ -6065,17 +6129,15 @@ def guard_first(run, name, evidence, kind):
         guard_fatal_first(obj, GUARD_KINDS[kind])
     except Refused as e:
         if str(e) in GUARD_FATAL:
-            halt(run, name, str(e))
+            guard_doubt(run, name, str(e), data)
         raise
     need(not marked, 'EVIDENCE_HAS_A_BYTE_ORDER_MARK:SAVE_IT_WITHOUT_ONE')  # round 20: good otherwise; nothing begun
 
 def verify_pre(run, name, kind, ev, d, frozen, ev_sha):
-    """verify_facts() of pre-evidence at begin: a fatal guard finding halts; an unexpected error is a plain refusal (nothing is begun)."""
+    """verify_facts() of pre-evidence at begin (a guard was judged by guard_first already); an unexpected error is a plain refusal (nothing is begun)."""
     try:
         return verify_facts(kind, ev, d, frozen, step=name, ctx=run, evidence_sha=ev_sha)
-    except Refused as e:
-        if str(e) in GUARD_FATAL:
-            halt(run, name, str(e))
+    except Refused:
         raise
     except Exception as e:  # noqa: BLE001
         raise Refused('EVIDENCE_MALFORMED:' + type(e).__name__) from None
@@ -6549,6 +6611,8 @@ def _begin(d, name, frozen_path, binding, evidence, seen, export=None):
     shown = begin_screen(name, kind, head, pre)
     if name == 'secret-commit' and (exp_facts or {}).get('staged_writer_names') == []:
         shown['before_you_commit'] = NO_COMMIT_HERE
+    if s['pre'] in GUARD_KINDS and run is not None and guard_doubts(run):
+        shown['guard_doubts_of_this_run'] = guard_doubts(run)  # Round 25 (Andre, 2026-12-25): he sees them before he confirms
     export_shown = exp if s['pre_export'] else pre_ev if s['pre'] in ('converge', 'inventory') else None
     if export_shown is not None:
         shown['export_says'] = export_words(export_shown)

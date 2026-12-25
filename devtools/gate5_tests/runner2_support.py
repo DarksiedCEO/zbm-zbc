@@ -1285,6 +1285,13 @@ def with_every_row(argv, frozen_path, write):
     return argv[:i] + [write({**g, "compliance_deployments": NEVER_REPLACED + gone})] + argv[i + 1:] if gone else argv
 
 
+def types_the_phrase():
+    """Round 25 (the guard rule): at a question that names a phrase, a person types exactly that phrase. Without it a test has no terminal, and nothing is typed."""
+    import re
+    from unittest.mock import patch
+    return patch.object(sr, "ask", lambda prompt: re.search('Type exactly "([^"]+)"', prompt).group(1))
+
+
 def with_portal_health(ev):
     """The close file of a sitting's capacity with portal_health_read_from: the domain its own export shows. For the fixtures that build such a file; no helper completes a close."""
     if type(ev) is not dict or "end_state_export" not in ev or "portal_health_read_from" in ev:

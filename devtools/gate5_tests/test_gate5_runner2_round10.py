@@ -367,6 +367,7 @@ class GuardKeyNamesHalt(Exact, r4.Base):
         with patch.object(sr, "open_blockers", lambda n: []):
             return self.call("begin", "secret-commit", "--evidence", self.ev(None, raw=text))
 
+    @rs.types_the_phrase()
     def test_single_quoted_fatal_fact_halts(self):
         self.at_secret_commit()
         text = str({"compliance_deployments": [{"deployment_status": "RUNNING", "stopped_at": "listener"}],

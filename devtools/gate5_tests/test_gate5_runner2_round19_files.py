@@ -24,7 +24,7 @@ import test_gate5_runner2_round18_evidence as r18  # noqa: E402
 refused = r13.refused
 NO_GUARD = "THE_GUARD_FILE_IS_NOT_GUARD_EVIDENCE:NOTHING_BEGUN_GIVE_THE_GUARD_WITH_--evidence"
 IS_GUARD = "THE_EXPORT_FILE_IS_GUARD_EVIDENCE:NOTHING_BEGUN_GIVE_THE_EXPORT_WITH_--production-export"
-HALTS = ("RAILWAY_CONFIG_APPLY_USED", "COMPLIANCE_STARTED_PAST_CONFIG_LOAD", "GUARD_EVIDENCE_UNDECODABLE")
+HALTS = ("RAILWAY_CONFIG_APPLY_USED", "COMPLIANCE_STARTED_PAST_CONFIG_LOAD")
 
 
 class Files(r18.Base):
@@ -76,6 +76,7 @@ class Files(r18.Base):
             if code is not None:
                 self.assertOpen("compliance-commission", open_, what)
 
+    @rs.types_the_phrase()
     def test_the_fatal_rule_of_a_well_formed_guard(self):
         """Also with a guard in both slots: the fatal fact comes first."""
         for step in self.STEPS:
@@ -93,6 +94,7 @@ class Files(r18.Base):
         return {"python repr": repr(both), "escaped keys, double comma": escaped.replace("}", ",,}", 1),
                 "letter case, NaN": json.dumps({**both, "n": float("nan")}).replace("railway_config_apply_used", "Railway_Config_Apply_Used")}
 
+    @rs.types_the_phrase()
     def test_no_word_exempts_a_file(self):
         for step in self.STEPS:
             self.at(step)
@@ -107,6 +109,7 @@ class Files(r18.Base):
                         self.assertTrue(got.startswith("EVIDENCE_"), (step, name, got))
                     self.assertOpen(step, not fatal, (step, name))
 
+    @rs.types_the_phrase()
     def test_an_ordinary_wrong_file_ends_nothing(self):
         """Any other JSON, or text that names no guard key: plain, and then the right file begins the step. Each with its
         control: the same content plus one fact of a guard halts."""
@@ -152,13 +155,14 @@ class Files(r18.Base):
                 self.assertEqual(got, "EVIDENCE_MALFORMED", own)
                 self.assertOpen(step, True, (step, own))  # round 22 (Q-b)
 
-    def test_bytes_that_are_no_text_halt(self):
+    @rs.types_the_phrase()
+    def test_bytes_that_are_no_text_state_nothing(self):
         for step in self.STEPS:
             self.at(step)
             p = self.text("")
             Path(p).write_bytes(b"\xff\xfe\x00{}")
-            self.assertIn(self.begin_step(step, p, self.ev(self.export)), HALTS)
-            self.assertOpen(step, False, step)
+            self.assertEqual(self.begin_step(step, p, self.ev(self.export)), "EVIDENCE_NOT_UTF8")
+            self.assertOpen(step, True, step)
 
     def test_what_names_a_guard_key(self):
         marks = ("compliance_deployments", "compliance_variable_names", "railway_config_apply_used", "stopped_at", "staged_on_compliance")

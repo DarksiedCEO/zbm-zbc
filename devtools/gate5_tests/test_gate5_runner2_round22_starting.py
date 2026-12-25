@@ -7,6 +7,7 @@ from pathlib import Path
 TESTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(TESTS.parents[1] / "deploy/gate5"))
 sys.path.insert(0, str(TESTS))
+import runner2_support as rs  # noqa: E402
 import test_gate5_runner2_round19_files as r19f  # noqa: E402
 
 PLAIN, FATAL = "COMPLIANCE_IS_STILL_STARTING:WAIT_AND_READ_THE_GUARD_AGAIN", "COMPLIANCE_STARTED_PAST_CONFIG_LOAD"
@@ -24,6 +25,7 @@ class Starting(r19f.Files):
     def given(self, step, rows, **more):
         return self.begin_step(step, self.ev({**self.guard, "compliance_deployments": rows, **more}), self.ev(self.export))
 
+    @rs.types_the_phrase()
     def test_every_word_at_both_steps(self):
         for step in self.STEPS:
             self.at(step)
@@ -46,6 +48,7 @@ class Starting(r19f.Files):
             self.assertIsNone(self.given(step, [CRASHED]))  # the same run: the guard read again begins the step
             self.assertEqual(self.status_of(step), "UNKNOWN")
 
+    @rs.types_the_phrase()
     def test_another_fault_in_the_same_guard(self):
         for step in self.STEPS:
             for word in [w for w, want in WORDS.items() if want == PLAIN]:

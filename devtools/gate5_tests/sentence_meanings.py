@@ -25,7 +25,7 @@ MEANS = [
         THIS_IS_THE_GUARD_OF_secret-commit THIS_IS_THE_GUARD_OF_compliance-commission THE_GUARD_FILE_IS_NOT_GUARD_EVIDENCE THE_EXPORT_FILE_IS_GUARD_EVIDENCE"""),
     ("without a byte order mark", "EVIDENCE_HAS_A_BYTE_ORDER_MARK"),
     ("has shown nothing yet. Wait", "COMPLIANCE_IS_STILL_STARTING"),
-    ("Compliance ran past config.load, or railway config apply", "COMPLIANCE_STARTED_PAST_CONFIG_LOAD RAILWAY_CONFIG_APPLY_USED GUARD_EVIDENCE_UNDECODABLE"),
+    ("Compliance ran past config.load, or railway config apply", "COMPLIANCE_STARTED_PAST_CONFIG_LOAD RAILWAY_CONFIG_APPLY_USED"),
     ("the guard file is not in its form", "GUARD_EVIDENCE_MALFORMED"),
     ("the names in the guard are not the ones Compliance must have", "COMPLIANCE_LEGAL_TOKENS_ABSENT COMPLIANCE_LEGAL_URL_PRESENT COMMISSION_GUARD_COMPLIANCE_NAMES"),
     ("Compliance has not ended its start yet. Wait", "COMPLIANCE_HAS_NOT_ENDED_ITS_START COMPLIANCE_RUNS_BEFORE_COMMISSIONING"),
@@ -205,6 +205,7 @@ MEANS = [
     ("by an earlier `stop` or a STOP file, and that holds", "THE_EARLIER_STOP_HOLDS"),
     ("Take the time of the commit from the activity", "COMMITTED_AT_IS_THE_TIME_OF_A_DEPLOYMENT"),
     ("staged over a value that the writer set", "SECRET_COMMIT_STAGED_OVER_LIVE"),
+    ("the guard file says something that would end this run", "THE_GUARD_SAYS_WHAT_MUST_NOT_BE"),
     ("type its name by hand with plain letters", "RUN_DIR_NAME_CANNOT_BE_READ_AGAIN"),
     ("it is an error in the program, not in what you did", """
         CAUSE_WITHOUT_A_ROW UNKNOWN_EVIDENCE_KIND EXPECTED_STEP STAGED_STEP_UNKNOWN STAGED_STEP_REQUIRED ATTESTATION_STEP_UNKNOWN KIND RUN_KIND INPUTS KEYSTORE_RUN_ID KEYSTORE_DIR_ID

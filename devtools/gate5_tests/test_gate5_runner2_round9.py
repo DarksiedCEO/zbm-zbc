@@ -390,6 +390,7 @@ class GuardHaltsOnAnything(Exact, r4.Base):
         self.assertTrue((self.run / "STOP").exists())
         self.assertIsNone(self.status_of("secret-commit"))
 
+    @rs.types_the_phrase()
     def test_utf16_and_utf32_fatal_facts_halt(self):
         text = self.fatal_text()
         for case, data in (("utf-16 BOM", text.encode("utf-16")), ("utf-32 BOM", text.encode("utf-32")),
@@ -401,11 +402,14 @@ class GuardHaltsOnAnything(Exact, r4.Base):
                 self.assertExact("RAILWAY_CONFIG_APPLY_USED", self.begin_bytes, data)
                 self.assertHalted()
 
-    def test_undecodable_bytes_halt(self):
+    @rs.types_the_phrase()
+    def test_undecodable_bytes_end_nothing(self):
+        """Round 25 (the guard rule): a file that is no text states nothing."""
         self.at_secret_commit()
-        self.assertExact("GUARD_EVIDENCE_UNDECODABLE", self.begin_bytes, b"\xff\xfe\xfd" + b"\x80" * 20)
-        self.assertHalted()
+        self.assertExact("EVIDENCE_NOT_UTF8", self.begin_bytes, b"\xff\xfe\xfd" + b"\x80" * 20)
+        self.assertEqual((self.stopped(), self.status_of("secret-commit")), (False, None))
 
+    @rs.types_the_phrase()
     def test_list_valued_status_in_strictly_malformed_evidence_halts(self):
         self.at_secret_commit()
         text = json.dumps({**T.guard(), "compliance_deployments": [{"deployment_status": ["RUNNING"],
@@ -414,6 +418,7 @@ class GuardHaltsOnAnything(Exact, r4.Base):
         self.assertExact("COMPLIANCE_STARTED_PAST_CONFIG_LOAD", self.begin_bytes, dup.encode())
         self.assertHalted()
 
+    @rs.types_the_phrase()
     def test_any_exception_in_the_guard_evaluation_is_a_plain_refusal(self):
         """Round 20: an error of the runner is no fact about production; nothing is begun and nothing passes."""
         self.at_secret_commit()

@@ -251,6 +251,7 @@ class GuardFatalAlways(Exact, r4.Base):
              "COMPLIANCE_STARTED_PAST_CONFIG_LOAD"),
         ]
 
+    @rs.types_the_phrase()
     def test_fatal_fact_halts_even_when_strictly_malformed(self):
         for case, raw, code in self.fatal_variants():
             with self.subTest(case):
