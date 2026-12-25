@@ -20,7 +20,7 @@ from errors import Conflict, FinError, Invalid, NotFound, Unavailable
 from intelligences import i01_journal as J
 from money_now import ALLOCATION, CASH, FEE_KEYS, LOSS, MoneyNow, compute, line_sum
 from ports import StripeDispute, StripeDisputes, StripePayment, StripeRefunds, StripeSession
-from service import Gather, Op, PostingRefused, derived_id, rid
+from service import Gather, Op, PostingRefused, QuietGather, derived_id, rid
 
 ACTOR = "intel_02_receivables"
 MEDIA = "media_prepayment"
@@ -326,6 +326,20 @@ class MoneyMixin:
             known = getattr(port, "rights", lambda: False)()
         self._key_break(known)
 
+    def _count_quiet_reads(self) -> None:
+        """Once for each day that is over: how often Stripe was asked, so that silence on the ledger is not taken for a question
+        that was never put."""
+        with self.lock:
+            today, days = self._today_la().isoformat(), self.quiet_reads.days
+            for day in sorted(d for d in days if d < today):
+                by = days[day]
+                self._record(derived_id("xrd", day), "stripe_reads_counted", ACTOR, "stripe-reads", {
+                    "day": day, "subjects": len(by), "asked": sum(n for n, _ in by.values()),
+                    "no_answer": sum(n for _, n in by.values()),
+                    "by_subject": [[k, *by[k]] for k in sorted(by, key=lambda k: (-by[k][0], k))[:50]]},
+                    f"Stripe was asked {sum(n for n, _ in by.values())} times on {day}")
+                del days[day]
+
     def _key_break(self, known: bool = False) -> None:
         """A read Stripe refuses to our key is a wrong setting: every paid client waits. Andre hears of it at once (P43).
         ``known``: every kind was asked just now, so none refused closes the break."""
@@ -367,7 +381,7 @@ class MoneyMixin:
             if v is None:
                 continue
             with self._stripe_turn("an unread event"), getattr(port, "within", lambda _s: nullcontext())(LIVE_BUDGET_S):
-                self._ask_mark(Gather(self, f"{prefix}|mark|{eid}", ACTOR, eid), port, eid, v, pi)
+                self._ask_mark(QuietGather(self, f"{prefix}|mark|{eid}", ACTOR, eid), port, eid, v, pi)
         with self.lock:
             op = Op(self, f"{prefix}|marks", ACTOR, "stripe-events")
             for eid, v in self._marks().items():
@@ -448,14 +462,15 @@ class MoneyMixin:
 
     # --- Stripe, asked now -------------------------------------------------------------------------------------------
 
-    def _ask_stripe(self, invoice_id: str) -> str:
+    def _ask_stripe(self, invoice_id: str) -> tuple[str, str | None]:
         """Every Stripe payment of this invoice, read and booked now: payment, refunds, disputes; and every page that
         may still be open, for a payment nobody told Finance of. ``ok`` only if all of it was read in time, booked, and
-        equals the journal; ``busy`` | ``failed`` | ``disagrees`` otherwise."""
+        equals the journal; ``busy`` | ``failed`` | ``disagrees`` otherwise. And since when Stripe has said exactly this; None if
+        any of it was no answer."""
         port = self.ports.stripe_in
         lk = self._stripe_lock()
         if not lk.acquire(timeout=LIVE_WAIT_S):
-            return "busy"
+            return "busy", None
         try:
             with self.lock:
                 applied, unapplied = self._invoice_receipts(invoice_id)
@@ -471,7 +486,7 @@ class MoneyMixin:
                 asked_at = self._mark_number()
                 now = iso(self._now())
                 self.__dict__["_ask_n"] = self.__dict__.get("_ask_n", 0) + 1
-                g = Gather(self, f"ask|{invoice_id}|{now}|{self._ask_n}", ACTOR, invoice_id)
+                g = QuietGather(self, f"ask|{invoice_id}|{now}|{self._ask_n}", ACTOR, invoice_id)
             worst = "ok"
             with getattr(port, "within", lambda _s: nullcontext())(LIVE_BUDGET_S):
                 for sid in pages:
@@ -493,7 +508,7 @@ class MoneyMixin:
                 for pi in pis:
                     said = self._ask_payment(g, port, pi, asked_at)
                     worst = said if said != "ok" else worst
-            return worst
+            return worst, None if g.failed or worst == "failed" else g.since
         finally:
             lk.release()
 

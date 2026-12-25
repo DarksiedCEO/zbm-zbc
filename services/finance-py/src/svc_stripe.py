@@ -667,6 +667,7 @@ class StripeMixin:
         self._job_marks(prefix)
         done = self._job_close_pages(prefix, refused_ids)
         self.check_stripe_key()
+        self._count_quiet_reads()
         return {**done, "refused_clients": refused_clients, "activation_unknown": unknown,
                 "activation_checked": len(clients), "holds_released": released, "holds_changed": converted + upgraded}
 
@@ -1036,8 +1037,8 @@ class StripeMixin:
         """AEGIS r3 N-9: before a client's Stripe payment is booked, Compliance is asked (outside the lock) whether the
         client is still activated. None when there is nothing to book or the client is ALLOW; otherwise
         ("refused" | "unverified", reason)."""
-        if p is None or not p.found or not p.invoice_id or not p.payment_intent:
-            return None
+        if p is None or not p.found or not p.invoice_id or not p.payment_intent or p.balance_txn is None:
+            return None                              # (no money has come yet: there is nothing to book or to hold)
         with self.lock:
             inv = self.db["invoices"].get(p.invoice_id)
             booked = rid("rct", "stripe", p.payment_intent) in self.db["receipts"]

@@ -410,9 +410,11 @@ def test_p28_a_question_that_learns_nothing_writes_nothing(st, end):  # noqa: F8
         st.ok(dispute_event(st, "created", du, pi))
         if end != "open":
             st.sim.close_dispute(du, won=end == "won")
-    first = status(st, iid)
-    lines = len(st.svc.log)
-    assert [status(st, iid) for _ in range(3)] == [first] * 3 and len(st.svc.log) == lines
+    def ask():
+        return {k: v for k, v in status(st, iid).items() if k != "asked_at"}
+    first = ask()
+    lines, events = len(st.svc.log), len(st.ledger.events)
+    assert [ask() for _ in range(3)] == [first] * 3 and len(st.svc.log) == lines and len(st.ledger.events) == events
 
 
 def unclear(hr, cause, state="open"):

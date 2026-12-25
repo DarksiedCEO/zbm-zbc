@@ -18,7 +18,7 @@ from clock import iso, parse_iso
 from errors import Conflict, NotFound, Unavailable
 from intelligences import i02_receivables as I2
 from ports import SowPrice, StripeSession
-from service import Gather, InvalidReasons, Op, Refused, rid, sha
+from service import Gather, InvalidReasons, Op, QuietGather, Refused, rid, sha
 
 AUDIT_DESK = "audit_desk"
 ACTOR = "intel_02_receivables"
@@ -226,7 +226,7 @@ class AuditDeskMixin:
         with self._stripe_turn("audit status"):
             with self.lock:
                 todo = [s["session_id"] for s in self._invoice_pages(invoice_id) if self._page_state(s) is None]
-            g = Gather(self, f"audit-status|{invoice_id}|{iso(self._now())}", ACTOR, invoice_id)
+            g = QuietGather(self, f"audit-status|{invoice_id}|{iso(self._now())}", ACTOR, invoice_id)
             for sid in todo:
                 a = g.call("stripe", "session", (sid,), lambda sid=sid: port.session(sid), StripeSession(False))
                 if a.available and a.found and a.status == "open":      # its time here is over: nobody pays on it any more
@@ -316,9 +316,9 @@ class AuditDeskMixin:
         self._refresh_pages(invoice_id)
         with self.lock:
             v = self._desk_view(invoice_id)
-        asked = "not_needed"
+        asked, since = "not_needed", None
         if v["stripe"] or v["causes"]:
-            asked = self._ask_stripe(invoice_id) if v["stripe"] else asked
+            asked, since = self._ask_stripe(invoice_id) if v["stripe"] else (asked, since)
             with self.lock:
                 if {"STATUS_DISAGREES", "BOOKS_DISAGREE"} & set(v["causes"]) and asked in ("ok", "not_needed"):
                     op = Op(self, f"restate|{invoice_id}|{iso(self._now())}", ACTOR, invoice_id)
@@ -335,7 +335,8 @@ class AuditDeskMixin:
             # the answer, whole, from this moment: news that came while Stripe was asked is seen here (P4)
             v = self._desk_view(invoice_id)
             v["causes"] += said
-            return self._desk_answer({**v, "asked": asked}, asked)
+            return {**self._desk_answer({**v, "asked": asked}, asked), "asked_at": iso(self._now()),
+                    "stripe_unchanged_since": since}
 
     @staticmethod
     def _waiting(v: dict, asked: str) -> list[str]:
