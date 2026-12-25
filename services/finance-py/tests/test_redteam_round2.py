@@ -628,7 +628,8 @@ def test_m23_a_payment_belongs_to_the_invoice_of_its_page(st):
     cb = pay_page(st, b)["checkout"]
     pi = st.sim.pay(cb["session_id"], method="card", metadata={"invoice_id": a, "entity": "zbm"})
     completed(st, cb)
-    assert is_not_ok(st, a, "none")["money_seen"] is False
+    assert is_not_ok(st, a, "unclear")["here"] == "0.00"                        # it names him: nobody takes it for a "none"
+    assert page(st, a, "onboarding").status_code == 409
     s = is_not_ok(st, b, "unclear")
     assert s["unclear"] == ["PAYMENT_NAMES_TWO_INVOICES"] and s["unapplied"] == PRICE
     assert page(st, b, "onboarding").status_code == 409

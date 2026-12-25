@@ -576,6 +576,8 @@ class StripeIncomingPort(Protocol):
 
     def expire_session(self, session_id: str) -> StripeSession: ...
 
+    def page_of(self, payment_intent: str) -> StripeSession: ...      # the Checkout page a payment was made on, if any
+
     def payment(self, payment_intent: str) -> StripePayment: ...
 
     def dispute(self, dispute_id: str) -> StripeDispute: ...
@@ -602,6 +604,9 @@ class NotWiredStripeIncoming:
         return StripeSession(False, reason=self.REASON)
 
     def expire_session(self, session_id):
+        return StripeSession(False, reason=self.REASON)
+
+    def page_of(self, payment_intent):
         return StripeSession(False, reason=self.REASON)
 
     def payment(self, payment_intent):

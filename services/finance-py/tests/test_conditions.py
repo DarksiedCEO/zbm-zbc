@@ -30,7 +30,7 @@ def money(**over):
 
 def good():
     return {"inv": {"status": "paid"}, "m": money(), "page": "ended", "dispute": "none", "causes": [], "pending": False,
-            "marked": False, "held": False, "asked": "ok"}
+            "marked": False, "held": False, "asked": "ok", "seen": True}
 
 
 SHARED = {"stripe_agrees": [{"asked": x} for x in ("busy", "failed", "disagrees")], "no_dispute": [{"dispute": "open"}],

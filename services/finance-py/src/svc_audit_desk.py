@@ -259,7 +259,8 @@ class AuditDeskMixin:
         page = next((x for x in ("being_paid", "open", "ended") if x in pages), "none")
         dispute = self._invoice_dispute(invoice_id, receipts)
         causes = list(m.problems)
-        if any(rc.get("conflict") and rc["status"] not in ("refunded", "returned", "charged_back") for rc in receipts):
+        twice = self._named_twice(invoice_id)
+        if twice:
             causes.append("PAYMENT_NAMES_TWO_INVOICES")
         if inv["status"] in ("issued", "paid") and not inv.get("held_compliance") \
                 and (inv["status"] == "paid") != (m.here + m.withheld_applied > 0):
@@ -267,7 +268,7 @@ class AuditDeskMixin:
         if any((rc.get("stripe") or {}).get("refund_unmatched") for rc in receipts):
             causes.append("OLD_REFUNDS_NOT_IDENTIFIED")
         pending = any((rc.get("stripe") or {}).get("refund_pending") for rc in receipts)
-        return {"inv": inv, "m": m, "page": page, "dispute": dispute, "causes": causes, "pending": pending,
+        return {"inv": inv, "m": m, "seen": m.seen or twice, "page": page, "dispute": dispute, "causes": causes, "pending": pending,
                 "marked": self._invoice_marked(invoice_id, receipts),
                 # beside money already here, an open page is asked too: he may have paid again on it
                 "stripe": any(rc.get("stripe") for rc in receipts) or page == "being_paid" or page == "open" and m.seen
@@ -365,7 +366,7 @@ class AuditDeskMixin:
                 "content_sha256": inv["content_sha256"], "legal_ref": dict(inv["legal_ref"]),
                 "deliver_ok": yes, "why": [] if yes else self._desk_why(v, asked, state), "state": state,
                 "unclear": sorted(set(v["causes"])), "stripe": asked, "here": M.sfmt(m.here + m.unapplied),
-                "money_seen": m.seen, "unapplied": M.sfmt(m.unapplied), "refunded": M.sfmt(m.refunded),
+                "money_seen": v["seen"], "unapplied": M.sfmt(m.unapplied), "refunded": M.sfmt(m.refunded),
                 "charged_back": M.sfmt(m.charged_back), "failed_after_success": M.sfmt(m.failed), "by_hand": m.by_hand,
                 "dispute": "open" if v["dispute"] == "open" else "none",
                 "past_dispute": v["dispute"] if v["dispute"] in ("won", "lost") else "none",

@@ -775,6 +775,9 @@ class StripeMixin:
             raise Unavailable("Stripe could not be read back; the event will be retried", ledger_event_ids=g.events)
         if any(a.found and a.livemode != self.cfg.stripe_livemode for k, a in truth.items() if k != "refunds"):
             raise Invalid("Stripe answered from the other mode (test vs live)")
+        belongs = None
+        if p is not None and p.found:
+            truth["payment"], belongs = self._belongs_to(g, p, truth.get("session"))
         check = self._payment_activation(g, truth.get("payment"))
         with self.lock:
             if self._event_done(ev["event_id"]):
@@ -784,7 +787,7 @@ class StripeMixin:
                 # AEGIS N1: the payment is booked and COMMITTED on its own first; a dispute step that then refuses can
                 # never leave the payment's ledger events without their local record
                 op_p = Op(self, f"sev|{ev['event_id']}|payment", ACTOR, ev["event_id"], g)
-                op_p.compliance_check, op_p.refunds = check, truth.get("refunds")
+                op_p.compliance_check, op_p.refunds, op_p.belongs = check, truth.get("refunds"), belongs
                 try:
                     self._stripe_payment(op_p, truth["payment"])
                 except PostingRefused as exc:
@@ -793,7 +796,7 @@ class StripeMixin:
                              if rec["status"] == "invoice_paid"]
                 self._commit(op_p)
             op = Op(self, f"sev|{ev['event_id']}", ACTOR, ev["event_id"], g)
-            op.compliance_check, op.refunds = check, truth.get("refunds")
+            op.compliance_check, op.refunds, op.belongs = check, truth.get("refunds"), belongs
             try:
                 if ev["livemode"] != self.cfg.stripe_livemode:
                     status = "ignored_other_mode"
@@ -915,9 +918,6 @@ class StripeMixin:
         if s.status in ("complete", "expired") and (rec["status"] != s.status
                                                     or s.payment_intent and not rec.get("payment_intent")):
             op.put("stripe_sessions", rec["session_id"], {**rec, "status": s.status, "payment_intent": s.payment_intent})
-        paid = op.get("receipts", rid("rct", "stripe", s.payment_intent)) if s.payment_intent else None
-        if paid is not None and paid.get("invoice_id") not in (None, rec["invoice_id"]) and not paid.get("conflict"):
-            op.put("receipts", paid["receipt_id"], {**paid, "conflict": True})     # applied to another invoice than its page's
         if p is not None and p.found:
             return self._stripe_payment(op, p)
         return f"session_{s.status}"
@@ -983,6 +983,33 @@ class StripeMixin:
         op.record(derived_id("brk", bid), "break_opened", "intel_07_reconciliation", bid,
                   {"break_id": bid, "leg": "unapplied_cash", "difference": M.fmt(amount)},
                   f"Break opened: Stripe payment {M.fmt(amount)} not applied ({why})"[:200])
+
+    def _belongs_to(self, g: Gather, p: StripePayment, said: Optional[StripeSession] = None) -> tuple:
+        """Whose payment it is (K7): the page it was made on decides, never the payment's own metadata. (``p`` with the
+        page's invoice, what is known). A page not linked yet is asked for at Stripe; no answer: 503, nothing is booked. A
+        payment Stripe knows no page of ours for stays with the invoice its metadata names, as before the audit desk; for
+        an invoice of the desk, whose clients pay on our pages only, it counts for nobody."""
+        pi = p.payment_intent
+        with self.lock:
+            if self._booked(pi):
+                return p, None
+            page = next((s for s in self.db["stripe_sessions"].values() if s.get("payment_intent") == pi), None)
+            if page is None and said is not None and said.found and said.payment_intent == pi:
+                page = self.db["stripe_sessions"].get(said.session_id)
+        if page is None and p.status == "succeeded" and p.charge_status == "succeeded":
+            port = self.ports.stripe_in
+            a = g.call("stripe", "page_of", (pi,), lambda: port.page_of(pi), StripeSession(False))
+            if not a.available or a.found and (a.payment_intent != pi or a.livemode != self.cfg.stripe_livemode):
+                raise Unavailable("Stripe cannot say on which page this payment was made; retried later",
+                                  ledger_event_ids=g.events)
+            with self.lock:
+                page = self.db["stripe_sessions"].get(a.session_id) if a.found else None
+        with self.lock:
+            named = self.db["invoices"].get(p.invoice_id or "") or {}
+        if page is not None and page.get("invoice_id"):
+            return replace(p, invoice_id=page["invoice_id"]), {"page": page["session_id"], "names": p.invoice_id,
+                                                               "nobodys": False}
+        return p, {"page": None, "names": p.invoice_id, "nobodys": named.get("drafted_by") == "audit_desk"}
 
     def _payment_activation(self, g: Gather, p: Optional[StripePayment]) -> Optional[tuple]:
         """AEGIS r3 N-9: before a client's Stripe payment is booked, Compliance is asked (outside the lock) whether the
@@ -1593,9 +1620,14 @@ class StripeMixin:
         if gross <= 0:
             raise Invalid("Stripe reported a payment of zero or less")
         inv = op.get("invoices", p.invoice_id) if p.invoice_id else None
-        page = next((x for x in self._all("stripe_sessions", op) if x.get("payment_intent") == p.payment_intent), None)
-        conflict = page is not None and inv is not None and page["invoice_id"] != inv["invoice_id"]
-        ok = not conflict and gross == M.D(p.amount_received) and self._stripe_invoice_ok(op, inv, p, gross)
+        belongs = getattr(op, "belongs", None) or {"page": None, "names": p.invoice_id, "nobodys": False}
+        page = op.get("stripe_sessions", belongs["page"]) if belongs["page"] else None
+        if page is not None and not page.get("payment_intent"):       # his page's own event was late or lost
+            op.put("stripe_sessions", page["session_id"], {**page, "status": "complete", "payment_intent": p.payment_intent})
+        # the metadata only checks: another invoice of ours named there means that somebody has to look (K7)
+        conflict = page is not None and belongs["names"] not in (None, page["invoice_id"]) \
+            and belongs["names"] in self.db["invoices"]
+        ok = not conflict and not belongs["nobodys"] and gross == M.D(p.amount_received) and self._stripe_invoice_ok(op, inv, p, gross)
         src = {"kind": "receipt", "id": rct}
         value_date = self._today_la().isoformat()
         if ok:
@@ -1631,9 +1663,8 @@ class StripeMixin:
                                  "status": status, "entry_id": e["entry_id"],
                                  "stripe": {"payment_intent": p.payment_intent, "charge": p.charge,
                                             "balance_txn": p.balance_txn, "fee": M.sfmt(fee),
-                                            "names_invoice_id": p.invoice_id,
-                                            "fee_entry_id": fee_entry["entry_id"] if fee_entry else None},
-                                 **({"conflict": True} if conflict else {})})
+                                            "names_invoice_id": belongs["names"],
+                                            "fee_entry_id": fee_entry["entry_id"] if fee_entry else None}})
         op.record(derived_id("rct", rct), "receipt_matched" if ok else "receipt_unapplied", ACTOR, rct,
                   {"receipt_id": rct, "entity": "zbm", "account": "1060", "amount": M.fmt(gross),
                    "invoice_id": inv["invoice_id"] if ok else None, "fee": M.sfmt(fee)},

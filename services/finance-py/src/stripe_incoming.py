@@ -302,6 +302,13 @@ class StripeIncoming:
             return self.session(session_id)
         return StripeSession(False, reason="stripe unavailable")
 
+    def page_of(self, payment_intent: str) -> StripeSession:
+        """The Checkout page this payment was made on (docs.stripe.com/api/checkout/sessions/list: ``payment_intent``)."""
+        rows = self._list("/v1/checkout/sessions", payment_intent)
+        if rows is None or len(rows) > 1:
+            return StripeSession(False, reason="Stripe cannot say on which page this payment was made")
+        return self._session_answer(rows[0]) if rows else StripeSession(True, found=False)
+
     def _session_answer(self, doc: dict) -> StripeSession:
         pi = doc.get("payment_intent")
         pi = pi.get("id") if isinstance(pi, dict) else pi

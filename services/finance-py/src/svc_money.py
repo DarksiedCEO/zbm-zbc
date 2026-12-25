@@ -60,12 +60,30 @@ class MoneyMixin:
     def _invoice_pages(self, invoice_id: str, op: Op | None = None) -> list[dict]:
         return [s for s in self._all("stripe_sessions", op) if s["invoice_id"] == invoice_id]
 
+    def _page_of(self, op: Op | None = None) -> dict:
+        return {s["payment_intent"]: s.get("invoice_id") for s in self._all("stripe_sessions", op) if s.get("payment_intent")}
+
+    def _named_twice(self, invoice_id: str) -> bool:
+        """Is there money here that two of our invoices could claim, this one among them: by the page it was paid on, by where
+        it was booked, or by its metadata? Then nobody gets a yes or a page from it until Andre refunded or settled it."""
+        page_of = self._page_of()
+        for rc in self.db["receipts"].values():
+            st = rc.get("stripe") or {}
+            if not st or rc.get("settled_for") or rc["status"] in ("refunded", "returned", "charged_back"):
+                continue
+            mine = {page_of.get(st.get("payment_intent")), rc.get("invoice_id"), st.get("names_invoice_id")}
+            if invoice_id in mine and len([i for i in mine if i in self.db["invoices"]]) > 1:
+                return True
+        return False
+
     def _invoice_receipts(self, invoice_id: str, op: Op | None = None) -> tuple[list[dict], list[dict]]:
         """(payments applied to this invoice, payments that name it but are not applied). The page a payment was made on
         decides whose it is; the payment's own metadata counts only when no page of Finance's is known for it."""
-        page_of = {s["payment_intent"]: s["invoice_id"] for s in self._all("stripe_sessions", op) if s.get("payment_intent")}
+        page_of, entity = self._page_of(op), (self.db["invoices"].get(invoice_id) or {}).get("entity")
         applied, unapplied = [], []
         for rc in self._all("receipts", op):
+            if rc["entity"] != entity:               # the other company's money: whatever its memo says, not ours (P36)
+                continue
             st = rc.get("stripe") or {}
             if rc.get("invoice_id") == invoice_id:
                 applied.append(rc)
@@ -331,6 +349,8 @@ class MoneyMixin:
             return f"only an issued invoice can be paid; this one is {inv['status']}"
         applied, unapplied = self._invoice_receipts(invoice_id)
         m = self._money_now(inv)
+        if self._named_twice(invoice_id):
+            return "a payment names this invoice and another one; Andre refunds it or settles whose it is first"
         if self._invoice_dispute(invoice_id, applied + unapplied) == "open":
             return self.DISPUTED
         if not m.nothing:
@@ -422,10 +442,14 @@ class MoneyMixin:
         with self.lock:
             if F.problem(p, refunds, self.db["receipts"].get(rid("rct", "stripe", pi))):
                 return "disagrees"
+        try:
+            p, belongs = self._belongs_to(g, p)
+        except Unavailable:
+            return "failed"
         check = self._payment_activation(g, p)
         with self.lock:
             op = Op(self, f"{g.op_id}|{pi}", ACTOR, g.subject, g)
-            op.compliance_check, op.refunds = check, refunds
+            op.compliance_check, op.refunds, op.belongs = check, refunds, belongs
             try:
                 self._stripe_payment(op, p)
                 for d in disputes:

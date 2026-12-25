@@ -96,6 +96,11 @@ W3-2 / W3-5).
   `settled` / `settled_after`: no money can move any more without somebody here acting (days and sources in
   `src/svc_audit_desk.py`).
 
+Whose payment it is, the page says on which it was made (Stripe is asked if Finance does not know it yet), never the payment's
+metadata. If the two name different invoices, both read `unclear`, nobody gets a page, and Andre refunds it. A payment made on
+no page of ours counts for no invoice of the desk; for other callers' invoices it stays as it was. A receipt counts only
+within its own company, whatever its memo says.
+
 What is here is computed only from the journal (`src/money_now.py`, `src/svc_money.py`), each movement under its own Stripe
 or bank identity. The same account decides for every caller whether an invoice is paid and whether a page may exist.
 `POST /fin/v1/receipts/{id}/movements` (Andre only) books ONE movement Finance is missing: a Stripe one only if Stripe shows

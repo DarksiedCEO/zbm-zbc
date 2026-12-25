@@ -94,6 +94,9 @@ class SimStripe:
                 if not d:
                     return self._json(404, {"error": {"code": "resource_missing"}})
                 return self._json(200, {**d, "balance_transactions": [self.txns[t] for t in d["_txns"]]})
+            if p == "/v1/checkout/sessions":
+                return self._list([s for s in self.sessions.values()
+                                   if s.get("payment_intent") == dict(query)["payment_intent"]])
             if p == "/v1/refunds":
                 return self._list(self.refund_list(dict(query)["payment_intent"]))
             if p == "/v1/disputes":
