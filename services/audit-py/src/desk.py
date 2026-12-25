@@ -12,6 +12,7 @@ import secrets
 import threading
 from typing import Any, Callable, Mapping
 
+import at_the_button
 import states as st
 from book import Book, Job
 from clock import Clock, ClockUnsure, Timekeeper
@@ -355,6 +356,8 @@ class AuditDesk:
             return (j.hold_detail,)
         if cause == "STORE_CANNOT_BE_READ":
             return (self.worker.why_not(j),)
+        if cause == "STORE_REFUSED_AT_PAYMENT" and cause in self.worker.waits[job]:
+            return (at_the_button.why(j),)
         return (None,) if cause in self.worker.waits[job] else None
 
     def view(self, job: str) -> dict:

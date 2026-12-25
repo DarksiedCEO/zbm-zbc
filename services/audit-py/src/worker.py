@@ -16,6 +16,7 @@ import secrets
 from datetime import datetime, timedelta
 from typing import Any, Callable, Iterator
 
+import at_the_button
 import report_page
 import states as st
 from book import Book, Call, Job
@@ -777,6 +778,8 @@ class Worker:
             return None
         if s["status"] != "issued":
             raise No("INVOICE_NOT_ISSUED")
+        if at_the_button.refused_there(self, j):
+            return None
         pages = [c for k, c in j.calls.items() if k.startswith(j.key("page")) and c.answer == "yes"]
         page = pages[-1] if pages and s["page"] == "open" else None
         n = len(pages) - 1 if page else len(pages)

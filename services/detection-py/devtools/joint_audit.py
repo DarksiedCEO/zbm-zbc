@@ -128,7 +128,7 @@ def measured(detection: HttpDetection) -> None:
               and set(said.get("checks") or ()) >= AUDIT_CHECKS, said)
         return
     print("STAND-IN: /stores/measure is not in this service yet; its answer is made up", flush=True)
-    detection.measure = lambda client: {"orders_in_window": 3, "exact": True, "limit": 1000, "readable": "yes",
+    detection.measure = lambda client, limit=None: {"orders_in_window": 3, "exact": True, "limit": 1000, "readable": "yes",
                                         "checks": sorted(AUDIT_CHECKS)}
 
 

@@ -151,6 +151,18 @@ WORDS: dict[str, Plain] = {
         ITSELF,
         "it goes on by itself, usually within the hour.",
     ),
+    "STORE_REFUSED_AT_PAYMENT": Plain(
+        "A client wanted to pay, and we cannot audit his store any more",
+        "We checked the store once more when he pressed the button. He got no payment page and was not charged by us.",
+        "Stop the order and void its invoice in Finance. Or wait: if he presses again, we check again.",
+        CLOSES,
+    ),
+    "STORE_NOT_CHECKED_AT_PAYMENT": Plain(
+        "A client wanted to pay, and we could not check his store",
+        "Our service that reads stores did not answer in time, so he got no payment page. He was asked to try again.",
+        "Nothing, if it was once. If it goes on, have that service looked at.",
+        "he can try again at any time until day 14.",
+    ),
     "PAYMENT_NOT_COMPLETE": Plain(
         "A payment has begun and is not complete",
         "We saw money for this order, but not all of it is here.",

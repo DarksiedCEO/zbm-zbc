@@ -149,9 +149,9 @@ class HttpDetection:
     def sync(self, client: str) -> dict:
         return self._ask("POST", "/stores/sync", body={"client_id": client}, limit=SYNC_S).object()
 
-    def measure(self, client: str) -> dict:
+    def measure(self, client: str, limit: float | None = None) -> dict:
         """How many orders the store has in the window, and whether a read of it can come to an end."""
-        body = self._ask("POST", "/stores/measure", body={"client_id": client}, limit=MEASURE_S).object()
+        body = self._ask("POST", "/stores/measure", body={"client_id": client}, limit=limit or MEASURE_S).object()
         if body.get("readable") != "unknown":
             return body
         # not known: the reason says who has to do what, so it is what Andre reads and what the view shows

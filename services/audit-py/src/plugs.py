@@ -70,9 +70,9 @@ class StoreAudit:
     def access_gone(self, client: str) -> bool:
         return not _connected(self.detection.status(client), client)
 
-    def measure(self, client: str) -> dict | None:
-        """Before there is an invoice: can this store be read at all? Only the words yes and no are an answer."""
-        body = self.detection.measure(client)
+    def measure(self, client: str, limit: float | None = None) -> dict | None:
+        """Before he pays: can this store be read at all? Only yes and no are an answer. ``limit``: seconds."""
+        body = self.detection.measure(client, limit)
         if "client_id" in body and body["client_id"] != client:
             raise No("WRONG_CLIENT")
         (word,), orders = _text(body, "readable"), body.get("orders_in_window")
@@ -131,7 +131,7 @@ class SiteAudit:
     def access_gone(self, client: str) -> bool:
         return True  # a public site is read: there is no access to give back
 
-    def measure(self, client: str) -> dict | None:
+    def measure(self, client: str, limit: float | None = None) -> dict | None:
         return None  # Andre starts each site audit himself
 
     def run(self, client: str, job: str, try_no: int) -> Result:

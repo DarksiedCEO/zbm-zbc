@@ -514,7 +514,7 @@ class DetectionS(_S):
 
         return self.w.step("detection.sync", effect)
 
-    def measure(self, client):
+    def measure(self, client, limit=None):
         def effect():
             return {
                 "orders_in_window": 120,

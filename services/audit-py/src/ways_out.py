@@ -67,6 +67,10 @@ WAITS = {
     "COUNT_NOT_EXACT": Way("Shopify gives an exact number of orders", HOUR),
     "CONNECTIONS_NOT_CONFIGURED": Way("Andre has detection's list of connections set up", HOUR),
     "STORE_CANNOT_BE_READ": Way("nothing: the order is closed before any money, and the client is told", SOON),
+    "STORE_REFUSED_AT_PAYMENT": Way(
+        "Andre stops the order; or a new press finds the store in order; at the latest day 14", SOON
+    ),
+    "STORE_NOT_CHECKED_AT_PAYMENT": Way("the client presses again and detection answers", SOON),
     "REFUSAL_NOT_SENT": Way("nothing: Andre tells the client that his store cannot be audited", SOON),
     "STORE_READ_NOT_FINISHED": Way("the read of a big store goes on by itself", SOON),
     "STORE_SYNC_IN_PROGRESS": Way("the other read of this store ends", SOON),
