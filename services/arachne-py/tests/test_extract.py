@@ -291,7 +291,8 @@ def test_whether_a_form_has_a_button_that_submits_it(html, counts):
 @pytest.mark.parametrize("html, expected", [
     ("<img src=/a srcset='/b.jpg 1x, /c.jpg 2x'>", ["/b.jpg", "/c.jpg"]),
     ("<picture><source srcset='b.webp 480w,\n /c,d.webp 800w'></picture>", ["/a/b.webp", "/c,d.webp"]),
-    ("<img srcset='/one.jpg'><img srcset=' , /two.jpg, /three.jpg 2x'><img srcset=''><img srcset>", ["/one.jpg", "/two.jpg", "/three.jpg"]),
+    ("<img srcset='/one.jpg'><img srcset=' , /two.jpg, /3.jpg 2x'><img srcset=''><img srcset>",
+     ["/one.jpg", "/two.jpg", "/3.jpg"]),
     ("<img srcset='/a.jpg (x, y) 1x, data:image/png;base64,AA,BB 2x'>", ["/a.jpg"]),
     ("<base href=/z/><p style='background: url(b.png)'>", ["/z/b.png"]),
     ("<p style='background:URL( \"/a b.png\" ), url(&#39;/c.png&#39;)'>", ["/a b.png", "/c.png"]),

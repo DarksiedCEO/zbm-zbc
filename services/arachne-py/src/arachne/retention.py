@@ -58,7 +58,7 @@ def _delete(store: TenantStore, recorder: Recorder, site: str, crawls: list[str]
     with store.tx() as con:
         marks = ",".join("?" * len(crawls))
         rows = con.execute(f"SELECT count(*) FROM url WHERE crawl IN ({marks})", crawls).fetchone()[0]
-        for table in ("url", "robots", "asset", "template", "pattern", "echo"):
+        for table in ("url", "robots", "asset", "template", "pattern", "echo", "parcel"):
             con.execute(f"DELETE FROM {table} WHERE crawl IN ({marks})", crawls)
         gone = con.execute(f"SELECT sha, size FROM blob WHERE sha NOT IN ({_USED}) ORDER BY sha").fetchall()
         told = {"site_sha256": hashlib.sha256(site.encode()).hexdigest(), "crawls": crawls, "rows": rows,
@@ -120,6 +120,7 @@ def _drop(store: TenantStore, recorder: Recorder, site: str, old: list[str], cra
                                  "SELECT sha FROM asset"])
     with store.tx() as con:
         con.execute(f"DELETE FROM asset WHERE crawl IN ({marks})", old)       # scripts, kept for the crawl's own use
+        con.execute(f"DELETE FROM parcel WHERE crawl IN ({marks})", old)      # a copy that was still to be sent
         gone = con.execute(f"SELECT sha, size FROM blob WHERE sha IN ({theirs}) AND sha NOT IN ({others}) ORDER BY sha",
                            [*old * 4, *old * 4]).fetchall()
         digest = hashlib.sha256("".join(r["sha"] for r in gone).encode()).hexdigest()

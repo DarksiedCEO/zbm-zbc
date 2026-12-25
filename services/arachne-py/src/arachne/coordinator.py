@@ -19,12 +19,15 @@ from arachne.config import Config, permission
 from arachne.engine import Crawl, open_stores
 from arachne.evidence import Evidence
 from arachne.outbound import Outbound
+from arachne.sender import Sender
+from arachne.seo_client import SeoClient
 from arachne.store import TENANT, NotFound, TenantStore
 from ledger import LedgerRecordError
 
 SITES_MAX = 60                     # per tenant: about fifty competitors and the client's own
 PERIOD_MIN = 3600
 PURGE_EVERY_S = 3600.0
+SEND_EVERY_S = 2.0
 AGAIN_S = 60.0                     # a crawl held up by the ledger or a switch is looked at again after this long
 HELD = ("KILLED", "WAITING_LEDGER")
 
@@ -106,7 +109,8 @@ class Coordinator:
     def __init__(self, data_dir: Path, door: Callable[..., Outbound], read: Callable,
                  evidence: Callable[[TenantStore], Evidence | None], renderer: object | None = None,
                  crawls_max: int = 20, retention_days: int = retention.DAYS,
-                 drop_texts_after: int | None = None, clock: Callable[[], float] = time.time):
+                 drop_texts_after: int | None = None, send_to: SeoClient | None = None,
+                 clock: Callable[[], float] = time.time):
         self.dir, self.read, self.evidence, self.renderer = Path(data_dir), read, evidence, renderer
         self.lock_file, self.control = open_stores(self.dir)
         self.door, self.crawls_max, self.clock = door(self.control), crawls_max, clock
@@ -119,6 +123,7 @@ class Coordinator:
         self.turn = 0
         self.last_turn: dict[str, int] = {}
         self.failures: list[BaseException] = []
+        self.sender = send_to and Sender(self.dir, send_to, self.control, stopping=self.stop.is_set)
         self.look_for_tenants()
 
     def look_for_tenants(self) -> None:
@@ -216,6 +221,16 @@ class Coordinator:
                 if all(s["id"] != r.site for s in self.schedules[r.tenant].sites()):
                     r.crawl.leave("REMOVED_FROM_SCHEDULE")
 
+    def send(self) -> bool:
+        """The next step of each tenant's oldest finished crawl on its way to seo-py. False when none is due."""
+        busy = False
+        for schedule in list(self.schedules.values()):
+            if not self.stop.is_set():
+                evidence = self.evidence(schedule.store)
+                self.sender.recorder = evidence and evidence.recorder
+                busy = self.sender.step(schedule.store) or busy
+        return busy
+
     def purge(self) -> None:
         """Once an hour. Without the ledger nothing is deleted, and it is tried again."""
         if self.clock() < self.next_purge:
@@ -233,16 +248,18 @@ class Coordinator:
 
     def work(self, workers: int = 4, until: Callable[[], bool] = lambda: False) -> None:
         """Runs until ``stop`` is set or ``until()`` says so. What is under way then is taken up at the next start."""
-        def loop() -> None:
+        def loop(step: Callable[[], bool] = self.step, pause: float = 0.02) -> None:
             try:
                 while not self.stop.is_set():
-                    if not self.step():
-                        self.stop.wait(0.02)
+                    if not step():
+                        self.stop.wait(pause)
             except BaseException as exc:               # a defect stops it all, loudly; the crawls keep their place
                 self.failures.append(exc)
                 self.stop.set()
 
         threads = [threading.Thread(target=loop, name=f"arachne-{i}") for i in range(workers)]
+        if self.sender is not None:                    # a thread of its own: no page waits for seo-py
+            threads.append(threading.Thread(target=loop, args=(self.send, SEND_EVERY_S), name="arachne-sender"))
         self.admit()
         for t in threads:
             t.start()

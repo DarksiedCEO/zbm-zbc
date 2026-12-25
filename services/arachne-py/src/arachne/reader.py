@@ -277,6 +277,11 @@ class Reader:
         self.store.crawl(crawl)
         return evidence.problems(self.store, crawl)
 
+    def notices(self) -> Iterator[dict]:
+        """What Andre was told about crawls that did not arrive at seo-py."""
+        for n in self.store.all("SELECT * FROM notice ORDER BY at, rowid"):
+            yield {"at": _time(n["at"]), "crawl_id": n["crawl"], "code": n["code"], "text": n["text"]}
+
     # ---------------------------------------------------------------------------------------------- Marcus' form
 
     def links_feed(self, crawl: str) -> dict:

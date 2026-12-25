@@ -197,3 +197,22 @@ the crawl) and `pages_deleted`. Before Dec 25, 2026 the drafts said `seo`; no re
 - **v2** (Dec 24, 2026, before any code read v1; from the benchmark engineer's eight gaps): records for canonical,
   hreflang and GET-form targets, `found_by`; `forms[].action_kind` and `check`; `tel` is now a list of objects;
   `second_look`; `sitemap`; `headings[].alt`; `ttfb_ms`; `in_sitemap` stated for skipped pages; `TRAP_SAME`.
+
+## Sending a finished crawl to seo-py
+`python -m arachne run ... --send-to URL` sends every finished crawl by itself; `python -m arachne send --data DIR --tenant T
+--crawl ID --to URL [--again]` sends one. **Off unless a URL is given.** `ARACHNE_SEO_TOKEN` (seo-py's service token) and
+`ARACHNE_SEO_CALLER_TOKEN` (caller `seo_agent`) come from the environment. https only, except on this machine or the private network.
+
+- **What goes:** the summary and all `page`, `link` and `robots` records. Not the pages' own bytes: seo-py has no route for them.
+- **Which crawls:** `COMPLETE`, no address dropped, of a client's own site (`own_site_consent`; or a local `.test` site). An
+  unfinished crawl and a competitor's are never sent. Of a site met for the first time only the newest crawl goes, then every later one, oldest first.
+- **Once:** the crawl is packed first and kept (`parcel`) until it has arrived. Every go asks seo-py what it has of this crawl and
+  goes on from there. An upload that broke off is sent again as a new one, at most 6 times. seo-py takes four a day per client.
+- **For a client** Andre opens the upload (dashboard, with `export --what summary`); the sender finds it and fills it. It never holds his approval.
+- **Waits and tries again:** a busy judge, no answer, 5xx (a minute), the daily limit (an hour). **Waits, and Andre is told once:** seo-py lets no crawl
+  of this client in (tokens, approval, Compliance, stop switch), or a day without a step forward. **Ends, and Andre is told once:** seo-py refuses this crawl.
+- **Told** means: a sentence in plain words, kept (`python -m arachne notices --data DIR --tenant T`), on stderr, and as `crawl_not_sent` on the evidence
+  ledger. Arachne sends no mail.
+
+The command's last line is `{"upload_id", "status": "received"|"refused"|"waiting", "reason", "check_id"}`; exit 0 received, 3 refused
+for good (`--again` tries once more), 4 not now, 2 the address or a token is missing or wrong.
