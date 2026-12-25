@@ -178,6 +178,9 @@ class CatalogMenuItem(_Strict):
         return False
 
 
+OWN_LINK = {"own_product": "PRODUCT", "own_collection": "COLLECTION"}      # leads_to -> the item type it really is
+
+
 class StoreCatalog(_Strict):
     """What was read of one store's catalog and navigation, and whether each part was read to its end."""
 
@@ -198,6 +201,22 @@ class StoreCatalog(_Strict):
             if len(ids) != len(set(ids)):
                 raise ValueError(f"a {label} id appears twice in the catalog")
         return self
+
+    def resolved(self) -> "StoreCatalog":
+        """This catalog with every typed address to a product or collection it holds turned into the link it is. An
+        address whose handle is not here, or is here twice, stays as it was typed."""
+        ids: dict[tuple[str, str], list[str]] = {}
+        for kind, handle, target in [*(("PRODUCT", p.handle, p.product_id) for p in self.products),
+                                     *(("COLLECTION", c.handle, c.collection_id) for c in self.collections)]:
+            if handle is not None:
+                ids.setdefault((kind, handle), []).append(target)
+        items = []
+        for i in self.menu_items:
+            kind = OWN_LINK.get(i.leads_to or "")
+            hits = ids.get((kind, i.leads_to_handle), []) if kind else []
+            items.append(i.model_copy(update={"type": kind, "target_id": hits[0], "leads_to": None,
+                                              "leads_to_handle": None}) if len(hits) == 1 else i)
+        return self.model_copy(update={"menu_items": items})
 
     def linked_product_ids(self) -> frozenset[str]:
         """Products a navigation PRODUCT item points at."""

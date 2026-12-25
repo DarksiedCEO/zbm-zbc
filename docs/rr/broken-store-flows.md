@@ -62,9 +62,12 @@ or `UNLISTED` (Shopify: UNLISTED is "viewable only through a direct link") and i
   either list is incomplete (a missing id could then be one we did not read).
 - **Why it loses revenue:** a shopper who clicks the store's own navigation lands on a 404 or "product unavailable"
   page; the session ends without a product page, so it cannot end in a cart.
-- **False negatives (stated):** an `HTTP` menu item whose URL is a storefront path such as `/products/<handle>`
-  (LA-04) is not checked by this agent yet. The reader now says where it leads (`leads_to`, `leads_to_handle`), so a
-  pasted product URL that now 404s is not found. A link to an **unpublished collection** (LA-01) is not found:
+- **Typed addresses (LA-04, L4):** an `HTTP` menu item is judged as far as the reader can say where it leads
+  (`leads_to`, `contracts/check-account.md`). `own_product` / `own_collection` with a handle the store has is the same
+  link as any other. An unknown address, or a handle the store does not have, is no finding and is told as not judged.
+- **Not covered:** links to text pages, blogs, articles, policies, the home page, search, the lists of all products or
+  all collections, and other sites. No read right is asked for them; the client's page gives their number.
+- **False negatives (stated):** A link to an **unpublished collection** (LA-01) is not found:
   Shopify's `Collection` has no `onlineStoreUrl`; the publish state needs `read_publications`, which is not
   requested (an open scope question for Andre).
 - **False positives:** a menu that is not placed in the theme (the Admin API does not say which menus the theme

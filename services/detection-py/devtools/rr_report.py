@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Render a client Revenue Recovery report from one orchestrator-go scan result (ADR 0020 section 8).
+"""Render a Revenue Recovery report from one orchestrator-go scan result (ADR 0020 section 8).
 
 usage: python3 devtools/rr_report.py SCAN.json --md OUT.md [--json OUT.json] [--rechecks RECHECKS.json | --first]
        python3 devtools/rr_report.py SCAN.json --html OUT.html [--sample]
@@ -8,6 +8,8 @@ SCAN.json is the body of ``POST /revenue-recovery/scan?client_id=<client>`` for 
 or any scan that is not of a connected store, is refused (exit 2): fixture data is never reported to a client.
 RECHECKS.json (optional) is a JSON list of ``POST /revenue-recovery/recheck`` results for the same client; the report
 then has a re-check section (status and recovered dollars per evidence class, never summed).
+--md is for us only: it says so in its first line (DRAFT), because it does not say what the checks could not judge.
+--first refuses a scan without its checks' accounts, and any scan whose accounts do not fit it (exit 2).
 --html writes the client's self-contained HTML report (src/rr_report_html.py), always the first audit's scope;
 --sample marks it as made-up data.
 """
@@ -23,6 +25,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from rr_report import ReportInputError, report_from_file  # noqa: E402
 from rr_report_html import html_from_bytes  # noqa: E402
+
+DRAFT = "Internal draft. Do not send to a client: the client's report is the page."
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -44,7 +48,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"refused: {e}", file=sys.stderr)
         return 2
     if a.md:
-        Path(a.md).write_text(md, encoding="utf-8")
+        Path(a.md).write_text(f"{DRAFT}\n\n{md}", encoding="utf-8")
     if a.html:
         Path(a.html).write_bytes(page)
     if a.json:

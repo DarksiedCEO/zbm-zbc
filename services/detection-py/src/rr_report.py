@@ -34,7 +34,7 @@ from zbm_schema.limits import ID_PATTERN
 from zbm_schema.catalog import CATALOG_GAP_SPECS, CatalogCountsError, catalog_gaps
 from zbm_schema.payments import MAX_INTENT_WINDOW_DAYS
 from zbm_schema.money import WIRE_PATTERN, money_context, sum_money
-from zbm_schema.money_moved import no_figure_reason, state_word
+from zbm_schema.money_moved import PAID_WITH_STORED_VALUE, no_figure_reason, state_word
 
 AGENT_TITLES = {
     "discount-misuse-v1": "Stacked discount codes",
@@ -640,18 +640,22 @@ def _without_figure(cov: dict) -> dict[str, int]:
 
 STATE_WORDS = {"authorized": "approved but not taken", "pending": "waiting for payment", "partially_paid": "partly paid",
                "expired": "with an approval that ran out", "voided": "with a cancelled approval",
-               "paid_with_stored_value": "paid with a gift card or store credit",
                "payment_method_not_read": "paid, we do not know how"}
 
 
 def without_figure_lines(rep: dict) -> list[str]:
     """How many orders get no dollar figure in any check, and why. The same sentences in every form of the report."""
-    counts = rep.get("orders_without_figure")
+    counts = dict(rep.get("orders_without_figure") or {})
+    stored = counts.pop(PAID_WITH_STORED_VALUE, 0)
+    lines = [] if not stored else [
+        f"{stored:,} order{' was' if stored == 1 else 's were'} paid with a gift card or store credit, in full or in "
+        f"part. We counted and checked {'it' if stored == 1 else 'them'} like the others, but give no dollar figure for "
+        f"{'it' if stored == 1 else 'them'}, because we cannot tell how much of the price was money."]
     if not counts:
-        return []
+        return lines
     n = sum(counts.values())
     why = "; ".join(f"{v:,} {STATE_WORDS.get(k, k.replace('_', ' '))} ({no_figure_reason(k, refund_bounded=True)})" for k, v in counts.items())
-    return [f"{n:,} order{' gets' if n == 1 else 's get'} no dollar figure in any check, because a figure is never "
+    return [*lines, f"{n:,} order{' gets' if n == 1 else 's get'} no dollar figure in any check, because a figure is never "
             f"more than the money that moved: {why}."]
 
 
@@ -984,7 +988,8 @@ def _payment_lines(pc: dict | None) -> list[str]:
 
 def report_from_file(path: str, rechecks_path: str | None = None, first: bool = False) -> tuple[dict, str]:
     """(report, Markdown) from a scan result file and, optionally, a file holding a JSON list of re-check results.
-    ``first``: the first client audit's scope (``first_report``), which has no re-checks."""
+    ``first``: the first client audit's scope (``first_report``), which has no re-checks. An audit's scan must say what
+    its checks judged: without its accounts, or with some that do not fit it, there is no report."""
     if first and rechecks_path is not None:
         raise ReportInputError("the first audit has no re-checks")
     with open(path, "rb") as f:
@@ -993,6 +998,8 @@ def report_from_file(path: str, rechecks_path: str | None = None, first: bool = 
     if rechecks_path is not None:
         with open(rechecks_path, "rb") as f:
             rechecks = json.loads(f.read())
+    if first or (isinstance(scan, dict) and scan.get("accounts")):
+        scan_accounts(scan)
     rep = first_report(scan) if first else build_report(scan, rechecks)
     return rep, render_markdown(rep)
 

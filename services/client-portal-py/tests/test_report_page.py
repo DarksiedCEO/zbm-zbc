@@ -21,7 +21,7 @@ PORTAL_TOKEN = "test-audit-portal-token-do-not-use-01234567"
 ON = {"PORTAL_REPORT_URL": "http://audit.railway.internal:8490", "PORTAL_REPORT_TOKEN": PORTAL_TOKEN,
       "PORTAL_REPORT_LINK_KEY": KEY}
 LINK = tok("the report", KEY)
-REAL_REPORT_SHA256 = "05b2d9483ae06828dd48b1b4e596f400b313d616ca3b0216e9a7cbede5a54775"
+REAL_REPORT_SHA256 = "a887879ad784f44c0fa4865d4c8db2c13742ddb24a8c5f948084cde901636344"
 CSS = "p{color:#17242e}"
 HTML = ('<!doctype html>\n<html lang="en"><head><meta charset="utf-8"><title>Store audit</title>'
         f"<style>{CSS}</style></head><body><main><p>Two findings.</p></main></body></html>\n").encode()
@@ -171,6 +171,26 @@ def test_a_report_that_does_not_match_its_hash_is_never_shown(sha):
     app, desk, *_ = rig()
     desk.sha = sha or " "
     assert get(app).status == 503
+
+
+CSP = ("default-src 'none'; style-src 'sha256-" + "A" * 43 + "='; base-uri 'none'; form-action 'none'").encode()
+
+
+def _with_policy(policy: bytes) -> bytes:
+    return HTML.replace(b"<title>", b'<meta http-equiv="Content-Security-Policy" content="' + policy + b'"><title>')
+
+
+@pytest.mark.parametrize("strict, loose", [
+    (b"default-src 'none'", b"default-src *"), (b"base-uri 'none'", b"base-uri *"),
+    (b"form-action 'none'", b"form-action *"), (b"'sha256-", b"'unsafe-inline' 'sha256-"),
+    (b"form-action 'none'", b"form-action 'none'; img-src *")])
+def test_a_page_with_a_looser_policy_of_its_own_is_never_shown(strict, loose):
+    app, desk, *_ = rig()
+    desk.answers[LINK] = _with_policy(CSP)
+    assert get(app).status == 200                       # ours passes, so it is the looser word that is refused
+    app, desk, *_ = rig()
+    desk.answers[LINK] = _with_policy(CSP.replace(strict, loose))
+    assert strict in CSP and get(app).status == 503
 
 
 def test_words_in_the_report_that_look_like_tags_do_not_block_it():

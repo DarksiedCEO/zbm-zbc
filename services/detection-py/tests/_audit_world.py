@@ -34,15 +34,21 @@ class Made:
     item: str = ""                  # the variant it holds; "" = one nobody else has
     test: bool = False
     cancelled: bool = False
+    stored: str = ""                # a gift card or store credit was among its payments: the gateway's name
     gift: bool = False              # a gift card is in the basket too
     no_id: bool = False             # the line has no variant id (a deleted item): the same as nothing, whatever its SKU
     copy: str = ""                  # "" | "same" | "later_refunded" | "undated_refunded"
 
 
+# links this audit does not look at: they lead to no product and no collection
+ELSEWHERE = {"page": "PAGE", "blog": "BLOG", "article": "ARTICLE", "policy": "SHOP_POLICY", "home": "FRONTPAGE",
+             "search": "SEARCH", "all products": "CATALOG", "all collections": "COLLECTIONS"}
+
+
 @dataclass(frozen=True)
 class Link:
     n: int
-    kind: str                       # "good" | "gone" | "draft" | "empty" | "full" | "typed" | "page"
+    kind: str                       # "good" | "gone" | "draft" | "empty" | "full" | "typed" | one of ELSEWHERE
 
 
 @dataclass(frozen=True)
@@ -70,7 +76,8 @@ def _node(o: Made, at: datetime) -> list[dict]:
     gift = [{**line, "sku": "GIFT", "variant": {"legacyResourceId": "77"}, "isGiftCard": True}] * o.gift
     created = at - timedelta(days=o.age)
     node = order(o.n, codes=apps, lines=[line, *gift], status=o.state, created=created, test=o.test,
-                 cancelled=o.cancelled, refunded="70.00" if o.state == "REFUNDED" else "0.00", extra={"updatedAt": _z(created)})
+                 cancelled=o.cancelled, refunded="70.00" if o.state == "REFUNDED" else "0.00", extra={
+                     "updatedAt": _z(created), "paymentGatewayNames": ["shopify_payments", *filter(None, [o.stored])]})
     if o.copy == "same":
         return [node, dict(node)]
     if o.copy:
@@ -101,7 +108,8 @@ def catalog(w: World) -> dict:
     products += [_product(100 + i, sale=False) for i in range(w.sold_out)]
     products += [_product(300 + i, price="0.00") for i in range(w.free)]
     for k in w.links:
-        kind, target = {"typed": ("HTTP", None), "page": ("PAGE", f"gid://shopify/Page/{k.n}"),
+        kind, target = {"typed": ("HTTP", None), **{k: (t, None) for k, t in ELSEWHERE.items()},
+                        "page": ("PAGE", f"gid://shopify/Page/{k.n}"),
                         "good": ("PRODUCT", "gid://shopify/Product/1"),
                         "gone": ("PRODUCT", f"gid://shopify/Product/{900_000 + k.n}"),
                         "draft": ("PRODUCT", f"gid://shopify/Product/{1000 + k.n}")}.get(
@@ -202,18 +210,19 @@ def expected_unpaid(w: World) -> Want:
                 named=frozenset(settled))
 
 
+def elsewhere(w: World) -> int:
+    return sum(k.kind in ELSEWHERE for k in w.links)
+
+
 def expected_dead(w: World) -> Want:
     kinds = Counter(k.kind for k in w.links)
-    left = Counter({"typed": kinds["typed"], "other page": kinds["page"]})
-    n = len(w.links)
-    return Want(n, n - sum(left.values()), kinds["gone"] + kinds["draft"], +left)
+    n, typed = len(w.links) - elsewhere(w), kinds["typed"]
+    return Want(n, n - typed, kinds["gone"] + kinds["draft"], +Counter({"typed": typed}))
 
 
 def expected_empty(w: World) -> Want:
-    """A typed address may lead to an empty collection; a link to a product or a page surely does not."""
-    typed = sum(k.kind == "typed" for k in w.links)
-    return Want(len(w.links), len(w.links) - typed, sum(k.kind == "empty" for k in w.links),
-                +Counter({"typed": typed}))
+    """A typed address may lead to an empty collection; a link to a product surely does not."""
+    return replace(expected_dead(w), found=sum(k.kind == "empty" for k in w.links))
 
 
 def expected_products(w: World) -> tuple[Want, Want]:
@@ -233,7 +242,7 @@ def random_world(seed: int) -> World:
     for i in range(r.randint(0, 3)):
         orders.append(Made(900 + i, round(r.uniform(8, 50), 2), codes=2,
                            copy=r.choice(("same", "later_refunded", "undated_refunded"))))
-    links = tuple(Link(n, r.choice(("good", "gone", "draft", "empty", "full", "typed", "page")))
+    links = tuple(Link(n, r.choice(("good", "gone", "draft", "empty", "full", "typed", *ELSEWHERE)))
                   for n in range(1, r.randint(1, 20)))
     return World(tuple(orders), links, sold_out=r.randint(0, 3), free=r.randint(0, 2))
 

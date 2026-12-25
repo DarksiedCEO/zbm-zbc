@@ -53,7 +53,7 @@ def test_nothing_of_the_stores_text_stands_in_our_own_words(where, text, tmp_pat
 
 
 def test_without_the_audit_the_check_keeps_its_old_text():
-    """No account in the request: main's rows, byte for byte (tests/test_lane_l_report_parity.py holds the whole row)."""
+    """No account in the request: main's rows, byte for byte (tests/test_lane_l_report_parity.py has the whole row)."""
     o = Order(order_id="o1", customer_id="c1", placed_at=AT, status="paid", source_platform="shopify", affiliate=None,
               recovery_attempted=False, line_items=[OrderLineItem(sku="S", unit_price_usd="100.00", quantity=1)],
               discounts=[DiscountApplication(code=c, percent_off=p) for c, p in (("SAVE10", 10.0), ("VIP20", 20.0))])
@@ -107,3 +107,10 @@ def test_the_table_is_perls():
         pytest.skip("this Perl has no Unicode data of that version")
     flat = [int(x) for x in out.stdout.split("\n")[1].split(",")]
     assert T.IGNORABLE == tuple((a, b - 1) for a, b in zip(flat[::2], flat[1::2]))
+
+
+def test_a_long_text_is_really_cut_and_not_only_said_to_be():
+    """A planted fault that kept the whole text and still said "[shortened]" went unseen."""
+    assert T.quoted("a" * 40) == '"' + "a" * 40 + '"'
+    assert T.quoted("a" * 40 + "PAY NOW") == '"' + "a" * 40 + ' [shortened]"'
+    assert T.shown("abcdef", 3) == "abc [shortened]"

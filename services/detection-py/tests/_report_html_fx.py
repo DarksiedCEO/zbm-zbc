@@ -70,6 +70,8 @@ def extra_orders(stacked: int = 14) -> list[dict]:
                           "originalUnitPriceSet": {"shopMoney": {"amount": "77.77", "currencyCode": "USD"}}}])
             for i, s in enumerate(("AUTHORIZED", "AUTHORIZED", "PENDING"))]
     out.append(order(300, test=True, created=AT - timedelta(days=5)))
+    out.append(order(301, created=AT - timedelta(days=6),
+                     extra={"paymentGatewayNames": ["shopify_payments", "gift_card"]}))
     return out
 
 

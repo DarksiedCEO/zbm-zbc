@@ -40,6 +40,7 @@ NO_FIGURE: dict[str, str] = {
                                "credit and not money",
     "unknown": "the store gives no payment state, so it is not known that money moved",
 }
+PAID_WITH_STORED_VALUE = "paid_with_stored_value"         # the word of store_connector/translate.payment_state (L19)
 REFUND_NOT_BOUNDED = "money went back on this order, and this check does not see how much the customer paid in the end"
 UNKNOWN_STATE = "a payment state we do not know, so it is not known that money moved"
 _WORD = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}", re.ASCII)

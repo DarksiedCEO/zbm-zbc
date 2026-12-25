@@ -1646,7 +1646,7 @@ an app that has any other scope.
     ~/zbm/scan-pca.json`.
 14. Read it: the dashboard's Revenue Recovery view (findings recorded on the ledger), and the client-style report
     from a checkout of the commit detection runs: `python3 services/detection-py/devtools/rr_report.py
-    ~/zbm/scan-pca.json --md ~/zbm/report-pca.md`. Review before anyone else sees it.
+    ~/zbm/scan-pca.json --md ~/zbm/report-pca.md`. That file is an internal draft: never send it. The client's report is the page (`--html`).
 15. Fix plan for one broken-store-flows finding (Lane B, `docs/rr/wiring-lane-b.md`; a plan is data you apply by hand,
     ZBM never writes to the store): `devtools/det-call POST /revenue-recovery/fix-plans --json
     '{"client_id": "pca", "finding_id": "<finding_id>"}'` → 201, a decision plan (state `draft`). Send it again with `"choices": {"s1": "<option_id>"}` added for the change plan
