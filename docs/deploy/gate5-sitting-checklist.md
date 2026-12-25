@@ -1732,13 +1732,17 @@ yet is the run's own; then the keychain is the older one, and there are two ways
   blocks the sitting. Never practise `secret-provision` or `compliance-commission` on the sitting Mac: the project's one start would be used up.
 - **Keep copies.** After each step copy the files of the run directory to another disk (`cp -p <run>/* <copy>/`). `init` keeps the plan as `plan.json` in the run directory: if your plan
   file is gone, begin and close say `PLAN_UNREADABLE` and name that copy.
-- **`stop` always works**: without the plan, with damaged files, with items missing from the key store, with another directory in the run's place. When no record can be written it asks for
+- **`stop` works when nothing else does** (its one limit: "When `stop` cannot work", below): without the plan, with damaged files, with items missing from the key store, with another directory in the run's place. When no record can be written it asks for
   `STOP <first 8 characters of the run id>` and says what holds the stop. Also when a file cannot be opened or the directory is away. When the key store gives no answer it asks for
   `STOP <first 8 characters of the path's own code>` and puts the STOP file and the marker of this path. While another command runs in the directory it puts the STOP beside it: that
   command halts at its next look; then give `stop` again, which writes the records. Exit status: **0** stopped, nothing left to do. **3** your STOP is in place, but a run could not be asked (`could_not_be_asked` says what to do), or
   another command was running: go to its terminal, wait until it has ended (close nothing, type nothing more there), then give the same `stop` again until it answers 0; or
   the key store gave no answer in time [Round 23]: the stop holds, its records are not written: unlock the keychain and give `stop` again. **2** refused: this `stop`
   stopped nothing: read the line and give it again.
+- **When `stop` cannot work** [Round 23]: when neither the key store nor the directory says which run it is. So: the key store gives no answer or was reset, AND the directory is away, or its mode is not 0700;
+  or the key store was reset AND the manifest is gone or another directory stands there. Then `stop` refuses (exit 2: `RUN_DIR_MODE_0700`, `RUN_NOT_INITIALISED`, `RUN_DIR_NOT_EMPTY`) and nothing is
+  stopped. No other command goes on either. Mend ONE of the two (unlock the keychain; the directory back at its place; `chmod 700`; the manifest back), give no other command, and give `stop` again.
+  If you can mend neither: give no further command on this run and call the coordinator.
 - **While a command waits for an answer, leave the run directory where it is.** If it is moved, the command refuses; no record ever goes into another directory.
 - **After a keychain reset** (or on another Mac) `init` refuses `EVIDENCE_REGISTRY_UNANCHORED:NOTHING_WAS_WRITTEN`: the record of the one-time steps was in that keychain too. It says what to look at on
   Railway and which directory to put away. If the old registry shows that a one-time step was used, or it cannot be read whole, no way is offered: contact the coordinator.

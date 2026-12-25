@@ -4,6 +4,7 @@ import contextlib
 import io
 import json
 import re
+import shutil
 import sys
 import unittest
 from pathlib import Path
@@ -66,6 +67,46 @@ class OldSentences(state.StopAlwaysWorks):
         self.says("until the exact file is back", "deleting the last record leaves the run STOPPED")
 
 
+class NoStop(state.StopAlwaysWorks):
+    """N9 (rt-inquisitor p55_stop_always): the six pairs of faults in which `stop` stops nothing. No other command goes on; with one of the two mended it works."""
+    def stop(self):
+        with patch.object(sr, "confirm", lambda p: None), contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            sr._reset_snapshot()
+            try:
+                return sr.main(["stop", "--run", str(self.run)])
+            except sr.Refused as e:
+                return str(e)
+
+    def test_the_pairs(self):
+        away, other = self.root / "away", self.root / "other"
+        put = {"away": (lambda: self.run.rename(away), lambda: away.rename(self.run)), "mode": (lambda: self.run.chmod(0o755), lambda: self.run.chmod(0o700)),
+               "another": (lambda: (self.run.rename(away), self.run.mkdir(mode=0o700)), lambda: (self.run.rename(other), away.rename(self.run))),
+               "manifest": (lambda: (self.run / "manifest.json").rename(other), lambda: other.rename(self.run / "manifest.json"))}
+        for store, what, code in (("silent", "away", "RUN_DIR_MODE_0700"), ("silent", "mode", "RUN_DIR_MODE_0700"), ("reset", "away", "RUN_DIR_MODE_0700"), ("reset", "mode", "RUN_DIR_MODE_0700"),
+                                  ("reset", "another", "RUN_NOT_INITIALISED"), ("reset", "manifest", "RUN_DIR_NOT_EMPTY")):
+            with self.subTest(store + ", " + what):
+                for p in (away, other):
+                    shutil.rmtree(p, ignore_errors=True) if p.is_dir() else p.unlink(missing_ok=True)
+                self.new_run("baseline", begun="decisions")
+                do, undo = put[what]
+                do()
+                items = {k: dict(getattr(self.ks, k)) for k in ("keys", "heads", "dirs")}
+                with contextlib.ExitStack() as faults:
+                    for n in ("get_dir", "get_key", "get_head", "get_stop", "set_stop", "set_head") if store == "silent" else ():
+                        faults.enter_context(patch.object(self.ks, n, side_effect=sr.Refused("KEYSTORE_READ_FAILED")))
+                    for k in items if store == "reset" else ():
+                        getattr(self.ks, k).clear()
+                    self.assertEqual(self.stop(), code)
+                    self.assertFalse(rs.stop_marker(self.root, self.run).exists())
+                    self.assertIsNotNone(refused(self.call, "begin", "merge"))
+                    undo()
+                    self.assertEqual(self.stop(), 3)  # it holds; the records follow when the key store answers
+                self.assertTrue(rs.stop_marker(self.root, self.run).exists())
+        self.assertIn("**When `stop` cannot work**", CHECKLIST)
+        for x in ("RUN_DIR_MODE_0700", "RUN_NOT_INITIALISED", "RUN_DIR_NOT_EMPTY", "Mend ONE of the two"):
+            self.assertIn(x, CHECKLIST[CHECKLIST.index("**When `stop` cannot work**"):][:1300])
+
+
 class EveryFact(o22.Sitting):
     def test_the_exceptions_are_named(self):
         """A whole sitting: each fact of each record has its line on the screen of the command that wrote it, or is one the checklist names."""
@@ -111,7 +152,8 @@ class WordsBeforeAKey(files.Files):
         self.assertNotIn("hides nothing any more", CHECKLIST)
 
 
-for _c in (OldSentences, EveryFact, WordsBeforeAKey):
+refused = state.refused
+for _c in (OldSentences, NoStop, EveryFact, WordsBeforeAKey):
     for _n in [n for n in dir(_c) if n.startswith("test_") and n not in vars(_c)]:
         setattr(_c, _n, None)
 
