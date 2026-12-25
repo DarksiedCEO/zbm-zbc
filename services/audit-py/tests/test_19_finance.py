@@ -611,6 +611,23 @@ def test_the_kill_switch_set_back_gives_a_new_page_under_the_same_link(w):
     assert released(w, desk, job).state == "DELIVERED" and len(pay_tokens(w)) == 1
 
 
+def test_when_stripe_reports_nothing_no_page_is_given_until_a_report_comes(w):
+    """Seen by the real Finance: a page ended more than an hour ago, and Stripe's word about it never came."""
+    desk, job, _ = opened(w)
+    w.real.stripe_reports(yes=False)
+    w.killed_jobs.add(job)
+    desk.tick()
+    w.killed_jobs.clear()
+    w.passes(desk, 2)
+    assert w.press(desk, job) == ("our_side", None) and w.real.pages() == ["expired"]
+    w.passes(desk, 3)
+    j = desk.book.jobs[job]
+    assert j.hold_detail == "STRIPE_EVENTS_SILENT" and j.state == "PAYMENT"
+    w.real.stripe_reports(yes=True)  # Andre mends the endpoint and has the last report sent again
+    w.passes(desk, 3)
+    assert j.hold is None and w.press(desk, job)[0] == "page" and w.real.pages() == ["expired", "open"]
+
+
 @pytest.mark.parametrize("before_the_end", [True, False])
 def test_andre_voids_the_invoice_whose_page_was_closed_and_the_job_sees_it(w, before_the_end):
     """With ``close_pages`` (ADR 0061, a draft that waits for his approval by name). The job ends with or without it."""
