@@ -45,6 +45,22 @@ def test_a_clean_complete_crawl_finds_nothing_and_says_so() -> None:
     assert "only for Google" in result.not_judged[0].reason and state(result, "bot_content_differs") == State.PARTLY
 
 
+@pytest.mark.parametrize("status", [401, 403, 429])
+def test_a_site_that_refuses_the_crawler_is_never_none_found(status: int) -> None:
+    result = judge([answer("/", status, depth=0), answer("/a", status)], [], SUMMARY, OWN, robots=OPEN)
+    assert found(result) == {} and reasons(result, "title_missing") == ["the site refused our crawler"]
+    assert {r.rule for r in result.looked if r.state == State.NONE_FOUND} <= {"server_error", "robots_sitemap_dead"}
+    one = crawl(answer("/members", status))
+    assert state(one, "title_missing") == State.PARTLY and state(crawl(answer("/old", 410)), "title_missing") == State.NONE_FOUND
+
+
+def test_a_site_of_which_no_page_was_read_is_not_judged() -> None:
+    shut = answer("/", 0, state="SKIPPED", reason="ROBOTS", status=None, depth=0)
+    result = judge([shut], [], SUMMARY, OWN, robots=[robots("User-agent: *\nDisallow: /\n")])
+    assert {r.state for r in result.looked if not r.judged} == {State.NOT_JUDGED}
+    assert "no page could be read" in reasons(result, "title_missing")
+
+
 def test_an_unfinished_crawl_is_never_none_found() -> None:
     result = crawl(complete=False)
     assert {r.state for r in result.looked} == {State.PARTLY, State.NOT_JUDGED}
@@ -760,7 +776,8 @@ def test_a_rule_reads_only_the_fields_on_its_list(rule: str) -> None:
 
 
 # 20 pages answer; 16 are content (not /e, /i and /k, which ask to be left out, nor /f, which says that it is not there).
-UNREAD = {"the page did not answer": 1, "the crawl did not reach the page": 1, "the server answered with an error": 1}
+UNREAD = {"the page did not answer": 1, "the site refused our crawler": 1, "the crawl did not reach the page": 1, "the server answered with an error": 1}
+NO_ANSWER = {"the page did not answer": 1, "the crawl did not reach the page": 1}
 LOOKED: dict[str, tuple[int, int, dict[str, int]]] = {  # rule -> judged, found, and what was not judged for which reason
     **dict.fromkeys(["soft_404", "canonical_noindex_conflict", "canonical_target_bad", "canonical_multiple", "slow_page", "schema_unparsable",
                      "title_multiple", "hreflang_bad_code", "hreflang_no_return", "hreflang_target_bad", "description_multiple"], (20, 1, UNREAD)),
@@ -771,8 +788,8 @@ LOOKED: dict[str, tuple[int, int, dict[str, int]]] = {  # rule -> judged, found,
     "nap_mismatch": (20, 2, UNREAD), "sitemap_noindex": (20, 3, UNREAD), "orphan_page": (15, 8, UNREAD),
     "bot_content_differs": (20, 1, UNREAD | {"pages made only for Google cannot be seen, because our crawler says who it is": 1}),
     "redirect_loop": (3, 1, {}), "redirect_chain": (2, 1, {}),
-    "server_error": (27, 1, {k: v for k, v in UNREAD.items() if "error" not in k}),  # and 7 addresses that gave no page
-    "huge_page": (20, 1, {k: v for k, v in UNREAD.items() if "error" not in k}),
+    "server_error": (27, 1, NO_ANSWER),  # and 7 addresses that gave no page
+    "huge_page": (20, 1, NO_ANSWER),
     "broken_link": (10, 1, UNREAD), "robots_blocks_asset": (2, 1, UNREAD),
     "broken_asset": (1, 1, UNREAD | {"the file was not asked in this crawl": 1}),
     "sitemap_bad_url": (21, 1, {"the address gave no clear answer": 1}),  # the pages and /lost; /late is not known

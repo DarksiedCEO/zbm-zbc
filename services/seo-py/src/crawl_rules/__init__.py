@@ -48,6 +48,8 @@ def judge(pages: Records, links: Records, summary: Record, client: Client, *, ro
             complete = True
         else:
             run(site, desk)
+            if not site.pages and not desk.judged and not desk.left:
+                desk.skip("", "no page could be read")
             complete = summary["complete"]
         found, rows, row = desk.close(complete=complete, findings_max=findings_max)
         findings += found

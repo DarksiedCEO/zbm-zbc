@@ -191,6 +191,8 @@ class Site:
                 desk.skip(r["url"], "the page did not answer")
             elif r["state"] == "QUEUED":
                 desk.skip(r["url"], "the crawl did not reach the page")
+            elif r["state"] == "DONE" and 400 <= (r["status"] or 0) < 500 and r["status"] not in GONE:
+                desk.skip(r["url"], "the site refused our crawler")
             elif r["state"] == "DONE" and (r["status"] or 0) >= 500:
                 desk.skip(r["url"], "the server answered with an error")
 
