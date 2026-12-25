@@ -32,6 +32,7 @@ Finished modules that need no fetcher, vendor, key or model are reached through 
 | `POST /checks/ai-crawlers` | `checks/ai_crawlers.py` | `ai_crawler_gate` (C3) | the same | the same |
 | `POST /checks/feed-pages` | `checks/feed_pages.py` | `feed_page_check` (C2) | the same | the same |
 | `POST /checks/structured-data` | `checks/structured_data.py` | `schema_markup.validate` (X3) | the same | the same |
+| `POST /checks/question-answers` | `checks/question_answers.py` | `ask_readiness` (L3), `nap` | the same | the same |
 
 ## Per check
 
@@ -62,6 +63,10 @@ day the check names. Page text is kept only as an extract of at most 300 charact
 **structured-data.** Reaches the validator only. The generator stays unreachable: it takes the client's facts from its
 caller instead of the canonical record, and there is no reader for what a page shows. Without that, a script that is
 not plainly wrong counts as not judged.
+
+**question-answers.** The supplied sentences must already be tagged with their topic; nothing here extracts them, so the
+tags are the supplier's reading. Website pages must be on a registered site. It says nothing about what Google's AI
+will answer.
 
 ## Not proven
 

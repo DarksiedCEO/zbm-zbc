@@ -73,4 +73,7 @@ SAMPLES = {
     "ai-crawlers": lambda: supplied(domain="acme.test", paths=["/"], crawlers=[{"name": "ClaudeBot", "want": "allow"}]),
     "feed-pages": lambda: supplied(pairs=[feed_pair("p", captured=False)]),
     "structured-data": lambda: supplied(pages=[{"page_id": "p", "url": "https://acme.test/", "scripts": ["{}"]}]),
+    "question-answers": lambda: supplied(
+        timezone="America/Los_Angeles", questions=[{"question_id": "q", "topic": "parking"}],
+        sources={k: {"status": "unavailable"} for k in ("gbp", "website", "faq_pack", "reviews")}),
 }

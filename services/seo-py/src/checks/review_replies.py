@@ -25,8 +25,8 @@ class Review(Strict):
 
 
 class Input(CheckInput):
-    vertical: Literal["med_spa", "dental", "personal_injury_law", "hvac", "plumbing", "auto_dealer_service", "restaurant",
-                      "insurance_agency", "other"]
+    vertical: Literal["med_spa", "dental", "personal_injury_law", "hvac", "plumbing", "auto_dealer_service",
+                      "restaurant", "insurance_agency", "other"]
     reviews: Annotated[list[Review], Field(min_length=1, max_length=100)]
 
 

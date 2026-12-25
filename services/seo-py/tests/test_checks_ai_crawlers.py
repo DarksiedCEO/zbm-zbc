@@ -10,7 +10,8 @@ KIND = "ai-crawlers"
 OPEN = "User-agent: *\nDisallow: /admin/\n"
 
 
-def crawler(name: str = "ClaudeBot", want: str = "allow", identity: str = "verified", status: int = 200, **over) -> dict:
+def crawler(name: str = "ClaudeBot", want: str = "allow", identity: str = "verified", status: int = 200,
+            **over) -> dict:
     return {"name": name, "want": want, "probe": {"identity": identity, "status": status, "headers": {}},
             "edge": []} | over
 

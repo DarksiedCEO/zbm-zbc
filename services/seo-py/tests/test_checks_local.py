@@ -22,7 +22,8 @@ def o(hd):
 def test_pairs_are_judged_stored_and_shown(o):
     got = o.ok(run(o, KIND, body(
         twice=(side(), side(name="The Owned Example Inc.")), two_lines=(side(), side(telephone="202-555-0142")),
-        moved=(side("closed", street_address="7 Other Road"), side()), unsure=(side(), side(street_address="7 Other Road")),
+        moved=(side("closed", street_address="7 Other Road"), side()),
+        unsure=(side(), side(street_address="7 Other Road")),
         spelled=(side(), side(name="OwnedExample")), bare=(side(), side(street_address=None)),
         stranger=(side(name="Someone Else"), side(name="Someone Else")))), 201)
     assert found(got) == {"twice": "duplicate", "moved": "moved", "unsure": "moved", "spelled": "may_be_duplicate",

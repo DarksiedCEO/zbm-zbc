@@ -42,5 +42,8 @@
  {"file":"src/checks/__init__.py","old":"not_judged or elsewhere else","new":"not_judged else","tests":"tests/test_checks_feed.py"},
  {"file":"src/checks/shopping_feed.py","old":"if x[\"id\"] not in supplied]","new":"if False]","tests":"tests/test_checks_feed.py"},
  {"file":"src/checks/shopping_feed.py","old":"elif p.notices:","new":"elif False:","tests":"tests/test_checks_feed.py"},
- {"file":"src/checks/ai_crawlers.py","old":"if v.notes:","new":"if False:","tests":"tests/test_checks_ai_crawlers.py"}
+ {"file":"src/checks/ai_crawlers.py","old":"if v.notes:","new":"if False:","tests":"tests/test_checks_ai_crawlers.py"},
+ {"file":"src/checks/question_answers.py","old":"if any(urlsplit(p[\"url\"]).hostname not in ctx.domains","new":"if False and any(urlsplit(p[\"url\"]).hostname not in ctx.domains","tests":"tests/test_checks_questions.py"},
+ {"file":"src/checks/question_answers.py","old":"unread if v.verdict == \"needs_review\" else findings","new":"findings","tests":"tests/test_checks_questions.py"},
+ {"file":"src/checks/question_answers.py","old":"if not all(_ID.fullmatch(i)","new":"if False and not all(_ID.fullmatch(i)","tests":"tests/test_checks_questions.py"}
 ]

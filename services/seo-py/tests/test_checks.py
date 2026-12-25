@@ -31,7 +31,8 @@ def o(hd):
 def test_each_listing_is_judged_against_the_clients_own_record_and_the_answer_is_stored(o):
     got = o.ok(run(o, KIND, body(listing("same", name="OWNED EXAMPLE, LLC", telephone="(202) 555-0100"),
                                  listing("shut", status="closed"), listing("phone", telephone="202-555-0199"),
-                                 listing("moved", street_address="7 Other Road"), listing("bare", telephone=None))), 201)
+                                 listing("moved", street_address="7 Other Road"), listing("bare", telephone=None))),
+               201)
     assert found(got) == {"shut": "closed_listing", "phone": "wrong_phone", "moved": "wrong_address",
                           "bare": "unreadable"}
     assert (got["result"]["outcome"], got["result"]["items"], got["result"]["judged"]) == ("PARTIAL", 5, 4)

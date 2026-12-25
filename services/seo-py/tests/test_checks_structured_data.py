@@ -41,7 +41,8 @@ def test_each_script_is_valid_wrong_or_a_question(o):
 
 def test_the_recorded_name_decides_what_is_self_praise(o):
     """A product that carries the business's own name with stars: known as self-praise only through the record."""
-    b = {"@context": "https://schema.org", "@type": "Review", "itemReviewed": {"@type": "Thing", "name": RECORD["name"]},
+    b = {"@context": "https://schema.org", "@type": "Review",
+         "itemReviewed": {"@type": "Thing", "name": RECORD["name"]},
          "reviewRating": {"@type": "Rating", "ratingValue": "5"}, "author": "A"}
     got = o.ok(run(o, KIND, body(page("p", b))), 201)
     assert any("self serving review" in x for x in got["result"]["findings"][0]["detail"]["points"])

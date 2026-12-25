@@ -80,7 +80,7 @@ CHECK = Check(
     "Whether the AI search crawlers you want can reach your pages, and whether those you do not want are kept out.",
     Input, run, {
         "not_known": ("Not known for this crawler", "Supply what is missing, then check again."),
-        "crawler_note": ("Another crawler decides here", "Read the note, then decide whether to open that crawler too."),
+        "crawler_note": ("Another crawler decides here", "Read the note and decide about that crawler too."),
         "blocked_but_wanted": ("A crawler you want is blocked", "Open the place shown for this crawler."),
         "reachable_but_unwanted": ("A crawler you do not want can get in", "Close the place shown for this crawler."),
     })

@@ -8,6 +8,7 @@ import dataclasses
 import pytest
 
 import ai_crawler_gate
+import ask_readiness
 import citation_audit
 import duplicate_listings
 import feed_page_check
@@ -67,6 +68,15 @@ REPORTS = {
     "structured-data": {
         schema_markup.ScriptVerdict: {"index": SHOWN, "verdict": SHOWN, "findings": SHOWN},
         schema_markup.Finding: {"code": SHOWN, "path": SHOWN}},
+    "question-answers": {
+        ask_readiness.ReadinessReport: {
+            "business_id": OURS, "verdicts": SHOWN, "notice": SHOWN, "language": "never given to the module",
+            "fixes": "the fix of each verdict", "handoff": "SEO-L1 and SEO-X1 are not connected",
+            "writes": "always empty", "network_calls": "always 0", "model_calls": "always 0"},
+        ask_readiness.QuestionVerdict: {
+            "question_id": SHOWN, "topic": SHOWN, "verdict": SHOWN, "reason": SHOWN, "cited": SHOWN, "fix": SHOWN},
+        ask_readiness.Fix: {
+            "action": SHOWN, "targets": SHOWN, "fact": SHOWN, "fact_from": SHOWN, "priority": SHOWN}},
 }
 
 
