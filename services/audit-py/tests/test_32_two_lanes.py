@@ -328,11 +328,12 @@ def test_a_read_that_was_begun_and_then_held_keeps_nobody_waiting_and_goes_on_la
         desk.tick()
     assert set(order_of[2:]) == {"shop-12", "shop-13"}
     w.killed_jobs.clear()
-    del order_of[:]
-    w.clock.advance(minutes=3)
-    for x in jobs:
-        desk.nudge(x)
-    desk.tick()
+    for _ in range(2):  # in the first round the holds end, in no fixed order
+        del order_of[:]
+        w.clock.advance(minutes=3)
+        for x in jobs:
+            desk.nudge(x)
+        desk.tick()
     assert set(order_of) <= {"shop-10", "shop-11"} and order_of  # four are begun: the two who paid first
     for _ in range(40):
         w.clock.advance(minutes=3)
