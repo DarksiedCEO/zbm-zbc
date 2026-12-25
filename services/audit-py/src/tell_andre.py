@@ -38,7 +38,12 @@ UNTOLD = 24 * 3600.0  # after so long without a yes ``health`` turns red
 
 class Teller:
     def __init__(
-        self, journal: Journal, book: Book, mail: Mail, to: str | None, stands: Callable[[str, str], tuple | None]
+        self,
+        journal: Journal,
+        book: Book,
+        mail: Mail,
+        to: str | None,
+        stands: Callable[[str | None, str], tuple | None],
     ):
         self.journal, self.book, self.mail, self.to, self.stands = journal, book, mail, to, stands
         self._next = 0.0  # ``counted()``
@@ -63,7 +68,7 @@ class Teller:
     def _begin(self) -> bool:
         items = []
         for job, cause in self.book.owed:
-            now = self.stands(job, cause) if job is not None else None
+            now = self.stands(job, cause)
             if now is not None or cause in ONCE:
                 items.append([job, cause, now[0] if now else None])
         if items:

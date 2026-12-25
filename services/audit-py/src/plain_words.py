@@ -42,6 +42,18 @@ WORDS: dict[str, Plain] = {
         "Look at the client in Compliance. When it says yes, the order goes on by itself.",
         "nothing goes out for this client, and the order waits.",
     ),
+    "OUR_RULE_IS_OVER": Plain(
+        "Every client waits: one of our own rules in Compliance is over",
+        "The last day of one of our rules has passed. No client did anything, and none of them hears of it.",
+        "Renew it: step H of the runbook, about ten minutes. Then every waiting order goes on by itself.",
+        "every order waits. A payment that Finance holds already does not go on by itself: release it there, one by one.",
+    ),
+    "OUR_RULE_ENDS_SOON": Plain(
+        "One of our own rules in Compliance ends soon",
+        "The end is near for one of our rules. Its last day ends for us at 4 or 5 in the afternoon, Los Angeles time.",
+        "Renew it before that: step H of the runbook, about ten minutes.",
+        "from then on every order waits, for every client.",
+    ),
     "ACCESS_REFUSED": Plain(
         "A client's store or site cannot be used as it is set up",
         "We are connected to something for this client that does not fit his order.",
@@ -256,9 +268,9 @@ WORDS: dict[str, Plain] = {
         "the dispute is lost when that day is over.",
     ),
     "MONEY_HELD": Plain(
-        "Compliance holds a client's money",
-        "Compliance put a hold on this payment.",
-        "Look at the hold in Compliance. Do not refund before it is lifted.",
+        "A client's payment is on hold in Finance",
+        "Finance holds this payment, because Compliance did not allow the client when it arrived.",
+        "Once Compliance allows the client, release the payment in Finance. Do not refund before that.",
         "nothing goes out for this order.",
     ),
     "CLIENT_CANCELS": Plain(
@@ -492,7 +504,10 @@ NO_BUTTON = (
 
 
 def plain(cause: str, detail: str | None = None) -> Plain:
-    return WORDS.get(f"{cause}/{detail}") or WORDS.get(detail or "") or WORDS.get(cause) or UNKNOWN
+    w = WORDS.get(f"{cause}/{detail}") or WORDS.get(detail or "") or WORDS.get(cause) or UNKNOWN
+    if detail and detail != cause and cause.startswith("OUR_RULE_"):  # which one it is
+        w = w._replace(happened=w.happened.replace("one of our rules", detail))
+    return w
 
 
 # What Andre reads when the desk refuses what he wants to do. Nothing was changed then.

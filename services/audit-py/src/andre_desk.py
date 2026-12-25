@@ -166,7 +166,8 @@ class AndreDesk:
     def _show(self, j: Job) -> dict:
         view = self.desk.view(j.id)
         waits = []
-        for cause in dict.fromkeys([*([j.hold] if j.hold else []), *view["waits_for"]]):
+        also = [c for c in view["waits_for"] if not j.hold or c != j.hold_detail]  # the hold says that one already
+        for cause in dict.fromkeys([*([j.hold] if j.hold else []), *also]):
             w = words.plain(cause, j.hold_detail if cause == j.hold else None)
             waits.append(
                 {"what": w.subject, "happened": w.happened, "do": w.do, "otherwise": w.otherwise, "code": cause}

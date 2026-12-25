@@ -17,6 +17,7 @@ from datetime import datetime, timedelta
 from typing import Any, Callable, Iterator
 
 import at_the_button
+import our_rules
 import report_page
 import states as st
 from book import Book, Call, Job
@@ -91,6 +92,7 @@ class Worker:
         self.started = self.moved = self.time.counted()  # ``moved``: when the last look, or round, came to its end
         self.busy = False
         self._quiet: set[str] = set()  # neighbours that gave no answer in this round
+        self._ours = False  # the last refusal of Compliance is about our own rules, not about a client
         self.refused: dict[str, int] = {}  # orders refused since the last record, by reason
         self._strange: dict[str, float] = {}  # a folder no job knows -> when it was first seen
         self.next_look: dict[str, float] = {}  # ``counted()`` seconds, not a time of day
@@ -156,6 +158,8 @@ class Worker:
         """A record, owed to Andre: once when the cause comes, again only when it was gone in between, at most once a
         day. What still waits stands in ``view``. Sending it is not in this version."""
         self._found.append(why)
+        if why == our_rules.IS_OVER:  # told once for all orders, from its own record
+            return
         day, before = self.now().date().isoformat(), self.waits.get(j.id)
         came_back = before is not None and why not in before and j.alerts.get(why) != day
         if why not in j.alerts or came_back:
@@ -164,7 +168,7 @@ class Worker:
     def _hold(self, j: Job, why: str, detail: str) -> None:
         if (j.hold, j.hold_detail) != (why, detail):
             self.write("held", j, code=why, detail=detail)
-        self._alert(j, why)
+        self._alert(j, detail if detail == our_rules.IS_OVER else why)
 
     def _move(self, j: Job, to: str, event: str, why: str) -> None:
         with self.journal.lock:
@@ -322,7 +326,7 @@ class Worker:
                 allowed = False
             else:
                 if not allowed:
-                    yield st.EV_NOT_ALLOWED, "NOT_ALLOWED"
+                    yield st.EV_NOT_ALLOWED, self._refusal("NOT_ALLOWED")
             if j.state == st.REFUND_DUE:
                 self._advise_refund(j, allowed)
                 return
@@ -454,10 +458,17 @@ class Worker:
         self._answers.append(a)
         if a["client_id"] != j.client or a["lane"] != "client":
             raise No("WRONG_CLIENT")
+        over, soon = our_rules.read(a)
+        our_rules.note(self.journal, self.book, over, soon)
+        self._ours = bool(over)
         ruling = a.get("ruling_id")
         return (
             a["decision"] == "ALLOW" and a["current"] and a["seed_pinned"] and isinstance(ruling, str) and bool(ruling)
         )
+
+    def _refusal(self, why: str) -> str:
+        """After ``_allowed`` said no: is it about this client, or is a rule of ours over?"""
+        return our_rules.IS_OVER if self._ours else why
 
     # ---- outside calls with an effect
     def _call(
@@ -650,7 +661,7 @@ class Worker:
                 self._call(j, name, "compliance", ask, lambda a: {}, facts)
             except No as n:
                 why = n.code
-        return (st.EV_YES, "ALLOW") if self._allowed(j) else (st.EV_CANNOT, why)
+        return (st.EV_YES, "ALLOW") if self._allowed(j) else (st.EV_CANNOT, self._refusal(why))
 
     def _step_access(self, j: Job) -> Found | None:
         if self._ask(j, "audit", lambda: self.near.audits[j.product].check_access(j.client)):

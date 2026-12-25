@@ -531,20 +531,35 @@ def causes():
     from pathlib import Path
 
     import net_detection
+    import our_rules
     import worker
 
     found = {o.code for row in st.TABLE.values() for o in row.values() if isinstance(o, st.Hold)}
     stays = set()
-    for name in ("worker", "pay_link", "desk"):
+    for name in ("worker", "pay_link", "desk", "at_the_button"):
         path = Path(worker.__file__).with_name(name + ".py")
         for node in ast.walk(ast.parse(path.read_text())) if path.exists() else ():
             if isinstance(node, ast.Call) and getattr(node.func, "attr", "") in ("_alert", "_desk_alert"):
-                found |= {n.value for a in node.args for n in ast.walk(a) if isinstance(n, ast.Constant)}
+                found |= {
+                    n.value
+                    for a in node.args
+                    for n in ast.walk(a)
+                    if isinstance(n, ast.Constant) and n.value != "later"
+                }
             if isinstance(node, ast.Yield) and isinstance(node.value, (ast.Tuple, ast.IfExp)):
                 stays |= {n.value for n in ast.walk(node.value) if isinstance(n, ast.Constant)}
     told = {"stop", "reject", "NEW_ADDRESS", "DEADLINE", "MONEY_ARRIVED", "PAID", "ISSUED"}
     found |= {w for w in stays if isinstance(w, str) and w.isupper()} - told
-    return found | (set(net_detection.WAIT) - net_detection.QUIET) | {net_detection.OUR_FAULT, "COUNT_NOT_EXACT"}
+    return (
+        found
+        | (set(net_detection.WAIT) - net_detection.QUIET)
+        | {
+            net_detection.OUR_FAULT,
+            "COUNT_NOT_EXACT",
+            our_rules.IS_OVER,
+            our_rules.ENDS_SOON,
+        }
+    )
 
 
 def test_every_cause_that_can_be_owed_has_plain_words():

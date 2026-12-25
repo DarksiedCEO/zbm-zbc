@@ -36,7 +36,7 @@ HOLDS = {
     "DELIVERY_REFUSED": Way("continue makes a new link and a new mail; or a corrected address", HOUR),
     "PARTLY_TAKEN_BACK": Way("Finance says yes again", HOUR),
     "DISPUTE_OPEN": Way("the dispute is decided", HOUR),
-    "MONEY_HELD": Way("Compliance lets the money go", HOUR),
+    "MONEY_HELD": Way("Andre releases the payment at Finance, once Compliance allows the client", HOUR),
     "CLEANUP_REFUSED": Way("Finance is clear again; at the latest the last day of keeping", HOUR),
     "CLOSING_REFUSED": Way("Finance is clear again", HOUR),
 }
@@ -62,6 +62,7 @@ WAITS = {
     "FILES_NOT_DELETED": Way("the disk lets the files go", HOUR),
     "WIPED_FILES_CAME_BACK": Way("nothing: they are deleted again", HOUR),
     # detection's words for a store that cannot be read now, and the orchestrator's one
+    "OUR_RULE_IS_OVER": Way("Andre renews the rule at Compliance (runbook, step H)", HOUR),
     "AUDIT_CHECKS_OFF": Way("Andre has the checks of the audit switched on at detection", HOUR),
     "PAYMENT_METHODS_REFUSED": Way("the client gives the right to read how an order was paid", LONG),
     "COUNT_NOT_EXACT": Way("Shopify gives an exact number of orders", HOUR),

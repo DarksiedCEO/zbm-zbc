@@ -96,6 +96,7 @@ class World:
         self.late_try: int | None = None
         self.other_sync = False
         self.scan_on_ledger = True
+        self.rules: dict = {}  # rules_over, rules_soon_over: about our own rules at Compliance
         self.size: dict = {}
         self.tried: set[str] = set()
         self.andre: str | None = None
@@ -410,7 +411,9 @@ class ComplianceS(_S):
         return self.w.step("compliance.request", effect)
 
     def read(self, client):
-        yes = self.w.allow.get(client, False) and self.w.judged.get(client, False)
+        yes = (
+            self.w.allow.get(client, False) and self.w.judged.get(client, False) and not self.w.rules.get("rules_over")
+        )
         return self.w.step(
             "compliance.read",
             lambda: {
@@ -420,6 +423,7 @@ class ComplianceS(_S):
                 "current": True,
                 "seed_pinned": True,
                 "ruling_id": "rul-1",
+                **self.w.rules,
             },
         )
 
