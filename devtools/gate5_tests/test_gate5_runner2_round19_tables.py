@@ -37,7 +37,7 @@ WHY_NOT = {  # table -> (how many of its entries no case notices, why)
     "sitting_runner.CRASH_OF_AN_OLD_ONE": (1, "one line on a screen: test_gate5_runner2_round25_screen.OneCodeTwoMeanings"),
     "sitting_runner.ORDERS": (5, "keys of lines that give an order: runner2_support.on_the_screen refuses an order behind a record, wherever one is printed"),
     "sitting_runner.HEALTH_STEPS": (1, "owner-activation:seo: its evidence kind has the same refusal code of its own"),
-    "sitting_runner.ENDS": (20, "the class and the text of each of the 10 causes, for the reader (round20_ends compares them); that a name is in the table has its case"),
+    "sitting_runner.ENDS": (18, "the class and the text of each of the 9 causes, for the reader (round20_ends compares them); that a name is in the table has its case"),
     "sitting_runner.KEPT_NOWHERE": (1, "one line on a screen: test_gate5_runner2_round23_kept_nowhere"),
     "sitting_runner._CORE": (8, "names on a screen: the row of backup-proof in MUST_RUN_FIRST"),
     "sitting_runner.STOP_EXIT": (2, "the exit status of the real `stop`: test_gate5_runner2_round22_state.StopAlwaysWorks"),

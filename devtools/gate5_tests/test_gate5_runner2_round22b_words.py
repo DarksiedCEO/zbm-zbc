@@ -75,6 +75,7 @@ PROGRAMS = {
                               "COUNT_READ % len(first)": "how many characters were read, and more of our words behind it"}, "binding_proposal.py": {}, "capacity_report.py": {}, "credential_plan.py": {}, "provisioning_session.py": {},
     "sitting_runner.py": {
         "KEYCHAIN_MAY_ASK % self.HEAD_WRITE_SECONDS": SECONDS,
+        "'THE_EARLIER_STOP_HOLDS:' + code.split('_')[0]": "the first word of one of our refusals: NOT, INTERRUPTED or TERMINAL",
         **dict.fromkeys((
             "'ADMISSION_BLOCKED_BY_DECISIONS:' + ','.join(blocking)",
             "'OPEN_DECISIONS:' + ','.join(blockers)",
@@ -211,7 +212,8 @@ PROGRAMS = {
             "json.dumps(line)",
         ), LINES),
     },
-    "freeze_plan.py": {
+    "freeze_plan.py": {"'BASELINE_' + str(e)": "one of the two words of read_ordinary: NOT_A_REGULAR_FILE or TOO_LARGE",
+
         **dict.fromkeys((
             "'BASELINE_INCONSISTENT:VOLUME_MOUNTS:' + n",
             "'OWNER_START_COMMAND_PRESENT:' + name",

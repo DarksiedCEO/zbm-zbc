@@ -51,7 +51,7 @@ SEEN = {("_close_locked", "decided='OPERATOR_FAIL'"), ("halt", "decided=cause"),
         ("_key_store_first", "found=('CHAIN',),of=x,who=who"), ("_key_store_first", "found=('KEY_STORE',),of=x,who=who"), ("_key_store_first", "who=who"),
         ("status.look", "found=tuple(found),of=here[0].place or here[0].own,who=here[0]"), ("sitting1_is_stopped", "who=who"), ("Command.look_at_sitting1", "who=Owners(bound)"),
         ("Run.sighted", "who=None if self.m is None else Owners(self.m['run_id'], self.m['run_id'])"), ("_stop", "decided='STOP_COMMAND'"),
-        ("stop_without_the_records", "decided='STOP_COMMAND',who=who")}  # round 21 (J6): the same typed stop; no record can be written
+        ("stop_without_the_records", "decided='STOP_COMMAND',who=who"), ("left_the_question", "who=who")}  # round 21 (J6): the same typed stop; no record can be written
 
 
 def nodes(tree=TREE, where=()):

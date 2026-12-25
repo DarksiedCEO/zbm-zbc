@@ -354,7 +354,7 @@ class StopAlwaysWorks(r18.Base):
             rc, typed, said = self.typed_stop()
             self.assertEqual((rc, said["run"], said["held_by"]), (3, "STOPPING", ["MARKER", "KEY_STORE", "STOP_FILE"]))
             with patch.object(sr, "confirm", side_effect=sr.Interrupted(2)), contextlib.redirect_stdout(io.StringIO()):
-                self.assertEqual(refused(sr.main, ["stop", "--run", str(self.run)]), "INTERRUPTED_NOTHING_STOPPED")
+                self.assertEqual(refused(sr.main, ["stop", "--run", str(self.run)]), "THE_EARLIER_STOP_HOLDS:INTERRUPTED")  # round 25 (R24-S1): the stop typed above holds this proven run
         self.assertIs(self.status()[1]["stopped"], True)
         self.assertEqual(self.typed_stop()[0], 0)
         self.assertEqual((self.status_of("decisions"), self.goes_on()), ("FAIL", []))

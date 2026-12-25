@@ -276,16 +276,25 @@ def text_cases():
     out["read by pairs|single"] = lambda: answer(sr.guard_fatal_scan, b"{\"a\": 1 word 'stopped_at': 'listener', x")
     for e, c in (("b", "\b"), ("f", "\f"), ("n", "\n"), ("r", "\r"), ("t", "\t")):
         out["escape|" + e] = lambda e=e: answer(lambda: [ord(x) for x in sr.json_unescaped("\\" + e)])
-    for code in ("COMPLIANCE_STARTED_PAST_CONFIG_LOAD", "RAILWAY_CONFIG_APPLY_USED"):
-        def pre(code=code):
-            halted = []
-            real = sr.verify_facts, sr.halt
-            sr.verify_facts, sr.halt = (lambda *a, **k: sr.need(False, code)), (lambda run, name, why, **k: halted.append(why))
-            try:
-                return told(sr.verify_pre, None, "s", "compliance_guard", {}, None, {}, "") + "|halted:" + ",".join(halted)
-            finally:
-                sr.verify_facts, sr.halt = real
-        out["halts on|" + code] = pre
+    def a_guard(status="CRASHED", place="config.load", used=False):
+        return {"compliance_deployments": [{"deployment_status": status, "stopped_at": place}], "compliance_variable_names": [], "railway_config_apply_used": used, "captured_at": "2026-12-24T01:00:00Z"}
+
+    def judged(guard, answered):
+        """guard_first of a file: its outcome, what was asked, and what ended the run. (the guard rule, round 25)"""
+        asked, halted, run = [], [], types.SimpleNamespace(d=Path("/nowhere"), m={"run_id": "r"}, key=b"k")
+
+        def ask(prompt):
+            asked.append(re.search('"([^"]+)"', prompt).group(1))
+            return asked[-1] if answered else "no"
+        with tempfile.TemporaryDirectory() as d, patch.multiple(sr, names_in=lambda d: [], write_new=lambda *a: None, say=lambda *a: None, ask=ask, halt=lambda run, name, why, *a: halted.append(why)):
+            f = Path(d) / "guard.json"
+            f.write_text(json.dumps(guard))
+            return told(sr.guard_first, run, "secret-commit", str(f), "compliance_guard") + "|asked:" + ",".join(asked) + "|halted:" + ",".join(halted)
+    for code, guard in (("COMPLIANCE_STARTED_PAST_CONFIG_LOAD", a_guard("SUCCESS")), ("RAILWAY_CONFIG_APPLY_USED", a_guard(used=True))):
+        for answered in (True, False):
+            out["the guard says|%s %s" % (code, "typed" if answered else "not typed")] = lambda guard=guard, answered=answered: judged(guard, answered)
+    for s in STATUS:
+        out["never started|" + s] = lambda s=s: judged(a_guard(s, "never started"), False)
     commits = ("commitHash", "deployment_commit", "branch_head_commit", "main_merge_commit", "reviewed_head_commit", "other")
     for k in commits:
         out["a commit may stand at|" + k] = lambda k=k: answer(sr._allowed_digest, k, "a" * 40)

@@ -6248,15 +6248,20 @@ def stop(d):
 
 def left_the_question(d, who, code):
     """Round 25 (rt-splitsecond R24-S1): the refusal of a `stop` that was left at its question, or before it: this command stopped nothing, but another `stop` or a STOP file may have. That is
-    looked at once more, and said, so that nobody believes that his first stop did not work."""
+    looked at once more, and said, so that nobody believes that his first stop did not work. That a run is being stopped is said only of runs that are proven (who: what owners() answered);
+    before that (None) only what lies at this path, and nothing is written."""
+    if who is None or not who.runs:
+        lies = [n for n, there in (('STOP_FILE', _there(Path(d) / STOP_FILE)), ('MARKER_OF_THIS_PATH', _there(PRIVATE_ROOT.resolve() / STOP_MARKERS / dir_id(d)))) if there]
+        return refused_with(code, [{'lies_at_this_path': lies, 'how': credential_plan.how_of(code), 'what_it_means':
+                                    'it was not found out whose it is, so nothing about any run is known from it. `status` says how the run itself stands'}]) if lies else Refused(code)
     try:
         sighting = stop_sighted(d, 'STOP_SEEN', who=who)
     except Refused:
         return refused_with(code, [{'how': credential_plan.how_of(code), 'an_earlier_stop': 'whether one holds could not be read now: `status` says it'}])
     if sighting is None:
         return Refused(code)
-    lines, everyone = whose_stop(who, sighting, {}) if who is not None else ({}, True)
-    if not everyone:  # it holds one of two runs, or whom it holds could not be asked: said by name, and not as if it were this one
+    lines, everyone = whose_stop(who, sighting, {})
+    if not everyone:  # it holds one of two runs, or one of them could not be asked: said by name
         return refused_with(code, [{**lines, 'how': credential_plan.how_of(code)}])
     held = sorted({x for layers in (sighting.layers, *sighting.held.values()) for x in layers})
     return refused_with('THE_EARLIER_STOP_HOLDS:' + code.split('_')[0], [{'stop_held_by': held, 'how': credential_plan.how_of('THE_EARLIER_STOP_HOLDS')}])

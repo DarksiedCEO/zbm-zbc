@@ -39,7 +39,7 @@ PROOF = {
     ("stop_sighted", "stop_without_the_records"): ["a: the typed stop"], ("stop_sighted", "Run.sighted"): ["its callers, below"],
     ("stop_sighted", "sitting1_seen_stopped"): ["look"], ("stop_sighted", "_sitting1_read"): ["look"], ("stop_sighted", "stop_seen_unbound"): ["look"],
     ("stop_sighted", "Command.__enter__"): ["look", "look", "look"], ("stop_sighted", "Command.__exit__"): ["look"], ("stop_sighted", "Command.look_at_sitting1"): ["look"],
-    ("stop_sighted", "StopWatch.look"): ["look"],
+    ("stop_sighted", "StopWatch.look"): ["look"], ("stop_sighted", "left_the_question"): ["look, for proven owners only"],
     ("sighted", "Run.stopped"): ["look"], ("sighted", "Run.append"): ["look"], ("sighted", "Run._commit"): ["look"], ("sighted", "stop_seen"): ["look"],
     ("sighted", "_stop"): ["look", "a: the typed stop"], ("sighted", "_close_locked"): ["a: the typed FAIL"], ("sighted", "halt"): ["its callers, below"],
     ("set_stop", "latches"): ["what stop_sighted held it for"], ("set_stop", "latch_stop"): ["halt"], ("_mark_stop", "stop_sighted"): ["the one place"],
@@ -71,7 +71,8 @@ class WhoWritesAStop(unittest.TestCase):
             if name in ("Owners", "owners", "own_run"):
                 made.add((where, name))
         self.assertEqual(who, {("_key_store_first", "who"), ("latch_read", "who"), ("Run.sighted", "None if self.m is None else Owners(self.m['run_id'], self.m['run_id'])"), ("status.look", "here[0]"),
-                               ("sitting1_is_stopped", "who"), ("Command.look_at_sitting1", "Owners(bound)"), ("stop_without_the_records", "who")})
+                               ("sitting1_is_stopped", "who"), ("Command.look_at_sitting1", "Owners(bound)"), ("stop_without_the_records", "who"),
+                               ("left_the_question", "who")})  # round 25: what stop_without_the_records got from owners()
         self.assertEqual(made, {("", "Owners"), ("owners", "Owners"), ("owners", "own_run"), ("Run.sighted", "Owners"), ("Command.look_at_sitting1", "Owners"), ("sitting1_is_stopped", "Owners"),
                                 ("sitting1_is_stopped", "owners"), ("_key_store_first", "owners"), ("status", "owners"), ("stop_without_the_records", "owners")})
 

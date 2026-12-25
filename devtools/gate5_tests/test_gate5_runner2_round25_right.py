@@ -1,10 +1,13 @@
 """Round 25 (rt-mutagen R24-MUT-2, rt-splitsecond R24-S1, rt-puppeteer R24-PUP-1 and -2, rt-siphon R24-SI1 and -SI2): that a refusal has the RIGHT sentence, and four places where a screen or a
 reader was wrong. Synthetic data only."""
+import collections
 import contextlib
 import io
 import json
 import os
 import resource
+import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -100,14 +103,90 @@ class AStopThatHolds(landed.Landed):
             self.assertIn("STOP_FILE", words)
             self.assertIs(sr.status(self.run)["stopped"], True)
 
-    def test_interrupted_before_the_question(self):
+    def test_ctrl_c_at_every_point_before_the_identity_is_known(self):
+        """A copy of a run directory with a STOP file in it. A real SIGINT at each call of the runner's own functions, until owners() has answered: no screen calls a run stopped, and the run is not."""
         self.fresh_run()
         self.history(*STEPS[:2])
-        for stopped, code in ((False, "INTERRUPTED_NOTHING_STOPPED"), (True, "THE_EARLIER_STOP_HOLDS:INTERRUPTED")):
-            if stopped:
-                (self.run / "STOP").write_text("")
-            with patch.object(sr, "_stop", side_effect=sr.Interrupted(2)):
-                self.assertEqual(self.left("Ctrl-C")[0], code)
+        run, away = self.run, self.root / "away"
+        shutil.copytree(run, away)
+        (away / "STOP").write_text("")
+        source, said = sr.__file__, collections.Counter()
+
+        def at(n):
+            """(the refusal, its screen, whether the signal was sent) of one `stop` on the copy with SIGINT at the n-th call."""
+            left, sent = [n], [False]
+
+            def point(frame, event, arg):
+                if event == "return" and frame.f_code.co_name == "owners":
+                    sys.setprofile(None)  # the identity is known
+                elif event == "call" and frame.f_code.co_filename == source:
+                    left[0] -= 1
+                    if left[0] == 0:
+                        sys.setprofile(None)
+                        sent[0] = True
+                        os.kill(os.getpid(), signal.SIGINT)
+            before = {s: signal.getsignal(s) for s in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)}
+            try:
+                with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                    sys.setprofile(point)
+                    try:
+                        sr.main(["stop", "--run", str(away)])
+                    finally:
+                        sys.setprofile(None)
+            except KeyboardInterrupt:
+                return "KeyboardInterrupt", "", sent[0]
+            except sr.Refused as e:
+                return str(e), json.dumps(c.screen(str(e), getattr(e, "more", ()))), sent[0]
+            finally:
+                for s, was in before.items():
+                    signal.signal(s, was)
+                sr._HELD.clear()
+            return "NO REFUSAL", "", sent[0]
+        silent = patch.object(self.ks, "get_dir", side_effect=sr.Refused("KEYSTORE_READ_FAILED"))
+        for what in ("free", "another command holds it", "the key store does not answer"):
+            n, sent = 0, True
+            with contextlib.ExitStack() as x:
+                if what != "free":
+                    x.enter_context(patch.object(sr, "_stop", side_effect=sr.Refused("RUN_LOCKED")))
+                if what.startswith("the key store"):
+                    x.enter_context(silent)
+                    x.enter_context(patch.object(sr, "confirm", side_effect=sr.Refused("NOT_APPROVED")))
+                while sent:
+                    n += 1
+                    got, words, sent = at(n)
+                    said[got.split(":")[0]] += 1
+                    self.assertNotIn("IS being stopped", words, (what, n, got))
+                    self.assertNotIn("THE_EARLIER_STOP_HOLDS", got, (what, n))
+                    self.assertNotEqual(got, "NO REFUSAL", (what, n))
+            self.assertGreater(n, 5, what)
+        self.assertGreater(sum(said.values()), 100, said)
+        self.assertIs(sr.status(run)["stopped"], False)
+
+    def test_interrupted_with_the_identity_not_asked(self):
+        """The same end of `stop`, reached by hand: the interruption leaves _stop before anybody asked. It names the file, and no run."""
+        self.fresh_run()
+        self.history(*STEPS[:2])
+        run, self.run = self.run, self.root / "away"
+        shutil.copytree(run, self.run)
+        (self.run / "STOP").write_text("")
+        with patch.object(sr, "_stop", side_effect=sr.Interrupted(2)):
+            got, words = self.left("Ctrl-C")
+        self.assertEqual((got, "IS being stopped" in words, "STOP_FILE" in words, "nothing about any run is known from it" in words), ("INTERRUPTED_NOTHING_STOPPED", False, True, True))
+        self.assertIs(sr.status(run)["stopped"], False)
+        self.run = run
+
+    def test_left_before_the_question_without_a_stop(self):
+        self.fresh_run()
+        self.history(*STEPS[:2])
+        with patch.object(sr, "_stop", side_effect=sr.Interrupted(2)):
+            got, words = self.left("Ctrl-C")
+        self.assertEqual((got, "lies_at_this_path" in words), ("INTERRUPTED_NOTHING_STOPPED", False))
+
+    def test_no_run_is_proven(self):
+        """owners() answered, and named no run: a STOP file there is still no word about a run."""
+        (self.root / "STOP").write_text("")
+        e = sr.left_the_question(self.root, sr.Owners(), "NOT_APPROVED")
+        self.assertEqual((str(e), e.more[0]["lies_at_this_path"]), ("NOT_APPROVED", ["STOP_FILE"]))
 
     def test_one_that_holds_only_one_of_two_runs(self):
         """It is said by name; the other run is not called stopped."""

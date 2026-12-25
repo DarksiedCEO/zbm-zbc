@@ -1086,14 +1086,12 @@ CASES = {
         ('freeze_plan.DECISION_ROW_KEYS', (1,), 'set', 3),]),
     'ends|COMPLIANCE_STARTED_PAST_CONFIG_LOAD': ('refused:ENDED', [
         ('sitting_runner.ENDS', (), 'dict', 6),]),
-    'ends|GUARD_EVIDENCE_UNDECODABLE': ('refused:ENDED', [
-        ('sitting_runner.ENDS', (), 'dict', 7),]),
     'ends|OPERATOR_FAIL': ('refused:ENDED', [
         ('sitting_runner.ENDS', (), 'dict', 2),]),
     'ends|RAILWAY_CONFIG_APPLY_USED': ('refused:ENDED', [
         ('sitting_runner.ENDS', (), 'dict', 5),]),
     'ends|RECORD_UNCERTAIN': ('refused:ENDED', [
-        ('sitting_runner.ENDS', (), 'dict', 8),]),
+        ('sitting_runner.ENDS', (), 'dict', 7),]),
     'ends|SIGNAL': ('refused:ENDED', [
         ('sitting_runner.ENDS', (), 'dict', 3),]),
     'ends|SITTING1_STOPPED': ('refused:ENDED', [
@@ -1103,7 +1101,7 @@ CASES = {
     'ends|STOP_SEEN': ('refused:ENDED', [
         ('sitting_runner.ENDS', (), 'dict', 0),]),
     'ends|WRITER_UNFINISHED': ('refused:ENDED', [
-        ('sitting_runner.ENDS', (), 'dict', 9),]),
+        ('sitting_runner.ENDS', (), 'dict', 8),]),
     'escape|b': ('[8]', [
         ('sitting_runner._JSON_SIMPLE_ESCAPES', (), 'dict', 0),]),
     'escape|f': ('[12]', [
@@ -1302,12 +1300,6 @@ CASES = {
         ('sitting_runner.STOPPED_STATUSES', (), 'set', 2),]),
     'guard|deployment WAITING': ('refused:COMPLIANCE_IS_STILL_STARTING:WAIT_AND_READ_THE_GUARD_AGAIN', [
         ('sitting_runner.STILL_STARTING', (), 'set', 4),]),
-    'halts on|COMPLIANCE_STARTED_PAST_CONFIG_LOAD': ('refused:COMPLIANCE_STARTED_PAST_CONFIG_LOAD|halted:COMPLIANCE_STARTED_PAST_CONFIG_LOAD', [
-        ('sitting_runner.GUARD_FATAL', (), 'set', 0),]),
-    'halts on|GUARD_EVIDENCE_UNDECODABLE': ('refused:GUARD_EVIDENCE_UNDECODABLE|halted:GUARD_EVIDENCE_UNDECODABLE', [
-        ('sitting_runner.GUARD_FATAL', (), 'set', 1),]),
-    'halts on|RAILWAY_CONFIG_APPLY_USED': ('refused:RAILWAY_CONFIG_APPLY_USED|halted:RAILWAY_CONFIG_APPLY_USED', [
-        ('sitting_runner.GUARD_FATAL', (), 'set', 2),]),
     'in the run directory|STOP': ('[["STOP"], false]', [
         ('sitting_runner.RUN_DIR_FIXED', (), 'set', 0),]),
     'in the run directory|manifest.json': ('[["manifest.json"], false]', [
@@ -1470,6 +1462,12 @@ CASES = {
         ('sitting_runner.STEPS', (21,), 'dict', 2), ('sitting_runner.BY_NAME', (21, 1), 'dict', 2),]),
     'needs|sitting secret-commit': ('["secret-provision"]', [
         ('sitting_runner.STEPS', (7,), 'dict', 2), ('sitting_runner.BY_NAME', (7, 1), 'dict', 2),]),
+    'never started|FAILED': ('ok|asked:|halted:', [
+        ('sitting_runner.NEVER_STATUSES', (), 'tuple', 0),]),
+    'never started|REMOVED': ('ok|asked:|halted:', [
+        ('sitting_runner.NEVER_STATUSES', (), 'tuple', 2),]),
+    'never started|SKIPPED': ('ok|asked:|halted:', [
+        ('sitting_runner.NEVER_STATUSES', (), 'tuple', 1),]),
     'new-resources|adopt|as it is': ('ok', [
         ('sitting_runner.EMPTY_DOMAINS', (), 'dict', 0), ('sitting_runner.EMPTY_DOMAINS', (), 'dict', 1),
         ('sitting_runner.EXPECTED_STEPS', (), 'tuple', 1), ('sitting_runner.EVIDENCE_KINDS', (), 'dict', 1),
@@ -2076,6 +2074,10 @@ CASES = {
         ('credential_plan.NO_FULL_SYNC', (), 'tuple', 2),]),
     'the full sync is refused with|EOPNOTSUPP': ('fsync [7]', [
         ('credential_plan.NO_FULL_SYNC', (), 'tuple', 1),]),
+    'the guard says|COMPLIANCE_STARTED_PAST_CONFIG_LOAD typed': ('refused:COMPLIANCE_STARTED_PAST_CONFIG_LOAD|asked:COMPLIANCE RAN PAST CONFIG.LOAD|halted:COMPLIANCE_STARTED_PAST_CONFIG_LOAD', [
+        ('sitting_runner.GUARD_FATAL', (), 'set', 0), ('sitting_runner.DOUBT_PHRASES', (), 'dict', 0),]),
+    'the guard says|RAILWAY_CONFIG_APPLY_USED typed': ('refused:RAILWAY_CONFIG_APPLY_USED|asked:RAILWAY CONFIG APPLY WAS USED|halted:RAILWAY_CONFIG_APPLY_USED', [
+        ('sitting_runner.GUARD_FATAL', (), 'set', 1), ('sitting_runner.DOUBT_PHRASES', (), 'dict', 1),]),
     'unpinned|sitting decisions': ('refused:PLAN_REVIEWED_HEAD_NOT_PINNED', [
         ('sitting_runner.PINNED_PLAN_STEPS', (), 'tuple', 0),]),
     'unpinned|sitting merge': ('refused:PLAN_REVIEWED_HEAD_NOT_PINNED', [
@@ -2230,7 +2232,7 @@ WITHOUT = {
     'sitting_runner.CONTROL_KEYS': [((), 'set', 0), ((), 'set', 1), ((), 'set', 2)],
     'sitting_runner.CRASH_OF_AN_OLD_ONE': [((), 'dict', 0)],
     'sitting_runner.DEPLOY_AGAIN': [((), 'tuple', 0), ((), 'tuple', 1), ((), 'tuple', 2), ((), 'tuple', 3), ((), 'tuple', 4), ((), 'tuple', 5), ((), 'tuple', 6), ((), 'tuple', 7), ((), 'tuple', 8)],
-    'sitting_runner.ENDS': [((0, 1), 'tuple', 0), ((0, 1), 'tuple', 1), ((1, 1), 'tuple', 0), ((1, 1), 'tuple', 1), ((2, 1), 'tuple', 0), ((2, 1), 'tuple', 1), ((3, 1), 'tuple', 0), ((3, 1), 'tuple', 1), ((4, 1), 'tuple', 0), ((4, 1), 'tuple', 1), ((5, 1), 'tuple', 0), ((5, 1), 'tuple', 1), ((6, 1), 'tuple', 0), ((6, 1), 'tuple', 1), ((7, 1), 'tuple', 0), ((7, 1), 'tuple', 1), ((8, 1), 'tuple', 0), ((8, 1), 'tuple', 1), ((9, 1), 'tuple', 0), ((9, 1), 'tuple', 1)],
+    'sitting_runner.ENDS': [((0, 1), 'tuple', 0), ((0, 1), 'tuple', 1), ((1, 1), 'tuple', 0), ((1, 1), 'tuple', 1), ((2, 1), 'tuple', 0), ((2, 1), 'tuple', 1), ((3, 1), 'tuple', 0), ((3, 1), 'tuple', 1), ((4, 1), 'tuple', 0), ((4, 1), 'tuple', 1), ((5, 1), 'tuple', 0), ((5, 1), 'tuple', 1), ((6, 1), 'tuple', 0), ((6, 1), 'tuple', 1), ((7, 1), 'tuple', 0), ((7, 1), 'tuple', 1), ((8, 1), 'tuple', 0), ((8, 1), 'tuple', 1)],
     'sitting_runner.EVIDENCE_KINDS': [((0, 1, 2, 1), 'tuple', 0), ((1, 1, 2, 1), 'tuple', 0), ((2, 1, 2, 1), 'tuple', 0), ((3, 1, 2, 1), 'tuple', 0), ((4, 1), 'row', 2), ((4, 1), 'row', 3), ((5, 1), 'row', 2), ((5, 1), 'row', 3), ((9, 1, 2, 1), 'tuple', 1), ((9, 1, 2, 1), 'tuple', 2), ((17, 1, 2, 1), 'tuple', 1), ((19, 1, 2, 1), 'tuple', 0), ((21, 1, 2, 1), 'tuple', 0), ((22, 1), 'row', 3)],
     'sitting_runner.GUARD_KEY_NAMES': [((), 'tuple', 0), ((), 'tuple', 1), ((), 'tuple', 2), ((), 'tuple', 3), ((), 'tuple', 4), ((), 'tuple', 5), ((), 'tuple', 6), ((), 'tuple', 7)],
     'sitting_runner.GUARD_SHARED_KEYS': [((), 'set', 0), ((), 'set', 1), ((), 'set', 2)],
