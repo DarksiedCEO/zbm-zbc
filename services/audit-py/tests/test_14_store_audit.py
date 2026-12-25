@@ -667,9 +667,12 @@ def test_the_dry_run_is_asked_before_each_new_invoice_and_never_from_memory(tmp_
     w.clock.advance(hours=1)
     desk.tick()
     assert len(w.invoices) == 1 and w.orchestrator.dry_runs == asked_before + 1 and asked(w) == 2
-    w.orchestrator.wrong = ["DETECTION_REFUSED"]  # there is an invoice now: nothing here holds the payment up
+    w.orchestrator.wrong = ["DETECTION_REFUSED"]  # there is an invoice now: the button asks, and gives no page
+    w.walk(desk, job, to="AUDIT", turns=8)
+    assert desk.book.jobs[job].state == "PAYMENT" and w.count.get("finance.page", 0) == 0
+    w.orchestrator.wrong = []
     w.walk(desk, job, to="AUDIT")
-    assert desk.book.jobs[job].state == "AUDIT" and w.orchestrator.dry_runs == asked_before + 1
+    assert desk.book.jobs[job].state == "AUDIT" and len(w.invoices) == 1
 
 
 @pytest.mark.parametrize(
