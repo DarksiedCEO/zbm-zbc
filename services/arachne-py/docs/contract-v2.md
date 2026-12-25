@@ -49,7 +49,7 @@ Seed with `http://shop.test/`. `--delay 0` is accepted with `--loopback-test` on
 | `lastmod` | the date the sitemap gives, as written, else null |
 | `raw_sha256`, `rendered_sha256` | hash of the stored bytes; `r.raw()` / `r.rendered()` return them |
 | `render` | `NOT_NEEDED` (no script, or its template was sampled and shows nothing more), `NEEDED_OK` (something is there only after scripts ran: use `rendered_extract`), `SAMPLED_SAME`, `FAILED` (the source is all we have), `NOT_RUN` (rendering was off) |
-| `render_reach` | what the page's scripts asked for and did not get: `{refused: [{host, kind, reason, count}], refused_total, content_may_be_missing, basis}`; null when nothing was rendered. `reason`: `host` (not the site, not named in the server's HTML or not on the data list), `tracker`, `method` (not GET), `not_loaded` (pictures, fonts, streams, workers, popups), `address_too_long`, `too_many`, `frame`, `navigation`, `address`, or a fetch state in small letters (`blocked_by_robots`, ...). `basis`: `PAGE`, or `SAMPLES` when this page was not rendered because samples of its template showed nothing more, and one of those lacked something |
+| `render_reach` | what the page's scripts asked for and did not get: `{refused: [{host, kind, reason, count}], refused_total, content_may_be_missing, basis}`; null when nothing was rendered. `reason`: `host` (not the site, not named in the server's HTML or not on the data list), `tracker`, `method` (not GET), `not_loaded` (pictures, fonts, streams, workers, popups), `address_too_long`, `too_many`, `frame`, `navigation`, `address`, `status_403` and the like (it was asked for and answered with an error other than 404 or 410), `not_a_script` (a web page came where a script was asked for), or a fetch state in small letters (`blocked_by_robots`, ...). `basis`: `PAGE`, or `SAMPLES` when this page was not rendered because samples of its template showed nothing more, and one of those lacked something |
 | `absence_judgeable` | false: do not say that something is missing from this page, say **not judged**. It is false when scripts were not run, or ran without something that could have brought content. What **is** there can always be judged |
 | `text_dropped` | the text of this page was dropped because later crawls had not seen it for a while: `extract` is null, the hashes stay, and nothing may be said about its content |
 | `soft_404` | the page looks like the site's answer to an address that cannot exist |
@@ -168,6 +168,8 @@ Department `arachne`, actor `arachne`, event ids `arachne-...`: `crawl_started`,
 the crawl) and `pages_deleted`. Before Dec 25, 2026 the drafts said `seo`; no real ledger ever got them.
 
 ## Changes
+- `status_...` and `not_a_script` in `render_reach.refused`: added on Dec 25, 2026 (second branch). Pages whose script or
+  data request was answered 401, 403 or the like are no longer `absence_judgeable`.
 - `text_dropped`, `summary.texts_dropped`, `render_script_hosts`: added on Dec 25, 2026.
 - `render_reach`, `absence_judgeable`, `script_hosts`, `SCRIPT_ONLY`, `REFUSED`, `summary.basis`, `pages_deleted_at`, `summary.second_look`,
   `summary.render_starts` (how often Chrome was started): added on

@@ -272,13 +272,20 @@ def test_a_page_judged_by_samples_that_lacked_something_says_so(rig, site, tmp_p
     ("const s = document.createElement('script'); s.src = 'http://www.googletagmanager.com/gtm.js';"
      "document.head.append(s)", True),
     ("fetch('/graph', {method: 'POST'}).catch(() => 0)", True), ("fetch('/busy').catch(() => 0)", True),
+    ("fetch('/denied').catch(() => 0)", True), ("fetch('/nothere').catch(() => 0)", False),
+    ("</script><script src=/denied.js>", True), ("</script><script src=/nothere.js>", False),
+    ("</script><script src=/wall.js>", True),
     ("new EventSource('/events')", True), ("new WebSocket('ws://shop.test/s')", True),
     ("new Worker(URL.createObjectURL(new Blob(['1'])))", True)])
 def test_what_makes_an_absence_unjudgeable(rig, site, tmp_path, script, missing):
-    site["/busy"] = (503, {}, "")
+    site["/busy"], site["/denied"], site["/denied.js"] = (503, {}, ""), (403, {}, "no"), (403, {}, "no")
+    site["/wall.js"] = "<h1>Are you a person?</h1>"
     site["/"] = f"<h1>x</h1><script>{script}</script>"
     _, pages, _ = go(rig, tmp_path)
     assert pages["/"]["absence_judgeable"] is not missing
+    if "denied" in script or "wall" in script:
+        refused, = pages["/"]["render_reach"]["refused"]
+        assert (refused["host"], refused["reason"]) == ("shop.test", "not_a_script" if "wall" in script else "status_403")
 
 
 def test_a_page_cannot_fill_the_disk_with_refusals():

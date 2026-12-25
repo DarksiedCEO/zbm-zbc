@@ -382,8 +382,8 @@ class _Page:
         if why is None:
             got = self.get(request, kind)
             if got.state == "OK":
-                if got.status == 429 or got.status >= 500:
-                    self.out.content_missing = True    # a visitor may be luckier
+                if (short := _short_of(got, kind)) is not None:
+                    self.refuse(request["url"], kind, short)
                 target = {} if got.redirect_to is None else {"location": got.redirect_to}
                 return self.fulfil(number, got.status, {**got.headers, **target}, got.body or b"")
             why = got.state.lower()
@@ -462,6 +462,17 @@ class _Page:
                   if k in ("content-type", "location") or k.startswith("access-control-")]
         self.pipe.send("Fetch.fulfillRequest", {"requestId": number, "responseCode": status, "responseHeaders": listed,
                                                 "body": base64.b64encode(body).decode()}, self.session)
+
+
+def _short_of(got: Answer, kind: str) -> str | None:
+    """Why this answer may not be what another visitor gets: then nobody can say from it what the page lacks. "Not found"
+    (404, 410) is everybody's answer. A script that comes as a web page is a wall or an error page."""
+    if got.status >= 400 and got.status not in (404, 410):
+        return f"status_{got.status}"
+    if kind == "script" and got.status < 300 and got.headers.get("content-type", "").lower().startswith(
+            ("text/html", "application/xhtml")):
+        return "not_a_script"
+    return None
 
 
 def _is(host: str, names: tuple[str, ...]) -> bool:
