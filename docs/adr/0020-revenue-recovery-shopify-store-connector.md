@@ -154,7 +154,7 @@ signed approval (as in ooh-py's gate) is the upgrade path.
   socket opens. No proxy from the environment, no redirects followed.
 - **Long reads** (Dec 24 2026, `docs/rr/contracts/store-read.md`): a sync is one step of a read. At its deadline the pages
   are kept and the next sync goes on; the limits below are for the whole read. Pages are kept, in memory, while the read goes
-  on and until it has brought none for half of `snapshot_max_age_hours` (Dec 25 2026; before: half of it from its opening).
+  on and until it has brought none for `snapshot_max_age_hours` (Dec 25 2026; before: half of it from its opening).
 - **Hard deadline** per sync (default 120 s, `RR_STORE_SYNC_DEADLINE_SECONDS`, 10-600) covering the exchange, every
   page, every wait, every name lookup and every socket operation (`DeadlineBackend`, the seo-py pattern); the body
   loop stops at the deadline (a slow drip is `STORE_DEADLINE_EXCEEDED`). Per-request timeout 30 s within it.
@@ -332,7 +332,7 @@ scan, or a scan whose labels and figures disagree, is refused.
    `write_` scope, and nothing else.
 3. Agree to ZBM's data-processing terms (Level 1 duties, S11): ZBM reads orders, line items and discount codes to find
    discount-stacking leakage, and for the paid audit also products, collections and navigation menus (no customer data); no customer names, emails, phones or addresses are read; snapshots are kept at most
-   the agreed hours in memory; you can stop it at any time by uninstalling the app or removing its scopes.
+   the agreed hours in memory (a read of a large store that is still going on, until it ends); you can stop it at any time by uninstalling the app or removing its scopes.
 
 **Andre, on the detection-py host:**
 

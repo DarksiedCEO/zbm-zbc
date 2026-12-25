@@ -38,8 +38,8 @@ whole read, both settings of the connection: at most 10,000 and 1,000,000).
 
 Only the fields the queries name. No customer id: a digest under a random key of this read stands for it. A read belongs to
 its registration (shop, credential reference, approval, switches, query text); under another one it is deleted, never
-taken up. Deleted: when the snapshot stands, when the client is no longer registered, when it brought no page for half of
-`snapshot_max_age_hours` (12 h by default). **A read that goes on is never thrown away for its age** (Dec 25 2026, red team
+taken up. Deleted: when the snapshot stands, when the client is no longer registered, when it brought no page for
+`snapshot_max_age_hours` (24 h by default). **A read that goes on is never thrown away for its age** (Dec 25 2026, red team
 SIP-2: with many big stores read in turn, each step came too late and none ever ended). It ends at its limits of orders and
 points. A snapshot of several steps may be kept for `snapshot_max_age_hours` from the moment the read ended, because it may
 take longer than that; `taken_at` stays the moment it was opened. Whoever asks for many reads should finish few at a time:

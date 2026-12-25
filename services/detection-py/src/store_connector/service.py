@@ -530,12 +530,13 @@ class StoreService:
     def _open_read(self, conn: Connection, now: datetime) -> Optional[OpenRead]:
         """The client's unfinished read, if it is still of use: under this registration, and going on. One that brings
         pages is never thrown away for its age (red team SIP-2): it ends at its limits of orders and points. One that
-        brought none for half of ``snapshot_max_age_hours`` is deleted."""
+        brought none for ``snapshot_max_age_hours`` is deleted: its caller may read many stores in turn, so the wait
+        between two steps is not the store's."""
         read = self._shelf.get(conn.client_id)
         if read is None:
             return None
         age_h = (now - read.moved_at).total_seconds() / 3600.0
-        if read.head["binding"] != self._binding(conn) or not -0.02 <= age_h <= conn.budget.snapshot_max_age_hours / 2:
+        if read.head["binding"] != self._binding(conn) or not -0.02 <= age_h <= conn.budget.snapshot_max_age_hours:
             self._shelf.drop(conn.client_id)
             return None
         return read
@@ -718,7 +719,7 @@ class StoreService:
     def _sync_locked(self, conn: Connection) -> dict:
         now = self._now()
         self._shelf.tidy(load_connections(self._connections_file),
-                         now - timedelta(hours=HARD_MAX_SNAPSHOT_AGE_HOURS / 2))
+                         now - timedelta(hours=HARD_MAX_SNAPSHOT_AGE_HOURS))
         going_on = self._open_read(conn, now)
         paid_for = going_on is not None and going_on.fresh > 0   # the step before brought pages: the same read
         day = (conn.client_id, now.date().isoformat())

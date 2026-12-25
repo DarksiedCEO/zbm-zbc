@@ -344,11 +344,11 @@ def test_a_read_belongs_to_its_registration(tmp_path):
     assert sum(v["after"] is None for _, v in d.shopify.asked if "updated_at" not in v["q"]) == 2
 
 
-@pytest.mark.parametrize("pause_h", [0.4, 11.9])
+@pytest.mark.parametrize("pause_h", [0.9, 23.5])
 def test_a_read_that_brings_pages_is_never_thrown_away_for_its_age(tmp_path, pause_h):
     """Red team SIP-2: many clients paid at once, so each store waits long for its next step."""
     hours = 1 if pause_h < 1 else 24
-    d = desk(tmp_path, sales(700, days=50), budget={"snapshot_max_age_hours": hours}, wait=pause_h * 3600)
+    d = desk(tmp_path, sales(700, days=45), budget={"snapshot_max_age_hours": hours}, wait=pause_h * 3600)
     assert d.read()["orders_read"] == 700
     assert len(d.answers) * pause_h > hours                             # it took longer than a snapshot is kept
     firsts = [v for _, v in d.shopify.asked if v["after"] is None and "updated_at" not in v["q"]]
@@ -377,7 +377,7 @@ def test_a_read_that_stands_still_goes(tmp_path):
     d.step()
     d.shopify.before = lambda *_: httpx.Response(503)
     for _ in range(3):
-        d.shopify.clock.t += 700
+        d.shopify.clock.t += 1300
         d.step()
     assert "read_open" not in d.service.status("acme")
 
@@ -399,7 +399,7 @@ def test_the_pages_are_deleted(tmp_path, how):
     if how == "finished":
         d.read()
     elif how == "too old":
-        d.shopify.clock.t += 12 * 3600 + 60
+        d.shopify.clock.t += 24 * 3600 + 60
         assert "read_open" not in d.service.status("acme")
     else:
         other = {**d.entry, "client_id": "other", "shop": "other-store"}
