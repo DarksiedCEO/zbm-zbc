@@ -411,12 +411,12 @@ class LaneMRound4bRunner(r4.Base):
         self.assertEqual(self.stop(), 0)
         self.assertEqual((len(self.records()), sr.status(self.run)["stopped"]), (n + 1, True))
 
-    def test_stop_on_a_chained_stop_refuses(self):
+    def test_stop_on_a_chained_stop_writes_nothing(self):
         self.call("begin", "baseline")
         self.close("baseline", result="FAIL")
         self.assertTrue((self.run / "STOP").exists())
         n = len(self.records())
-        self.assertRefused("NOTHING_TO_ANCHOR", self.stop)
+        self.assertEqual(self.stop(), 0)  # round 23 (N4): it refused NOTHING_TO_ANCHOR
         self.assertEqual(len(self.records()), n)
 
     def test_signal_held_at_the_stop_confirmation_cannot_undo_it(self):

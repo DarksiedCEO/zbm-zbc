@@ -1233,6 +1233,37 @@ def _text(path):
     return Path(path).read_bytes().decode("utf-8", "surrogateescape")
 
 
+NEVER_REPLACED = [{"deployment_status": "CRASHED", "stopped_at": "config.load"}]  # the guard of a Compliance that was deployed once
+
+
+def with_every_row(argv, frozen_path, write):
+    """Round 23 (N15): the guard as the checklist asks for it: the latest deployment of Compliance, and one row REMOVED, stopped at config.load, for each
+    that was replaced. How many there were is counted here from the files: the plan (what the freeze saw), the records of the run and the export beside
+    the guard. Only a guard with exactly the row of the latest is completed: one a test wrote in another way goes to the runner as it is."""
+    import json
+    from pathlib import Path
+    if argv[:2] not in (["begin", "secret-commit"], ["begin", "compliance-commission"]) or not {"--evidence", "--production-export", "--run"} <= set(argv):
+        return argv
+    i = argv.index("--evidence") + 1
+    try:
+        g, export, plan = (json.loads(_text(x)) for x in (argv[i], argv[argv.index("--production-export") + 1], frozen_path))
+        if type(g) is not dict or g.get("compliance_deployments") != NEVER_REPLACED:
+            return argv
+        shown = [((json.loads(_text(f))["facts"] or {}).get("ids") or {}).get("deployment", {}).get("compliance") for f in sorted(Path(argv[argv.index("--run") + 1]).glob("rec-*.json"))]
+        ids = {x[0].casefold() for x in [plan["seen_at_freeze"].get("compliance"), *shown] if x}
+        latest = next(x["latestDeployment"] for x in export["services"] if x["service"]["name"] == "compliance")["id"].casefold()
+    except (ValueError, OSError, KeyError, TypeError, StopIteration):  # a file or a run the test broke: the runner says so itself
+        return argv
+    gone = [{"deployment_status": "REMOVED", "stopped_at": "config.load"} for _ in ids - {latest}]
+    return argv[:i] + [write({**g, "compliance_deployments": NEVER_REPLACED + gone})] + argv[i + 1:] if gone else argv
+
+
+def and_every_row(build):
+    """build's arguments of a begin, its guard with a row for every deployment of Compliance."""
+    return lambda argv, frozen_path, write: with_every_row(build(argv, frozen_path, write), frozen_path, write)
+
+
+@and_every_row
 def with_converge_evidence(argv, frozen_path, write):
     """Round 12 test seam for the lane Base classes' call(): `begin closed-configuration` without --evidence gets the
     CONVERGE pre-evidence it now needs: a production export on the plan's target, stamped 20 s after the runner's own

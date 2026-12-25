@@ -123,7 +123,7 @@ class StopOrdering(r4.Base):
         self.assertIn("RUN_STOPPED", str(r))
         # Round 17: the refused close itself completed the stop (STOP record, FAIL); nothing is left for `stop`.
         self.assertEqual(self.status_of("baseline"), "FAIL")
-        self.assertRefused("NOTHING_TO_ANCHOR", sr.main, ["stop", "--run", str(self.run), "--plan", str(self.plan)])
+        self.assertEqual(sr.main(["stop", "--run", str(self.run), "--plan", str(self.plan)]), 0)  # round 23 (N4)
 
     def test_fatal_guard_at_begin_with_key_store_and_disk_down_leaves_the_marker(self):
         self.history(*before("secret-commit"))

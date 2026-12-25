@@ -440,7 +440,7 @@ class Layers(Base):
                         continue
                     self.assertEqual(self.layers()[:2], (True, True))
                     self.assertEqual(self.status_of("merge"), "FAIL")
-                    self.assertEqual(refused(sr.main, ["stop", "--run", str(self.run), "--plan", str(self.plan)]), "NOTHING_TO_ANCHOR")
+                    self.assertEqual(sr.main(["stop", "--run", str(self.run), "--plan", str(self.plan)]), 0)  # round 23 (N4): nothing is left to write
                     self.assertEqual(refused(self.call, "begin", "new-resources"), "RUN_STOPPED")
 
     def test_a_complete_stop_keeps_the_commands_own_refusal(self):
@@ -463,7 +463,7 @@ class Layers(Base):
         refused(self.call, "begin", "merge")
         self.assertEqual(self.ks.stops[rid], "STOP")
         del self.ks.stops[rid]  # and by the stop command, with everything else complete (round 22: by its first look)
-        self.assertEqual(refused(sr.main, ["stop", "--run", str(self.run), "--plan", str(self.plan)]), "NOTHING_TO_ANCHOR")
+        self.assertEqual(sr.main(["stop", "--run", str(self.run), "--plan", str(self.plan)]), 0)  # round 23 (N4): nothing is left to write
         self.assertEqual(self.ks.stops[rid], "STOP")
 
     def test_a_typed_fail_or_stop_is_marked_before_halt_even_starts(self):

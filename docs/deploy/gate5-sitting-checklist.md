@@ -1382,6 +1382,8 @@ this warning before READY.
   - writes its file atomically (temp file, fsync, link, never overwriting: `OUT_EXISTS`).
 - writer_binding.py prints every provider-derived string through safe_text. An unexpected error is a named refusal
   (`BINDING_REFUSED: unexpected <type>`), never a traceback.
+  [Round 23] The binding is at its final name complete or not at all. `THIS_DISK_DID_NOT_TAKE_THE_BINDING:<error>` is the disk: make room and give the same command
+  again. `INPUT_NOT_READ:<which>` and `INPUT_IS_NO_JSON:<which>` name the input (original, new_ids or inventory). `OUT_EXISTS`: give another name.
 - A `captured_at` at the end of the calendar refuses `CAPTURED_AT_NOT_CANONICAL` (was an unnamed OverflowError).
 
 **Accepted limit, stated plainly (rt-counterfeit :2218, info).** `converged_values` and the converged export are
@@ -1490,7 +1492,7 @@ fetch origin/main and the reviewed head into this checkout first (a full, not sh
 STOP file in a run directory that has no run yet makes that directory unusable (`RUN_STOPPED:USE_A_NEW_RUN_DIRECTORY`).
 `status` shows `stop_latch`: NOT_SET, SET, UNREADABLE (exit 2), or NOT_READ (no run in the directory yet, or the run is
 busy: the key store was not asked). When a refused command already completed the stop,
-`stop` answers `NOTHING_TO_ANCHOR`: nothing is left to do. [Round 22: on a run that is not stopped, `stop` stops it, after the typed `STOP <head>`.]
+`stop` answers 0 and says `nothing_left_to_write` [Round 23; it refused `NOTHING_TO_ANCHOR`]. [Round 22: on a run that is not stopped, `stop` stops it, after the typed `STOP <head>`.]
 
 **Exports.** One credential filter covers every string of an export, at the freeze and in the runner
 (`BASELINE_MAY_CONTAIN_SECRET`). Build commands follow the start command's rule: no `=`, `@`, quotes, braces or `&`. A
@@ -1510,6 +1512,7 @@ from the network (a partial or shallow clone) refuses `MERGE_COMMIT_UNVERIFIABLE
 together. It does not say that production will do what the plan expects.
 
 **Before the repoint.**
+  [Round 23] Also a piece of an id, digest, commit or chain head of this run (from 7 characters on), with or without a word before it (`deployment:<id>`), or a value that contains one.
 - Fetch origin/main and the reviewed head (full clone). The lane must NOT be merged yet (`MERGE_ALREADY_ON_MAIN`), and main
   must not have a commit the reviewed head lacks (`MAIN_MOVED_NOT_IN_REVIEWED_HEAD`: bring main into the lane, review again,
   freeze again). From this begin until the merge, nobody merges anything else to main: the runner cannot prevent it, and a
@@ -1708,8 +1711,9 @@ yet is the run's own; then the keychain is the older one, and there are two ways
 - **`stop` always works**: without the plan, with damaged files, with items missing from the key store, with another directory in the run's place. When no record can be written it asks for
   `STOP <first 8 characters of the run id>` and says what holds the stop. Also when a file cannot be opened or the directory is away. When the key store gives no answer it asks for
   `STOP <first 8 characters of the path's own code>` and puts the STOP file and the marker of this path. While another command runs in the directory it puts the STOP beside it: that
-  command halts at its next look; then give `stop` again, which writes the records. Exit status: **0** stopped, nothing left to do. **3** your STOP is in place, but a run could not be asked (`could_not_be_asked` says what to do), or another
-  command was running: go to its terminal, wait until it has ended (close nothing, type nothing more there), then give the same `stop` again until it answers 0. **2** refused: this `stop`
+  command halts at its next look; then give `stop` again, which writes the records. Exit status: **0** stopped, nothing left to do. **3** your STOP is in place, but a run could not be asked (`could_not_be_asked` says what to do), or
+  another command was running: go to its terminal, wait until it has ended (close nothing, type nothing more there), then give the same `stop` again until it answers 0; or
+  the key store gave no answer in time [Round 23]: the stop holds, its records are not written: unlock the keychain and give `stop` again. **2** refused: this `stop`
   stopped nothing: read the line and give it again.
 - **While a command waits for an answer, leave the run directory where it is.** If it is moved, the command refuses; no record ever goes into another directory.
 - **After a keychain reset** (or on another Mac) `init` refuses `EVIDENCE_REGISTRY_UNANCHORED:NOTHING_WAS_WRITTEN`: the record of the one-time steps was in that keychain too. It says what to look at on
@@ -1796,7 +1800,8 @@ back, then deploy backup-trigger.
   begin screen says so.
 - **Read everything after the last commit**: every `captured_at` in the file, the converged values, the live names and the start command of the commissioning too.
   `COMMITTED_AT_AFTER_THE_READBACK` names the readback that is older (`read_before_the_commit`).
-- A refusal because of the deployments names ALL services to deploy once more (`deploy_once_more`), not one after the other.
+- A refusal because of the deployments names ALL services to deploy once more (`deploy_once_more`, with the reason of each under `why`), and all that are only starting
+  (`wait_for`), not one after the other [Round 23: also a deployment shown before, an older one, one that is gone, and a service that is down].
 - The note of capacity names services deployed again after their health was read at their activation: look at them once more.
 
 **Deployment status.** Every export must show `status` for every deployment, from the first one on (the freeze refuses

@@ -1091,6 +1091,31 @@ def since_sitting1(raw, frozen):
         return []
     return _sibling('sitting_runner').since_sitting1(raw, frozen)
 
+def write_once(out, data, prefix):
+    """tmp (O_EXCL) + fsync + link: the file appears at its final path complete or not at all (a full disk leaves no torn file there), and link() never replaces an
+    existing one (OUT_EXISTS). Then the directory is synced. Round 23: the plan's and the writer binding's (writer_binding.py)."""
+    tmp = out.parent / (prefix + os.urandom(8).hex())
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    try:
+        try:
+            view = memoryview(data)
+            while view:
+                view = view[os.write(fd, view):]
+            credential_plan.to_disk(fd)
+        finally:
+            os.close(fd)
+        try:
+            os.link(tmp, out)
+        except FileExistsError:
+            raise Refused('OUT_EXISTS') from None
+    finally:
+        os.unlink(tmp)
+    dfd = os.open(out.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        credential_plan.to_disk(dfd)
+    finally:
+        os.close(dfd)
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     ap.add_argument('baseline'); ap.add_argument('out')
@@ -1120,29 +1145,7 @@ def main(argv=None):
     data = (json.dumps(frozen, indent=1, sort_keys=True) + '\n').encode()
     rehearsal = rehearsed(frozen)
     need(not out.exists() and not out.is_symlink(), 'OUT_EXISTS')
-    # tmp (O_EXCL) + fsync + link: the plan appears at its final path complete or not at all (a full disk leaves no
-    # torn plan there), and link() never replaces an existing file.
-    tmp = out.parent / ('.tmp-freeze-' + os.urandom(8).hex())
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-    try:
-        try:
-            view = memoryview(data)
-            while view:
-                view = view[os.write(fd, view):]
-            credential_plan.to_disk(fd)
-        finally:
-            os.close(fd)
-        try:
-            os.link(tmp, out)
-        except FileExistsError:
-            raise Refused('OUT_EXISTS') from None
-    finally:
-        os.unlink(tmp)
-    dfd = os.open(out.parent, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        credential_plan.to_disk(dfd)
-    finally:
-        os.close(dfd)
+    write_once(out, data, '.tmp-freeze-')
     print(json.dumps({'status': frozen['status'], 'kind': frozen['kind'], 'plan_sha256': sha(data),
                       'phases': [p['name'] for p in frozen.get('phases', [])],
                       'remaining_slots': len(frozen.get('remaining_slots', [])),

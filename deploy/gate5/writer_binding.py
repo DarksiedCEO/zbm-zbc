@@ -16,7 +16,7 @@ import sys
 # would make the sitting runner refuse CODE_UNLISTED mid-sitting), however this script is launched. Set before any
 # gate5 module is imported.
 sys.dont_write_bytecode = True
-import argparse, json, os  # noqa: E402
+import argparse, errno, json, os  # noqa: E402
 from pathlib import Path  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent
@@ -88,23 +88,34 @@ def build(original, new_ids, inventory):
          'ID_MISMATCH')
     return binding
 
+def load(what, path):
+    """One input file; a refusal names which of the three it is, and whether it could not be read or is no JSON."""
+    try:
+        text = Path(path).read_text()
+    except (OSError, UnicodeDecodeError) as e:
+        raise Refused('INPUT_NOT_READ:' + what + ':' + type(e).__name__ + ':LOOK_AT_THAT_FILE') from None
+    try:
+        return json.loads(text)
+    except (ValueError, RecursionError):
+        raise Refused('INPUT_IS_NO_JSON:' + what + ':IT_MAY_BE_CUT_OR_ANOTHER_FILE') from None
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('original'); ap.add_argument('new_ids'); ap.add_argument('inventory'); ap.add_argument('out')
     a = ap.parse_args(argv)
     out = Path(a.out)
     need(out.is_absolute() and str(out.resolve()).startswith(str(Path.home() / '.codex' / 'private') + '/'), 'OUT_MUST_BE_PRIVATE')
-    load = lambda p: json.loads(Path(p).read_text())
-    binding = build(load(a.original), load(a.new_ids), load(a.inventory))
+    need(not os.path.lexists(out), 'OUT_EXISTS:GIVE_ANOTHER_NAME_OR_MOVE_THAT_FILE_AWAY')
+    binding = build(*[load(what, getattr(a, what)) for what in ('original', 'new_ids', 'inventory')])
     data = (json.dumps(binding, indent=1, sort_keys=True) + '\n').encode()
-    fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    # Round 23 (N19, rt-blackout q2_binding_torn): complete or not at all, and a refusal that says that it was the disk.
     try:
-        view = memoryview(data)
-        while view:
-            view = view[os.write(fd, view):]
-        op.c.to_disk(fd)
-    finally:
-        os.close(fd)
+        fp.write_once(out, data, '.tmp-binding-')
+    except OSError as e:
+        there = os.path.lexists(out)
+        raise Refused('THIS_DISK_DID_NOT_TAKE_THE_BINDING:' + errno.errorcode.get(e.errno, 'NO_NUMBER') + (
+            ':THE_FILE_IS_COMPLETE_BUT_ITS_NAME_MAY_NOT_BE_ON_THE_DISK:REMOVE_IT_AND_GIVE_THE_SAME_COMMAND_AGAIN' if there else
+            ':NOTHING_IS_AT_THE_FINAL_NAME:MAKE_ROOM_AND_GIVE_THE_SAME_COMMAND_AGAIN')) from None
     # Round 15 (rt-puppeteer untrusted-content-unseparated:65, brief item 4): every provider-derived string is printed
     # through safe_text (json.dumps escapes control characters too; both, so no print path depends on one rule).
     print(safe_text(json.dumps({'status': 'BINDING_WRITTEN', 'services': sorted(binding['services']),
@@ -120,6 +131,6 @@ if __name__ == '__main__':
         print('BINDING_REFUSED: ' + safe_text(e) + '; rollout HOLD.', file=sys.stderr); raise SystemExit(2)
     except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError, RecursionError, MemoryError):
         # Round 8: any malformed or deeply nested input is a refusal with exit 2, never a traceback.
-        print('BINDING_REFUSED: unreadable input; rollout HOLD.', file=sys.stderr); raise SystemExit(2)
+        print('BINDING_REFUSED: an input file has not the shape of an export; rollout HOLD.', file=sys.stderr); raise SystemExit(2)
     except (Exception, KeyboardInterrupt) as e:  # noqa: BLE001 - round 15 (brief item 10): never a traceback; the type name only
         print('BINDING_REFUSED: unexpected ' + safe_text(type(e).__name__) + '; rollout HOLD.', file=sys.stderr); raise SystemExit(2)

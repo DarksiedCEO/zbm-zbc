@@ -278,10 +278,22 @@ def canonical(obj):
     return (json.dumps(obj, sort_keys=True, separators=(',', ':'), ensure_ascii=True) + '\n').encode()
 
 def refused_with(code, more):
-    """A refusal with lines for the operator (JSON objects, printed before it): what to record or correct."""
+    """A refusal with lines for the operator (JSON objects, printed before it): what to record or correct. However large the file is they speak of, they stay short
+    (round 23, N10, rt-siphon commits_echo): what is left out is counted."""
     e = Refused(code)
-    e.more = more
+    e.more = [*[limited(x) for x in more[:MOST_ROWS]], *([{'lines_not_shown': len(more) - MOST_ROWS}] if len(more) > MOST_ROWS else [])]
     return e
+
+MOST_ROWS, MOST_ITEMS, MOST_TEXT, MOST_WORD = 120, 30, 1500, 200  # lines of a refusal; entries of a list or object in it; characters of a text, and of one in a list
+
+def limited(x, most=MOST_TEXT):
+    if type(x) is str:
+        return x if len(x) <= most else x[:most - 100] + '...[CUT:%d]...' % (len(x) - most + 20) + x[-80:]
+    if type(x) in (list, tuple):
+        return [limited(v, MOST_WORD) for v in x[:MOST_ITEMS]] + (['[CUT:%d more]' % (len(x) - MOST_ITEMS)] if len(x) > MOST_ITEMS else [])
+    if type(x) is dict:
+        return {limited(k, MOST_WORD): limited(v, most) for k, v in list(x.items())[:MOST_ITEMS]} | ({'[CUT]': '%d more' % (len(x) - MOST_ITEMS)} if len(x) > MOST_ITEMS else {})
+    return x
 
 # Round 22 (K29, K5): a run directory is opened once, by the lock, and everything of it is then read and written through that descriptor: what
 # stands at its path meanwhile (a copy, an empty directory, nothing) never gets a record and never answers for it.
@@ -2075,18 +2087,18 @@ class Run:
         # (record_identities) belong to this run and step BEFORE a record says so. So no other run or step can use the evidence of
         # a committed record in any order, and nothing is left to do after the commit. A transition that then does not happen burns
         # nothing for its own step: a claim of this run and step is free for exactly that step (evidence_unused).
-        identities = record_identities(r)
-        with RegistryLock() if identities else contextlib.nullcontext():
+        identities, starts = record_identities(r), name in ONE_TIME_STEPS and status == 'UNKNOWN'
+        with RegistryLock() if identities or starts else contextlib.nullcontext():
             claims = evidence_unused(self, identities, name, holding=True) if identities else ()
             # Round 18b: the loader's own check of these very bytes, before anything is anchored or written.
             used = {i for x in self.chain for i in record_identities(x)}
             read_record(data, self.m, self.key, seq, self.chain.head_sha, chain_state(self.chain), self.chain.stop_recorded, used)
             tmp = _tmp_with(self.d, data, '.new-')
-            self.announced = starts = name in ONE_TIME_STEPS and status == 'UNKNOWN'  # from the claim on, too (onetime_not_lost)
+            self.announced = starts  # from the claim on, too (onetime_not_lost)
             try:
                 fsync_dir(self.d)  # round 22 (R22-Q1): its name too, before the head can name it: a power cut in between still reads as a crash
                 new = [i for i in identities if i not in claims]
-                for identity in new or ([sha(data)] if starts and identities else []):  # round 23 (N16): the same files again: this try claims its own bytes
+                for identity in new or ([sha(data)] if starts else []):  # round 23 (N16): the same files again: this try claims its own bytes
                     claim_held(identity, self.m['run_id'], name, self.ks)
                 self._commit(tmp, r, seq, sha(data), live)
             finally:
@@ -2305,6 +2317,20 @@ def registry_link(prev, evidence_sha):
 
 REGISTRY_LOCK_WAIT_SECONDS = 5.0
 
+def registry_locked(d):
+    """A descriptor of the directory that holds an exclusive lock on it."""
+    fd = os.open(d, os.O_RDONLY | os.O_DIRECTORY)
+    deadline = time.monotonic() + REGISTRY_LOCK_WAIT_SECONDS
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return fd
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                os.close(fd)
+                raise Refused('EVIDENCE_REGISTRY_BUSY') from None
+            time.sleep(0.05)
+
 class RegistryLock:
     """Exclusive flock on the evidence-used registry directory (created 0700 if missing): one claim at a time across
     runs that share the private root. Round 6: waits at most REGISTRY_LOCK_WAIT_SECONDS, then refuses
@@ -2314,27 +2340,21 @@ class RegistryLock:
     def __enter__(self):
         reg = registry_dir()
         self.fd = None
-        if self.create and not exists(reg):
-            need(keystore().get_registry(registry_id()) is None, 'EVIDENCE_REGISTRY_MISSING')  # round 22 (L9): never an empty one in the place of one that was moved away
-        if self.create:
+        if not exists(reg):
+            if not self.create:
+                return self  # round 7 (status): nothing to lock and nothing created; registry_state reads the anchor
+            # Round 23 (N22, rt-splitsecond race_first_claim): there is nothing of the registry to lock yet, so whether there is one, and whether the key store knows
+            # one, is asked under a lock on the directory it is made in: the first claim of another run is not seen half done.
+            above = registry_locked(reg.parent)
             try:
-                os.mkdir(reg, 0o700)
-            except FileExistsError:
-                pass
-        elif not exists(reg):
-            return self  # round 7 (status): nothing to lock and nothing created; registry_state reads the anchor
+                if not exists(reg):
+                    need(keystore().get_registry(registry_id()) is None, 'EVIDENCE_REGISTRY_MISSING')  # round 22 (L9): never an empty one in the place of one that was moved away
+                    os.mkdir(reg, 0o700)
+            finally:
+                os.close(above)
         need(is_kind(reg, stat.S_ISDIR), 'EVIDENCE_REGISTRY')
-        self.fd = os.open(reg, os.O_RDONLY | os.O_DIRECTORY)
-        deadline = time.monotonic() + REGISTRY_LOCK_WAIT_SECONDS
-        while True:
-            try:
-                fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                return self
-            except BlockingIOError:
-                if time.monotonic() >= deadline:
-                    os.close(self.fd)
-                    raise Refused('EVIDENCE_REGISTRY_BUSY') from None
-                time.sleep(0.05)
+        self.fd = registry_locked(reg)
+        return self
     def __exit__(self, *exc):
         if self.fd is not None:
             os.close(self.fd)
@@ -2397,11 +2417,13 @@ def registry_state(ks, heal=True):
     if total > a_n and heal:
         try:
             anchor_registry(ks, total, h)
-        except Refused:
+        except (Refused, OSError):
             pass  # still at most one past the anchor: claim_evidence adds no second one
     return markers, total, h, a_n
 
 def anchor_registry(ks, total, h):
+    if total == 1:  # round 23 (N18, rt-blackout q3): before the key store first knows a registry, the entry of its directory is on disk too, whoever made it
+        fsync_dir(registry_dir().parent)
     ks.set_registry(registry_id(), '%d:%s' % (total, h))
 
 def evidence_claims(ks):
@@ -3822,24 +3844,34 @@ def deployments_rule(run, step, rows, redeployed):
     return ''.join(['; ' + x for x in for_each(sorted(rows), lambda n: deployment_rule(
         run, step, n, rows[n]['deployment_id'], rows[n]['deployment_created_at'], rows[n]['captured_at'], None if redeployed is None else n in redeployed)) if x])
 
-DEPLOY_AGAIN = ('DEPLOYMENT_NOT_AFTER_THE_COMMIT:', 'DEPLOYMENT_NOT_AFTER_BEGIN:', 'NOT_DEPLOYED_SINCE:', 'NOT_DEPLOYED:')
+DEPLOY_AGAIN = ('DEPLOYMENT_NOT_AFTER_THE_COMMIT:', 'DEPLOYMENT_NOT_AFTER_BEGIN:', 'NOT_DEPLOYED_SINCE:', 'NOT_DEPLOYED:', 'DEPLOYMENT_GONE:', 'READBACK_REPLAYED:', 'DEPLOYMENT_NOT_THE_ONE_SEEN_LAST:',
+                'DEPLOYMENT_OLDER_THAN_THE_ONE_SEEN_LAST:', 'SERVICE_NOT_RUNNING:')  # what one more deployment of the service clears
+ONLY_WAIT = 'SERVICE_NOT_RUNNING_YET:'
 
 def for_each(names, judge):
-    """[judge(name)]; what one more deployment of a service clears is said of all services in one refusal (round 22, K31)."""
-    said, first, again = [], None, {}
+    """[judge(name)]; what one more deployment of a service clears, or only waiting, is said of all services in one refusal (round 22, K31; round 23, N5: every such code)."""
+    said, first, again, wait = [], None, {}, []
     for n in names:
         try:
             said.append(judge(n))
         except Refused as e:
-            if not str(e).startswith(DEPLOY_AGAIN):
+            code = str(e)
+            if not code.startswith((*DEPLOY_AGAIN, ONLY_WAIT)):
                 if first is None:
                     raise
                 break  # said when these are cleared
-            first = first or str(e)
-            again[n] = str(e).split(':')[0]
+            first = first or code
+            if code.startswith(ONLY_WAIT):
+                wait.append(n)
+            else:
+                again[n] = code.split(':')[0]
     if first is not None:
-        raise refused_with(first, [{'deploy_once_more': list(again), 'why': again, 'how': 'each of these runs a deployment made before the change was committed, or none (NOT_DEPLOYED). Deploy each once more '
-                                    '(also one Railway did not deploy because no value of it changed: no second commit is needed), then read back or export again. If you committed service by service and deployed each after its own commit, say so in this step\'s close file: committed_at = {service: time} for every staged service'}])
+        raise refused_with(first, [*([{'deploy_once_more': list(again), 'why': again, 'how': 'first see that your file shows what Railway shows now. Then deploy each of these once more, also one that '
+                                       'Railway did not deploy because no value of it changed (no second commit is needed), and read back or export again. why: NOT_DEPLOYED and DEPLOYMENT_GONE: it runs '
+                                       'none; SERVICE_NOT_RUNNING: it is down; READBACK_REPLAYED and DEPLOYMENT_NOT_THE_ONE_SEEN_LAST: an earlier step showed this deployment already; the others: it was '
+                                       'made too early. If you committed service by service and deployed each after its own commit, say so in this step\'s close file: committed_at = {service: time} for '
+                                       'every staged service'}] if again else []),
+                                   *([{'wait_for': wait, 'how': 'Railway is still starting these. Wait, then export again'}] if wait else [])])
     return said
 
 def newest_seen(run, name):
@@ -3905,11 +3937,13 @@ def judge_deployments(ev, run, frozen):
     one; an older one, or none where there was one, refuses (not_older). In an admission run nothing is deployed any more, so
     every service must also run now (runs_now); a sitting asks that at its end (runs_the_plan). Returns the end of the note."""
     same, since, words = [], {}, []
-    for s in ev['services']:
-        name, ld = s['service']['name'], s['latestDeployment']
+    shown = {s['service']['name']: s['latestDeployment'] for s in ev['services']}
+
+    def judge(name):
+        ld = shown[name]
         if ld is None:
             need(newest_seen(run, name) is None, 'DEPLOYMENT_GONE:' + name)
-            continue
+            return
         if newest_seen(run, name) is not None:
             step = not_older(run, name, ld['id'], ld['at'])
             same.append(name) if step is None else since.setdefault(step, []).append(name)
@@ -3917,6 +3951,7 @@ def judge_deployments(ev, run, frozen):
             runs_now(ev, name, ld['status'])
         if ld['status'] != 'SUCCESS':
             words.append(name + ' ' + ld['status'])
+    for_each(shown, judge)
     out = ''.join(['; redeployed since ' + st + ': ' + ', '.join(sorted(names)) for st, names in since.items()])
     out += '; same deployment as last seen: ' + ', '.join(sorted(same)) if same else ''
     out += '; deployment status not SUCCESS: ' + ', '.join(sorted(words)) if words else ''
@@ -3988,11 +4023,12 @@ def runs_the_plan(ev, frozen, run):
     """Round 20 (H5): every service of the plan runs a deployment made after the last step that changed it began, and Railway calls it
     neither failed nor unfinished. The way out of each refusal: deploy (or redeploy) that service, then a fresh export."""
     last = last_changes(frozen, run)
-    made = dict(zip(sorted(last), for_each(sorted(last), lambda n: made_after(ev, n, *last[n]))))
-    said = []
-    for name, ld in made.items():
+
+    def judge(name):
+        ld = made_after(ev, name, *last[name])
         runs_now(ev, name, ld['status'])
-        said.append('%s (%s, %s)' % (name, last[name][0], ld['status']))
+        return '%s (%s, %s)' % (name, last[name][0], ld['status'])
+    said = for_each(sorted(last), judge)
     for s in ev['services']:  # the frozen plan changes every service (tested); one it did not change must run something all the same
         need(s['latestDeployment'] is not None, 'NOT_DEPLOYED:' + s['service']['name'])
     return '. each service runs a deployment created after the last step that changed it began: ' + ', '.join(said) + health_read_before(ev, run)
@@ -4144,7 +4180,10 @@ def verify_facts(kind, ev, d, frozen, step=None, ctx=None, evidence_sha=None, no
                 note += judge_deployments(ev if key is None else ev[key], known, frozen)
         facts = with_ids(facts, ids)
     if closing == 'control-activation':  # round 22 (K38): last, because an id of the plan is named by the rule before it
-        need(ev['alert_delivery_receipt_id'].casefold() not in known_values(run_of(d, ctx), frozen), 'ALERT_RECEIPT_REUSED')
+        copied = copied_from(ev['alert_delivery_receipt_id'], known_values(run_of(d, ctx), frozen))
+        if copied:
+            raise refused_with('ALERT_RECEIPT_REUSED', [{'your_receipt': ev['alert_delivery_receipt_id'], 'this_run_knows': copied, 'how': 'it is, is a part of, or contains a value of this run '
+                                                         '(an id, a digest, a commit, a chain head or a name). Take the id of the delivered test alert from the mail provider\'s own page'}])
     capture_gate(kind, ev, None if EVIDENCE_KINDS[kind].when == 'none' else run_of(d, ctx), step or STEP_OF_KIND[kind], now)
     if closing in HEALTH_STEPS:
         facts = {**(facts or {}), 'health_read_at': instant_of(ev['captured_at'])}
@@ -4157,7 +4196,9 @@ def at_the_commit(run, step, kind, ev, now):
     need(begun is not None, 'READBACK_STEP_NOT_BEGUN')
     own = given if type(given) is dict else {}
     if own and (type(ev.get('staged_services')) is not list or sorted(own) != sorted(ev['staged_services'])):
-        raise refused_with('COMMITTED_AT_SERVICES', [{'your_file_has_a_time_for': sorted(own), 'how': 'one time for the whole step, or a time for each service in staged_services and no other'}])
+        staged = {x for x in ev['staged_services'] if type(x) is str} if type(ev.get('staged_services')) is list else set()
+        raise refused_with('COMMITTED_AT_SERVICES', [{'staged_but_without_a_time': [credential_plan.outside(n) for n in sorted(staged - set(own))], 'a_time_but_not_in_staged_services': [
+            credential_plan.outside(n) for n in sorted(set(own) - staged)], 'how': 'one time for the whole step, or a time for each service in staged_services and no other'}])
     begin, last = canonical_instant(begun['at']), max(own.values()) if own else given
     if min(own.values(), default=last) <= begin:
         raise commit_refused('COMMITTED_AT_NOT_AFTER_THE_BEGIN')
@@ -5055,8 +5096,26 @@ def known_values(run, frozen):
     sha256 that stands anywhere in its plan, its manifest or its records, its chain head, the seed, and the names of services and steps."""
     text = json.dumps([frozen, run.m, list(run.chain)]).casefold()
     head = getattr(run.chain, 'head_sha', ZERO)
-    return {*recorded_strings(run), *re.findall('[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|[0-9a-f]{64}|[0-9a-f]{40}', text), head, head[:8],
+    return {*recorded_strings(run), *KNOWN_MARK.findall(text), head, head[:8],
             SEED_SHA256, *freeze_plan.ALL_SERVICES, *BY_NAME}
+
+MARK_LENGTH = 7  # a short commit; nothing shorter is recognised
+
+def copied_from(value, known):
+    """The value of this run that a typed one was copied from, or None: it is that value, or (round 23, N13, rt-labyrinth receipt_forms) a piece of an id, digest, commit or
+    chain head, with or without a word before it (deployment:<id>, the first 12 of a digest), or it contains one. An honest receipt of the mail provider is a random UUID: it is one piece, so by chance it is never refused (it would have to be a known id).
+    Of another form, with a random piece of 8 hex characters: about 1 in 100,000 (the test counts the places); a new test alert has a new id."""
+    v = value.casefold()
+    if v in known:
+        return v
+    marks = {m for k in known if KNOWN_MARK.fullmatch(k) for m in (k, k.replace('-', ''))}
+    pieces = [p for p in {v, *re.split('[^0-9a-z-]+', v)} if len(p) >= MARK_LENGTH]
+    for m in sorted(marks):
+        if m in v or any([p in m for p in pieces]):
+            return m
+    return None
+
+KNOWN_MARK = re.compile('[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|[0-9a-f]{64}|[0-9a-f]{40}')
 
 def production_readback(services, run, names, step, now, redeployed=(), ledger=None):
     """Per service: repo, production branch, full production commit, the repoint image digest, and its deployment (see
@@ -5864,7 +5923,12 @@ def _stop(d):
             except Refused as e:
                 if str(e).split(':')[0] in ('RUN_NOT_INITIALISED', 'INIT_HALF_DONE_USE_A_NEW_RUN_DIRECTORY'):
                     raise
-                return stop_without_the_records(d, str(e))
+                silent = str(e).split(':')[0] in ('KEYSTORE_READ_FAILED', 'KEYSTORE_WRITE_FAILED')
+                if silent:  # round 23 (N11, rt-siphon stop_slow): the stop will hold, but its records can still be written, and only by another `stop`
+                    show(json.dumps({'records': 'NOT_WRITTEN_BY_THIS_COMMAND', 'next': 'the key store gave no answer in time. This `stop` holds the run all the same (held_by). Then unlock the keychain and '
+                                     'give `stop` again until it answers 0: it writes the records (STOP, and FAIL for a begun step)'}))
+                done = stop_without_the_records(d, str(e))
+                return 'STOPPING' if silent else done
             seen.append(run)
             claims, anchored = stop_claims(run)
             revoke = revoke_due(run, claims, anchored)  # round 9
@@ -5874,8 +5938,11 @@ def _stop(d):
         # also with a STOP record already chained (the FAIL that should follow it is missing).
         uncommitted = run.chain.tail == INTENT_WITHOUT_RECORD
         open_steps = [n for n, st in chain_state(run.chain).items() if st == 'UNKNOWN']
-        # Round 22: a run that is not stopped yet is stopped by it; refused only when every layer of a stop is there already.
-        need(unanchored or uncommitted or open_steps or revoke or not run.latched or not run.chain.stop_recorded, 'NOTHING_TO_ANCHOR')
+        # Round 22: a run that is not stopped yet is stopped by it. Round 23 (N4, rt-inquisitor p51, rt-splitsecond race_stop_again): when every layer of a stop is there
+        # already, by whichever command, that is the answer (0), not a refusal: nothing is typed and nothing written.
+        if not (unanchored or uncommitted or open_steps or revoke or not run.latched or not run.chain.stop_recorded):
+            run.later.append(({'run': 'STOPPED', 'anchored': True, 'nothing_left_to_write': 'the STOP record, the FAIL of every begun step and the latch in the key store are there'}, None))
+            return 'STOPPED'
         with interruptible():
             confirm('STOP ' + run.head_code())
         run.sighted('STOP_COMMAND', decided='STOP_COMMAND')  # round 18: typed and accepted: durable before anything else
@@ -7259,7 +7326,7 @@ def _close_locked(run, frozen, name, result, evidence, confirmed, reason=None, t
     return result
 
 EXIT = {'PASS': 0, 'UNKNOWN': 0, 'FAIL': 2}
-STOP_EXIT = {'STOPPED': 0, 'STOPPING': 3}  # round 22 (L4): 2 is a refusal: this `stop` stopped nothing
+STOP_EXIT = {'STOPPED': 0, 'STOPPING': 3}  # round 22 (L4): 2 is a refusal: this `stop` stopped nothing. 3: it holds, and `stop` is to be given again
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)

@@ -37,13 +37,25 @@ def outside(x,then='NOT_OUR_WORDS'):
   if len(shown)+len(one)>80:return '"'+shown+'"[CUT:%d]:'%len(text)+then
   shown+=one
  return '"'+shown+'":'+then
+QUOTED=re.compile(r'"[^"]*"(?:\[CUT:[0-9]+\])?(?::[A-Z_]+)?')  # a word of outside(), whole
 def shortened(text,most):
  """Round 22, rule 45: a text of at most `most` characters. What is cut is said where it was, and the end always stays (80 characters, or half of a short
- text): the end is where a refusal says what to do."""
+ text): the end is where a refusal says what to do. Round 23 (N2, rt-puppeteer n3_cut): a text with quoted words is cut between whole labels (, or ; stands between
+ them), and where one label is longer than that, outside a quoted word: none of its words stands without its quotes."""
  if len(text)<=most:return text
  end=min(80,most//2)
- cut=len(text)-(most-20)
- return text[:most-20-end]+'...[CUT:%d]...'%cut+text[-end:]
+ room=most-20
+ if '"' not in text:
+  cut=len(text)-room
+  return text[:room-end]+'...[CUT:%d]...'%cut+text[-end:]
+ inside={i for m in QUOTED.finditer(text) for i in range(m.start()+1,m.end())}
+ places=[i for i in range(len(text)+1) if i not in inside]
+ labels=[i for i in places if i and text[i-1] in ',;']
+ tail=min([i for i in labels if len(text)-end<=i<len(text)] or [max(i for i in places if i<=len(text)-end)])
+ if len(text)-tail>room:tail=len(text)  # one word longer than the whole text may be: only its place is said
+ left=room-(len(text)-tail)
+ head=max([i for i in labels if left//3<=i<=left] or [i for i in places if i<=left])
+ return text[:head]+'...[CUT:%d]...'%(tail-head)+text[tail:]
 @dataclass(frozen=True,repr=False)
 class Cell:
  presence:str

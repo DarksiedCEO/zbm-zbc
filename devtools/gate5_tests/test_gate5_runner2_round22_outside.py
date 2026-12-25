@@ -30,7 +30,7 @@ USED, PAST = "RAILWAY_CONFIG_APPLY_USED", "COMPLIANCE_STARTED_PAST_CONFIG_LOAD"
 
 class Cut(unittest.TestCase):
     def test_what_is_cut_is_said_and_the_end_stays(self):
-        text = "".join(chr(33 + i % 90) for i in range(1000))
+        text = "".join(chr(35 + i % 90) for i in range(1000))  # no quote in it: with one, round 23 (N2) cuts between whole words
         self.assertEqual(cp.shortened(text[:200], 200), text[:200])
         self.assertEqual(cp.shortened(text[:201], 200), text[:100] + "...[CUT:21]..." + text[121:201])
         self.assertEqual(cp.shortened(text, 300), text[:200] + "...[CUT:720]..." + text[920:])
@@ -43,7 +43,7 @@ class Cut(unittest.TestCase):
         """The last line of the program itself: one long list of differences, and then the word that says what to do."""
         labels = ["seo:names-extra:N%03d_%s" % (i, "X" * 100) for i in range(9)]
         got = cp.shortened(sr.safe_text("CONVERGE_BEGIN_DRIFT:" + sr.labels_text(labels)), 300)
-        self.assertTrue(got.startswith('CONVERGE_BEGIN_DRIFT:seo:names-extra:"N000_') and got.endswith(":NOT_OUR_WORDS"), got)
+        self.assertTrue(got.startswith("CONVERGE_BEGIN_DRIFT:seo:names-extra:...[CUT:") and got.count('"') == 2 and got.endswith(":NOT_OUR_WORDS"), got)
         self.assertIn("...[CUT:", got)
 
 

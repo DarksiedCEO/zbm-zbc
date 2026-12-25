@@ -154,7 +154,7 @@ class KeyItemGone(r18.Base):
             self.assertEqual(refused(sr.main, ["stop", "--run", str(self.run), "--plan", str(self.plan)]), "NOT_APPROVED")
         self.assertIs(self.status()[1]["stopped"], False)
         with patch.object(self.ks, "get_key", side_effect=sr.Refused("KEYSTORE_READ_FAILED")), contextlib.redirect_stdout(io.StringIO()):  # round 22 (L13): the anchor is enough
-            self.assertEqual(sr.main(["stop", "--run", str(self.run), "--plan", str(self.plan)]), 0)
+            self.assertEqual(sr.main(["stop", "--run", str(self.run), "--plan", str(self.plan)]), 3)  # round 23 (N11): the records come with the next `stop`
         self.assertIs(self.status()[1]["stopped"], True)
 
     def test_not_there_is_said_twice(self):
