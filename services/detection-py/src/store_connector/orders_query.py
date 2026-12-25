@@ -61,10 +61,11 @@ CUSTOMER_ID = "customer_id"
 LINE_GIFT_CARD = "line_gift_card"
 LINE_VARIANT = "line_variant"
 ORDER_CHANGED = "order_changed"
+ORDER_GATEWAYS = "order_gateways"
 REFUNDS = "refunds"
 SHIPPING_FEE = "shipping_fee"
-# What the client's audit needs beyond main's fields (red team round 2: L8, L7, L14). Each may be refused on its own.
-AUDIT_GROUPS = (LINE_VARIANT, LINE_GIFT_CARD, ORDER_CHANGED)
+# What the client's audit needs beyond main's fields (red team: L7, L14, L8, L19). Each may be refused on its own.
+AUDIT_GROUPS = (LINE_VARIANT, LINE_GIFT_CARD, ORDER_CHANGED, ORDER_GATEWAYS)
 
 
 @dataclass(frozen=True)
@@ -125,6 +126,8 @@ OPEN_ITEMS = MappingProxyType({
     "D16": "LineItem.variant { legacyResourceId }: name, null for a deleted or custom item, whether it needs "
            "read_products (from memory)",
     "D17": "LineItem.isGiftCard: name (from memory)",
+    "D18": "Order.paymentGatewayNames: a non-null list of names (Shopify's docs, read by the coordinator Dec 24 2026); "
+           "which names a gift card and store credit have there is from memory",
     "OQ-COST": "Shopify's per-field requested-cost rule (only the 1,000-point single-query cap, ADR 0020 S6, is "
                "checked); the contract's cost table is an estimate by tests/_gql_cost.py",
     "OQ-COST-DA": "the estimator counts the unbounded LineItem.discountAllocations list (no first:) as ONE object; "
@@ -135,6 +138,8 @@ OPEN_ITEMS = MappingProxyType({
 # The ONE order of every selection. compose() places selections in this order, whatever order groups arrive in.
 _SELECTION_LIST = (
     Selection("order_changed.updatedAt", "order_head", "order", "updatedAt", "updatedAt ", ("D15",)),
+    Selection("order_gateways.paymentGatewayNames", "order_head", "order", "paymentGatewayNames",
+              "paymentGatewayNames ", ("D18",)),
     Selection("shipping_fee.presentmentCurrencyCode", "order_head", "order", "presentmentCurrencyCode",
               "presentmentCurrencyCode ", ("OQ-N",)),
     Selection("shipping_fee.totalPriceSet", "order_head", "order", "totalPriceSet",
@@ -171,6 +176,9 @@ GROUPS = MappingProxyType({
     ORDER_CHANGED: FieldGroup(
         ORDER_CHANGED, "audit: of copies that differ, the one that changed last (L8)", _AUDIT_SWITCHES,
         ("order_changed.updatedAt",), wired=True, soft=True),
+    ORDER_GATEWAYS: FieldGroup(
+        ORDER_GATEWAYS, "audit: an order paid with a gift card or store credit gets no figure (L19)", _AUDIT_SWITCHES,
+        ("order_gateways.paymentGatewayNames",), wired=True, soft=True),
     CUSTOMER_ID: FieldGroup(
         CUSTOMER_ID, "I (payments) and J (refunds): same-customer matching",
         ("RR_STORE_PAYMENT_CHECKS_ENABLED", "RR_STORE_PAYMENT_CUSTOMER_MATCHING_ENABLED",

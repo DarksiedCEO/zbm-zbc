@@ -73,8 +73,9 @@ class _FormRefused(Exception):
     """A form of the orders query with a soft field group (the customer id, the audit's fields) was refused: a GraphQL
     error answer other than throttling, cost, shop state or a server error, or an envelope that does not parse. The
     read goes on with the widest form that Shopify takes (orders_query.narrower); a customer field given up makes
-    customer matching NOT COVERED with ``reason`` (a fixed code of ours, never Shopify's text). Data the customer model refuses (a malformed customer node) is NOT this: the read fails
-    STORE_RESPONSE_INVALID, as before (tests/test_failed_payments_leak39.py)."""
+    customer matching NOT COVERED with ``reason`` (a fixed code of ours, never Shopify's text).
+    Data the customer model refuses (a malformed customer node) is NOT this: the read fails STORE_RESPONSE_INVALID, as
+    before (tests/test_failed_payments_leak39.py)."""
 
     def __init__(self, reason: str):
         super().__init__(reason)
@@ -121,6 +122,7 @@ class OrdersRead:
     fields_refused: tuple = ()
     # Only for a read of more than one step: from when to when it was read, and whether what changed was seen.
     over_time: Optional[dict] = None
+    shop_timezone: Optional[str] = None                 # as Shopify gives it, unchecked; None: not asked, or refused
 
 
 def _throttle_wait(cost: Optional[m.Cost]) -> float:
@@ -155,6 +157,7 @@ class ShopifySession:
         self._token: Optional[Secret] = None
         self.catalog_reads = catalog_reads
         self._clock = clock
+        self.shop_timezone: Optional[str] = None
         self.stats = ReadStats()
 
     def __repr__(self) -> str:
@@ -337,9 +340,15 @@ class ShopifySession:
 
         return self._with_retries(once)
 
-    def preflight(self) -> m.PreflightData:
-        """Scopes, shop identity and currency, before any order is read."""
-        data, _ = self._graphql(m.PREFLIGHT_QUERY, {}, m.PreflightData)
+    def preflight(self, *, zone: bool = False) -> m.PreflightData:
+        """Scopes, shop identity and currency, before any order is read. ``zone``: the shop's time zone too, into
+        ``shop_timezone``; it stays None when Shopify refuses it."""
+        try:
+            data, _ = (self._graphql(m.PREFLIGHT_ZONE_QUERY, {}, m.PreflightZoneData, soft=True) if zone
+                       else self._graphql(m.PREFLIGHT_QUERY, {}, m.PreflightData))
+        except _FormRefused:
+            data, _ = self._graphql(m.PREFLIGHT_QUERY, {}, m.PreflightData)
+        self.shop_timezone = getattr(data.shop, "ianaTimezone", None)
         granted = {s.handle for s in data.currentAppInstallation.accessScopes}
         check_scopes(granted, catalog=self.catalog_reads)
         self.stats.granted_scopes = sorted(granted)
@@ -409,7 +418,8 @@ class ShopifySession:
         return OrdersRead(orders=_order_nodes(read), truncated_by=main.cut, window_start=start,
                           lookback_days=lookback_days, lookback_limited_by_scope=limited, stats=self.stats,
                           customer_form_refused=given_up.get(oq.CUSTOMER_ID),
-                          fields_refused=tuple(sorted(set(given_up) & set(oq.AUDIT_GROUPS))), over_time=over_time)
+                          fields_refused=tuple(sorted(set(given_up) & set(oq.AUDIT_GROUPS))), over_time=over_time,
+                          shop_timezone=self.shop_timezone)
 
     @property
     def _sees_all_orders(self) -> bool:

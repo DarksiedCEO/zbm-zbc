@@ -87,11 +87,11 @@ def repeat_on_page_two(mutate, ids_from: int = 0, ids_to: int = 4, page: int = 4
     return pager
 
 
-def run_sync(fake, *, rules: bool = False, tmp=None, **switches):
+def run_sync(fake, *, rules: bool = False, tmp=None, entry: dict | None = None, **switches):
     """One sync of the fake store 'acme'. Returns (service, result or None, error code or None, snapshot dict or
     None)."""
     d = tmp or tempfile.mkdtemp()
-    entry = conn("acme", "acme-store", write_secret(d, "t", TOKEN))
+    entry = conn("acme", "acme-store", write_secret(d, "t", TOKEN)) | (entry or {})
     if rules:
         entry["shipping_fee_rules"] = sfx.RULES
     svc = StoreService(connections_file=write_connections(d, [entry]), ledger=MemoryLedger(), transport=fake.transport,

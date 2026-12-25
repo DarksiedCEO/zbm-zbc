@@ -104,6 +104,7 @@ import httpx
 
 from zbm_schema import Order
 from zbm_schema.money_moved import orders_without_figure
+from zbm_schema.revenue import resolve_timezone, timezone_well_formed
 from zbm_schema.shipping_fee import ShippingFeeRules
 
 from . import accounts as check_accounts
@@ -271,6 +272,10 @@ def _canonical(obj) -> bytes:
 
 def _progress(read: OpenRead) -> dict[str, int | None]:
     return {"orders_read": len(read.ids), "orders_expected": read.notes.get("expected")}
+
+
+def _known_zone(name: Optional[str]) -> bool:
+    return name is not None and timezone_well_formed(name) and resolve_timezone(name) is not None
 
 
 def _handed_over(orders: list[Order], accounts: Optional[dict]) -> list[Order]:
@@ -610,12 +615,12 @@ class StoreService:
                               kill_check=self.killed, catalog_reads=with_catalog)
 
     @staticmethod
-    def _sign_in(session: ShopifySession, conn: Connection, secrets_held: tuple) -> None:
+    def _sign_in(session: ShopifySession, conn: Connection, secrets_held: tuple, *, zone: bool = False) -> None:
         if isinstance(conn.credential, StaticTokenRef):
             session.use_static_token(secrets_held[0])
         else:
             session.exchange_client_credentials(secrets_held[0], secrets_held[1])
-        session.preflight()
+        session.preflight(**({"zone": True} if zone else {}))
 
     # ---- the sync --------------------------------------------------------------------------------------------
 
@@ -737,7 +742,8 @@ class StoreService:
         (snapshot, counts, truncated_by, payments, extra). ``extra`` holds the switched-on checks' counts for the
         completion record, in the order they were always written (catalog, refunds, coupon_uses, revenue,
         shipping_fee). The nodes read (with a customer id, switch on) live only in this frame."""
-        self._sign_in(session, conn, secrets_held)
+        audit = self._payments_enabled or with_catalog
+        self._sign_in(session, conn, secrets_held, zone=audit)
         granted = session.stats.granted_scopes
         kept = self._open_read(conn, now)
         if kept is None or kept.head["facts"]["granted"] != granted:         # what the shop shows us has changed
@@ -748,7 +754,6 @@ class StoreService:
         session.carry(kept)
         now = kept.opened_at                         # the moment the whole read speaks for
         ship_fee_on = self._ship_fee_on(conn)
-        audit = self._payments_enabled or with_catalog
         read = session.read_orders(kept=kept, now=now, lookback_days=conn.budget.lookback_days,
                                    max_orders=conn.budget.max_orders,
                                    max_cost_points=conn.budget.max_cost_points,
@@ -892,6 +897,8 @@ class StoreService:
         without_figure = orders_without_figure(order_view.build(read.orders).orders)
         if without_figure:                  # absent when every order may have a figure (the note is then main's)
             coverage["orders_without_figure"] = without_figure
+        if zone := next((z for z in (read.shop_timezone, conn.store_timezone) if accounts and _known_zone(z)), None):
+            coverage["store_timezone"] = zone       # the shop's own, else the registered one; absent: neither known
         if read.fields_refused:             # the audit's fields Shopify did not give (orders_query.AUDIT_GROUPS)
             coverage["order_fields_refused"] = list(read.fields_refused)
         hashed_extra: dict = {}

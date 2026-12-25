@@ -63,7 +63,7 @@ def env_service(tmp_path: Path, fake, env: dict) -> StoreService:
 
 
 def queries(fake) -> list[str]:
-    return [plain(b["query"]) for b in fake.graphql_bodies if b["query"] != m.PREFLIGHT_QUERY]
+    return [plain(b["query"]) for b in fake.graphql_bodies if plain(b["query"]) != m.PREFLIGHT_QUERY]
 
 
 def two_orders() -> list[dict]:
@@ -437,7 +437,7 @@ def test_a_refusal_on_page_two_drops_the_ids_already_read_and_compares_no_custom
     snap, findings, md, svc = run_fake(client, tmp_path / "on", monkeypatch, fake,
                                        payment_customer_matching_enabled=True)
     assert [(plain(b["query"]) == m.ORDERS_QUERY, b["variables"]["after"]) for b in fake.graphql_bodies
-            if b["query"] != m.PREFLIGHT_QUERY] == [(False, None), (False, f"c:{m.ORDERS_PAGE_SIZE}"),
+            if plain(b["query"]) != m.PREFLIGHT_QUERY] == [(False, None), (False, f"c:{m.ORDERS_PAGE_SIZE}"),
                                                     (True, f"c:{m.ORDERS_PAGE_SIZE}")]
     assert snap["payments"] == off_snap["payments"] and findings == off == []
     assert snap["coverage"]["payments"]["customer_matching_not_covered"] == "customer_field_access_denied"
@@ -480,7 +480,7 @@ def test_a_customer_form_too_costly_only_at_full_size_shrinks_the_page_and_keeps
     svc = service(tmp_path, fake, payment_customer_matching_enabled=True)
     svc.sync("acme")
     assert queries(fake) == [m.ORDERS_QUERY_WITH_CUSTOMER] * 2
-    assert [b["variables"]["first"] for b in fake.graphql_bodies if b["query"] != m.PREFLIGHT_QUERY] == [
+    assert [b["variables"]["first"] for b in fake.graphql_bodies if plain(b["query"]) != m.PREFLIGHT_QUERY] == [
         m.ORDERS_PAGE_SIZE, m.ORDERS_PAGE_SIZE // 2]
     assert json.loads(svc.snapshot("acme"))["coverage"]["payments"]["customer_compared"] is True
 

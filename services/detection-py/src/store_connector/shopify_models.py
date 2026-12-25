@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from itertools import combinations
 from types import MappingProxyType
-from typing import Any, Literal, Optional, Union
+from typing import Annotated, Any, Literal, Optional, Union
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, create_model, model_validator
 
@@ -20,8 +20,8 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, create_model, 
 # docs/rr/contracts/orders-query.md). ORDERS_QUERY there is main's text, unchanged (a test pins its SHA-256).
 from .orders_query import (AUDIT_GROUPS, CUSTOMER_ID, CUSTOMER_ID_SELECTION,  # noqa: F401
                            DISCOUNT_APPLICATIONS_PER_ORDER, GROUPS, LINE_GIFT_CARD, LINE_ITEMS_PER_ORDER,
-                           LINE_VARIANT, ORDER_CHANGED, ORDERS_PAGE_SIZE, ORDERS_QUERY, SELECTIONS, SHIPPING_FEE,
-                           SHIPPING_LINES_PER_ORDER, compose, group_set, selections_for)
+                           LINE_VARIANT, ORDER_CHANGED, ORDER_GATEWAYS, ORDERS_PAGE_SIZE, ORDERS_QUERY,
+                           SELECTIONS, SHIPPING_FEE, SHIPPING_LINES_PER_ORDER, compose, group_set, selections_for)
 
 API_VERSION = "2026-10"          # ADR 0020 S4: "Latest stable" on Oct 24 2026; supported at least 12 months
 
@@ -29,6 +29,9 @@ PREFLIGHT_QUERY = (
     "query RrPreflight { shop { currencyCode myshopifyDomain } "
     "currentAppInstallation { accessScopes { handle } } }"
 )
+# With the payment or the catalog checks on: also the shop's time zone, so that the client's page can show its days
+# (L11). Refused, the plain form is asked.
+PREFLIGHT_ZONE_QUERY = PREFLIGHT_QUERY.replace("myshopifyDomain }", "myshopifyDomain ianaTimezone }")
 
 # How many orders the search holds, up to ``limit`` (service.measure and the second step of a long read). From the
 # public docs (read Dec 24 2026 by the report engineer): needs read_orders only; EXACT, or AT_LEAST when there are more.
@@ -298,6 +301,8 @@ def _with_audit(node: type, groups: frozenset) -> type:
         line["isGiftCard"] = (bool, ...)
     if ORDER_CHANGED in groups:
         order["updatedAt"] = (AwareDatetime, ...)
+    if ORDER_GATEWAYS in groups:
+        order["paymentGatewayNames"] = (list[Annotated[str, Field(max_length=255)]], Field(max_length=100))
     if line:
         one = create_model("AuditLine", __base__=LineItemNode, **line)
         order["lineItems"] = (create_model("AuditLines", __base__=LineItems,
@@ -346,6 +351,14 @@ class ShopInfo(_Node):
 class PreflightData(_Node):
     shop: ShopInfo
     currentAppInstallation: AppInstallation
+
+
+class ShopInfoZone(ShopInfo):
+    ianaTimezone: Optional[str] = Field(max_length=255)
+
+
+class PreflightZoneData(PreflightData):
+    shop: ShopInfoZone
 
 
 class ThrottleStatus(BaseModel):

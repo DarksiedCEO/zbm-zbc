@@ -413,7 +413,8 @@ def test_nothing_readable_is_on_the_disk_and_no_customer_id_anywhere(tmp_path):
     assert b"SAVE10" not in raw and b"acme" not in raw and (folder / name).stat().st_mode & 0o077 == 0
     read = d.service._shelf.get("acme")
     pages = json.dumps(read.pages("orders"))
-    assert "SAVE10" in pages and "5550100555" not in pages
+    told = "5550100555" in pages                                  # pytest explains long texts for ever
+    assert "SAVE10" in pages and not told
     assert len({n["customer"]["id"] for p in read.pages("orders") for n in p["nodes"]}) == 1
     d.read()
     assert d.snapshot()["coverage"]["payments"]["customer_compared"] is True

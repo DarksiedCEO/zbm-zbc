@@ -27,7 +27,7 @@ import pytest
 import _gql_cost as gq
 import _shipfee_fixtures as sfx
 from _store_fakes import (NOW, TOKEN, AllowCompliance, Clock, FakeShopify, MemoryLedger, conn, cost, order,
-                          only_asked, write_connections, write_secret)
+                          only_asked, plain, write_connections, write_secret)
 from store_connector import orders_query as oq
 from store_connector import shopify_models as m
 from store_connector.config import Secret
@@ -52,8 +52,10 @@ BASE_FORM_SHA256 = {
 # Lane J @ d8dbb47 (claude/rr-leak-42-20261211, NOT merged): ORDERS_QUERY_REFUNDS.
 LANE_J_REFUNDS_SHA256 = "acf5599395e2a97c8aad83a051dbe554e396a0fd3f0ade2d06f0172be75f37b9"
 
-GROUP_NAMES = ("customer_id", "line_gift_card", "line_variant", "order_changed", "refunds", "shipping_fee")
-FREE = frozenset({"line_gift_card", "order_changed"})       # one plain field each: the estimator's price for it is 0
+GROUP_NAMES = ("customer_id", "line_gift_card", "line_variant", "order_changed", "order_gateways", "refunds",
+               "shipping_fee")
+# one plain field each: the estimator's price for it is 0
+FREE = frozenset({"line_gift_card", "order_changed", "order_gateways"})
 ALL_SUBSETS = [frozenset(c) for r in range(len(GROUP_NAMES) + 1) for c in itertools.combinations(GROUP_NAMES, r)]
 WIRED_SUBSETS = [s for s in ALL_SUBSETS if all(oq.GROUPS[g].wired for g in s)]
 BASE_ORDER_FIELDS = gq.names(gq.order_node(gq.parse(m.ORDERS_QUERY)))
@@ -87,15 +89,16 @@ def test_the_registry_has_exactly_the_groups_the_contract_names():
         assert g.name == name and g.selections and g.switches and g.lane
         assert all(k in oq.SELECTIONS for k in g.selections)
         assert type(g.wired) is bool and type(g.soft) is bool
-    # wired on this base: Lane N, the customer id and the audit's fields; Lane J's refund group is declared from its head, not wired
+    # wired on this base: Lane N, the customer id and the audit's fields; Lane J's refund group is declared from its
+    # head, not wired
     assert {g for g in oq.GROUPS if oq.GROUPS[g].wired} == set(GROUP_NAMES) - {"refunds"}
     # the contract's "on refusal" column: soft groups are dropped and re-asked, hard ones fail the read
     assert {g for g in oq.GROUPS if oq.GROUPS[g].soft} == set(GROUP_NAMES) - {"shipping_fee"}
     # each soft group can be given up alone (tests/test_orders_audit_fields.py); the hard one is in every form asked
     on = set(GROUP_NAMES) - {"refunds"}
     tried = oq.narrower(on)
-    assert len(tried) == len(set(tried)) == 15 and tried[-1] == {"shipping_fee"}
-    assert [len(on) - len(t) for t in tried] == [1] * 4 + [2] * 6 + [3] * 4 + [4]
+    assert len(tried) == len(set(tried)) == 31 and tried[-1] == {"shipping_fee"}
+    assert [len(on) - len(t) for t in tried] == [1] * 5 + [2] * 10 + [3] * 10 + [4] * 5 + [5]
     # every selection belongs to exactly one group, and every one names its docs-check status
     owners = [k for g in oq.GROUPS.values() for k in g.selections]
     assert sorted(owners) == sorted(oq.SELECTIONS) and len(set(owners)) == len(owners)
@@ -569,7 +572,7 @@ def test_every_service_switch_combination_sends_exactly_its_composed_form(tmp_pa
     raw, fake = _raw_bodies(tmp_path, sfx.planted(), rules=rules, shipping_fee_checks_enabled=ship,
                             payment_checks_enabled=payments, payment_customer_matching_enabled=customer)
     want = oq.groups_for_switches(shipping_fee=ship and rules, customer=payments and customer, audit=payments)
-    sent = {b["query"] for b in fake.graphql_bodies if b["query"] != m.PREFLIGHT_QUERY}
+    sent = {b["query"] for b in fake.graphql_bodies if plain(b["query"]) != m.PREFLIGHT_QUERY}
     assert sent == {oq.compose_declared(want)}
     blob = b"".join(raw)
     assert (b"customer" in blob) == (payments and customer)
@@ -616,7 +619,7 @@ def test_a_refused_customer_form_drops_only_the_soft_group(ship):
     s.preflight()
     read = s.read_orders(now=NOW, lookback_days=30, max_orders=50, max_cost_points=10000.0, shipping_fee=ship,
                          with_customer=True)
-    sent = [b["query"] for b in fake.graphql_bodies if b["query"] != m.PREFLIGHT_QUERY]
+    sent = [b["query"] for b in fake.graphql_bodies if plain(b["query"]) != m.PREFLIGHT_QUERY]
     keep = {"shipping_fee"} if ship else set()
     assert sent[0] == oq.compose_declared(keep | {"customer_id"})
     assert set(sent[1:]) == {oq.compose_declared(keep)}

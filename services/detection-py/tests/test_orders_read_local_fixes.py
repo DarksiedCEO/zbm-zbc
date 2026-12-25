@@ -39,13 +39,14 @@ def _refuse_shipping(fake, body, q, idx):
 
 def test_a_hard_group_refused_after_the_customer_fallback_fails_the_read_closed():
     """repro_h5's setup: shipping fee + customer matching on, Shopify refuses every form that selects shippingLines.
-    Every form without one or more of the soft fields (the customer, the audit's three) is tried once; the refusal of
-    the shipping-only form then fails the read STORE_AUTH_REFUSED. Mutant H5 (``soft=with_customer``) re-asks until max_pages and completes the sync."""
+    Every form without one or more of the soft fields (the customer, the audit's four) is tried once; the refusal of
+    the shipping-only form then fails the read STORE_AUTH_REFUSED. Mutant H5 (``soft=with_customer``)
+    re-asks until max_pages and completes the sync."""
     fake = AnyFormShopify([order(i) for i in range(1, 26)], hook=_refuse_shipping)
     _, result, error, _ = run_sync(fake, rules=True, shipping_fee_checks_enabled=True, **PAY_CUSTOMER)
     assert result is None and error == "STORE_AUTH_REFUSED"
     sent = [b["query"] for b in fake.orders_bodies]
-    assert len(sent) == len(set(sent)) == 16 and sent[-1] == m.ORDERS_QUERY_SHIPPING_FEE
+    assert len(sent) == len(set(sent)) == 32 and sent[-1] == m.ORDERS_QUERY_SHIPPING_FEE
     assert "customer { id }" in sent[0] and "customer { id }" not in sent[1]
 
 

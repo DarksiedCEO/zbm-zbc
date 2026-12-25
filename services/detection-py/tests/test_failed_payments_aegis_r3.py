@@ -367,7 +367,8 @@ def test_seeded_property_no_observed_figure_with_a_paid_order_sharing_an_item_in
     translate_payments -> detect: no OBSERVED figure has an order in which money moved, sharing an item (or with
     unreadable items), within the window of any attempt of its intent; no two OBSERVED figures may share an item."""
     rng = random.Random(20261209 + 37)
-    carts = [CT, CT_SALE, CT_TOY, [line("", "120.00")], [line("", "60.00"), line("BED", "40.00")], [line("BED", "40.00")]]
+    carts = [CT, CT_SALE, CT_TOY, [line("", "120.00")], [line("", "60.00"), line("BED", "40.00")],
+             [line("BED", "40.00")]]
     statuses = ["AUTHORIZED", "AUTHORIZED", "AUTHORIZED", "PENDING", "PARTIALLY_PAID", "PAID", "PAID", "REFUNDED",
                 "PARTIALLY_REFUNDED", "EXPIRED"]
     window = fp.intent_window(fp.DEFAULT_RULES)
