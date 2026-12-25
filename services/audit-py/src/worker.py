@@ -386,6 +386,8 @@ class Worker:
     def _money_events(self, j: Job, s: dict) -> Iterator[Found]:
         """Finance's word for the money, as events. Only ``deliver_ok`` is ever a yes; ``state`` says what is wrong."""
         state, wrong = s["state"], False
+        if s["second_payment_on_its_way"]:
+            self._alert(j, "SECOND_PAYMENT_ON_ITS_WAY")
         if state == "unclear":
             self._alert(j, "MONEY_UNCLEAR")
             raise No("MONEY_UNCLEAR")
@@ -695,7 +697,7 @@ class Worker:
 
     def _step_payment(self, j: Job) -> Found | None:
         s = self._status(j)
-        if s["deliver_ok"]:
+        if s["deliver_ok"] and not s["second_payment_on_its_way"]:
             return st.EV_YES, "PAID"
         if _on_its_way(s):
             return None
@@ -1171,6 +1173,7 @@ def _status_form(body: Any) -> dict:
         dispute=str,
         held=bool,
         page=str,
+        second_payment_on_its_way=bool,
     )
     for name in ("total", "refunded", "charged_back"):
         _cents(s[name])

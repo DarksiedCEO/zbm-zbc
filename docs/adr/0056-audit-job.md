@@ -52,13 +52,13 @@ approves, pays, refunds or signs.
     is "not sure", which is asked again and never read as closed. What was paid in the last moment goes to REFUND_DUE, or waits with the
     job under the kill switch. The switch is compared at every tick; the deadline has a look of its own. The link itself stays: when the
     switch is set back, the next press makes a new page. Finance gives every page 23 hours (`CHECKOUT_TTL`) and takes no other time.
-14. **An invoice that had a page and was not paid** cannot be voided at Finance today. The job ends as CLOSED_UNPAID once the page has
+14. **An invoice that had a page and was not paid** is voided at Finance only by Andre and only with `close_pages` (ADR 0061, a draft until
+    he approves it by name). The job does not wait for it: it ends as CLOSED_UNPAID once the page has
     ended; `view` says under `left` that the invoice is still issued and that this is Andre's. Money that arrives later is a finding.
 15. **Finance over the network** (`src/net_finance.py`). Its reason codes are in three groups: it ends by itself, Andre sets something, it
     stands until his `continue`. A refusal in words only and a code nobody knows are never read as a no about money. A press that got no
-    page for an hour is told to Andre. Two routes Finance does not have yet answer "not offered yet": the closing of pages, which Andre
-    hears of and which is asked again every six hours, and the list of changes, which nothing calls yet. `tests/test_19_finance.py` runs
-    the job against finance-py's real app.
+    page for an hour is told to Andre. While a second payment is on its way beside the price (`second_payment_on_its_way`) the audit does
+    not start: it fails, or it arrives and Andre refunds it. `tests/test_19_finance.py` runs the job against finance-py's real app.
 
 ## Wiring in this version
 `open_desk` (`src/assemble.py`) opens one data folder in one process: `KeptFiles` (real), `PortalDesk` (the portal's

@@ -1,12 +1,9 @@
 """finance-py's routes for this caller (its ``api.py`` NAMED_ROUTES, ``svc_audit_desk.py``, ``svc_stripe.py``): the
-draft of one invoice, its payment page, what is true about its money, and whether a draft was made.
+draft of one invoice, its payment page, the closing of its pages, what is true about its money, and whether a draft was made.
 
 Finance gives a refusal as reason items with a code. Every code it can give here is in exactly one of three groups. Some
 refusals are only a sentence; a sentence is never read. A no about money is only ever in a status that was read whole: a
-refused token, a missing route or an answer that breaks off says nothing about money.
-
-Two questions are here before Finance has their routes (INTERFACES.md): ``close_pages`` and ``changes``. Until then their
-answer is the refusal ``CLOSE_NOT_OFFERED_YET`` or ``CHANGES_NOT_OFFERED_YET``."""
+refused token, a missing route or an answer that breaks off says nothing about money."""
 
 from __future__ import annotations
 
@@ -39,7 +36,6 @@ FINAL = frozenset(
         "RECURRING_INCOMPLETE",
     }
 )
-MISSING = (403, 404, 405)  # what Finance says to this caller about a route it does not have
 
 
 def codes(a: Answer) -> list[str]:
@@ -122,31 +118,12 @@ class HttpFinance:
         return self._ask("GET", f"audit-desk/drafts/{request_id}", READ_S)
 
     def close_pages(self, request_id: str, invoice_id: str) -> dict:
+        """Every page of the invoice. A setting that Andre has to change is a no here: the job says so and asks again."""
         path, body = f"invoices/{invoice_id}/stripe-checkout/close", {"request_id": request_id}
-        answer = self._offered("POST", path, CLOSE_S, "CLOSE_NOT_OFFERED_YET", body)
+        try:
+            answer = self._ask("POST", path, CLOSE_S, body, conflict=No("REFUSED_BY_FINANCE"))
+        except NotYet as n:
+            raise No(n.code) from None
         if (answer.get("request_id"), answer.get("invoice_id")) != (request_id, invoice_id):
             raise Silent("UNREADABLE")
         return {"pages": answer.get("pages")}
-
-    def changes(self, after: str | None = None) -> dict:
-        """Which invoices of this caller something happened to since then: only ids, a reason to look, never a yes."""
-        body = {} if after is None else {"after": after}
-        answer = self._offered("POST", "audit-desk/changes", READ_S, "CHANGES_NOT_OFFERED_YET", body)
-        ids, cursor, more = answer.get("invoices"), answer.get("cursor"), answer.get("more")
-        if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids):
-            raise Silent("UNREADABLE")
-        if not isinstance(cursor, str) or not isinstance(more, bool):
-            raise Silent("UNREADABLE")
-        return {"invoices": ids, "cursor": cursor, "more": more}
-
-    def _offered(self, method: str, path: str, limit: float, missing: str, body: dict) -> dict:
-        """No such route is a no with its own word: the token was good a moment ago, for the status."""
-        a = self._net.ask(method, "/fin/v1/" + path, body=body, limit=limit, max_bytes=ANSWER_MAX)
-        if a.status == 200:
-            return a.object()
-        if a.status in MISSING:
-            raise No(missing)
-        if a.status in (409, 422):
-            why = meaning(codes(a), No("REFUSED_BY_FINANCE"))
-            raise No(why.code) if isinstance(why, NotYet) else why
-        raise Silent(f"FINANCE_ANSWERS_{a.status}")

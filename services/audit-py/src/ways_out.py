@@ -52,15 +52,12 @@ WAITS = {
     "MONEY_UNCLEAR": Way("Andre settles it at Finance", HOUR),
     "ADDRESS_NEEDS_NEW_PAGE": Way("Finance closes the old page and gives a new one", HOUR),
     "PAGE_NOT_CLOSED": Way("Finance closes the open payment page, or Stripe ends it after 23 hours", HOUR),
-    "CLOSE_NOT_OFFERED_YET": Way(
-        "Finance gets its route that closes a page; until then the page stays payable until Stripe ends it after 23 hours",
-        HOUR,
-    ),
+    "SECOND_PAYMENT_ON_ITS_WAY": Way("the second payment fails; or it arrives, and Andre refunds it at Stripe", SOON),
     "PAYMENT_PAGE_NOT_GIVEN": Way("the client pressed and got no page: the next press that gets one; look at Finance", SOON),
     "RULES_NOT_IN_FORCE": Way("Andre approves Finance's rules", SOON),
     "CARD_DISABLED": Way("Finance takes cards again (FIN_CARD_PREPAYMENTS)", SOON),
     "INVOICE_STAYS_ISSUED": Way(
-        "the invoice is void at Finance. While Finance voids none that had a payment page, it stays in its books", DAY, "Andre"
+        "Andre voids it at Finance; one that had a payment page only with close_pages (ADR 0061)", DAY, "Andre"
     ),
     "AUDIT_TAKES_LONG": Way("the audit ends", SOON),
     "NEEDS_ANDRE": Way("Andre does his part at the service that is named", SOON),

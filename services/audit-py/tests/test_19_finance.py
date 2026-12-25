@@ -7,6 +7,8 @@ import socket
 import subprocess
 import sys
 import threading
+from collections.abc import Callable
+from importlib.util import find_spec
 from pathlib import Path
 
 import httpx
@@ -49,7 +51,6 @@ CALLS = {
     "status": lambda f: f.status("inv-1"),
     "find": lambda f: f.find("r-1"),
     "close": lambda f: f.close_pages("r-1", "inv-1"),
-    "changes": lambda f: f.changes("c-1"),
 }
 
 
@@ -86,10 +87,7 @@ def test_an_answer_without_end_is_cut_off(call):
 @pytest.mark.parametrize("call", CALLS)
 @pytest.mark.parametrize("status", [400, 401, 403, 404, 405, 408, 413, 415, 429, 431])
 def test_a_wrong_setting_says_nothing_about_money(call, status):
-    want = (Silent, f"FINANCE_ANSWERS_{status}")
-    if status in (403, 404, 405) and call in ("close", "changes"):
-        want = (No, f"{call.upper()}_NOT_OFFERED_YET")
-    assert says(call, status, {"detail": "words"}) == want
+    assert says(call, status, {"detail": "words"}) == (Silent, f"FINANCE_ANSWERS_{status}")
 
 
 @pytest.mark.parametrize("call", ["status", "find"])
@@ -137,8 +135,6 @@ def test_the_groups_share_no_word_and_are_words_of_finance():
         ("page", {"request_id": "r-2", "checkout": {"invoice_id": "inv-1", "status": "open", "url": "u"}}),
         ("replace", {"request_id": "r-1", "checkout": {"invoice_id": "inv-1", "status": "expired", "url": "u"}}),
         ("close", {"request_id": "r-1", "invoice_id": "inv-2", "pages": "closed"}),
-        ("changes", {"invoices": [1], "cursor": "c", "more": False}),
-        ("changes", {"invoices": [], "cursor": None, "more": False}),
     ],
 )
 def test_an_answer_to_another_question_is_no_answer(call, body):
@@ -152,7 +148,7 @@ def test_what_is_sent_and_what_is_passed_on():
         seen.append((req.method, req.url.raw_path.decode(), json.loads(req.content or b"null"), dict(req.headers)))
         path = req.url.path
         page = {"invoice_id": "inv-1", "status": "open", "url": "https://checkout.stripe.com/x", "total": "750.00"}
-        out = {"request_id": "r:1", "invoice_id": "inv-1", "pages": "closed", "invoices": ["inv-1"], "cursor": "c", "more": False}
+        out = {"request_id": "r:1", "invoice_id": "inv-1", "pages": "closed"}
         out |= {"checkout": page, "found": False}
         if path == "/fin/v1/invoices":
             out["invoice"] = {"client_id": "shop-1", "invoice_id": "inv-1", "content_sha256": "s", "total": "1.00"}
@@ -163,7 +159,6 @@ def test_what_is_sent_and_what_is_passed_on():
     assert f.page("r:1", "inv-1") == f.replace("r:1", "inv-1") == {"url": "https://checkout.stripe.com/x"}
     f.status("inv-1"), f.find("r:1")
     assert f.close_pages("r:1", "inv-1") == {"pages": "closed"}
-    assert f.changes() == {"invoices": ["inv-1"], "cursor": "c", "more": False}
     f.close()
     assert [s[:3] for s in seen] == [
         ("POST", "/fin/v1/invoices", {"request_id": "r:1", **BODY}),
@@ -172,7 +167,6 @@ def test_what_is_sent_and_what_is_passed_on():
         ("POST", "/fin/v1/invoices/inv-1/audit-status", {}),
         ("GET", "/fin/v1/audit-desk/drafts/r:1", None),
         ("POST", "/fin/v1/invoices/inv-1/stripe-checkout/close", {"request_id": "r:1"}),
-        ("POST", "/fin/v1/audit-desk/changes", {}),
     ]
     for *_, headers in seen:
         assert headers["authorization"] == "Bearer " + "t" * 40 and headers["x-fin-caller-token"] == "c" * 40
@@ -180,8 +174,14 @@ def test_what_is_sent_and_what_is_passed_on():
 
 
 # ---- the real app
+PACKAGES = ("fastapi", "starlette", "pydantic", "uvicorn", "httpx")  # what finance-py's app and its test set-up import
+
+
 class Program:
     def __init__(self, folder: Path, now: str):
+        missing = [p for p in PACKAGES if find_spec(p) is None]
+        if missing:  # a failure, never a skip: nothing else runs the job against the real Finance
+            pytest.fail(f"no {', '.join(missing)}: install services/finance-py/requirements.txt for this file", pytrace=False)
         self._errors = (folder / "finance.err").open("w+")
         self._run = subprocess.Popen(
             [sys.executable, "-B", str(HERE / "finance_program.py")],
@@ -223,6 +223,7 @@ class Line(threading.Thread):
         self.door = socket.create_server(("127.0.0.1", 0))
         self.url = f"http://127.0.0.1:{self.door.getsockname()[1]}"
         self.breaks: dict[str, list[str]] = {}
+        self.moments: dict[str, Callable] = {}  # a path's end -> what happens once, while such a request is on the wire
         self.seen: list[tuple[str, str]] = []
         self.start()
 
@@ -247,6 +248,8 @@ class Line(threading.Thread):
             path = head.split(b" ")[1].decode()
             how = next((h.pop(0) for end, h in self.breaks.items() if path.endswith(end) and h), "")
             self.seen.append((path, how))
+            for end in [e for e in self.moments if path.endswith(e)]:
+                self.moments.pop(end)()
             if how == "before":
                 return
             head = re.sub(rb"(?i)\r\nconnection: [^\r]*", b"", head) + b"\r\nConnection: close"
@@ -498,44 +501,160 @@ def test_a_wrong_caller_token_stops_the_job_and_names_finance(w):
     wrong.close()
 
 
-# ---- what Finance does not offer yet
-def test_the_two_missing_routes_answer_with_their_word(w):
-    """When Finance has them, this test is red: then its real answers are to be tested here."""
-    for ask, word in ((lambda: w.client.close_pages("r-1", "inv-1"), "CLOSE"), (w.client.changes, "CHANGES")):
-        with pytest.raises(No, match=f"{word}_NOT_OFFERED_YET"):
-            ask()
+# ---- an order that is over: Finance really closes its page
+OVER = {
+    "stop": lambda w, desk, job: tap(desk, "stop", job, desk.book.jobs[job].n),
+    "cancel": lambda w, desk, job: desk.cancel(job),
+    "kill": lambda w, desk, job: w.killed_jobs.add(job),
+    "no ALLOW": lambda w, desk, job: (w.allow.update({"shop-1": False}), desk.nudge(job)),
+}
+ENDS = ("stop", "cancel")
 
 
-def test_without_the_closing_route_andre_hears_it_and_the_job_is_safe_and_ends(w):
+def closing(desk):
+    """What the job wrote down of its calls to close: the intents, and the answers."""
+    mine = [r["data"] for r in desk.log.records if ":close" in r["data"].get("key", "")]
+    return [d["key"] for d in mine if "answer" not in d], [d["facts"].get("pages") for d in mine if "answer" in d]
+
+
+def opened(w):
     desk, job = w.billed()
     word, url = w.press(desk, job)
+    assert word == "page" and w.real.pages() == ["open"]
+    return desk, job, url
+
+
+@pytest.mark.parametrize("why", OVER)
+def test_the_page_of_an_order_that_is_over_is_closed_at_stripe_in_the_same_round(w, why):
+    desk, job, _ = opened(w)
+    OVER[why](w, desk, job)
+    desk.tick()
+    assert w.real.pages() == ["expired"] and closing(desk)[1] == ["closed"]
+    w.passes(desk, 2)
+    assert w.press(desk, job)[1] is None and len(closing(desk)[0]) == 1
+    assert desk.book.jobs[job].state == ("CLOSING" if why in ENDS else "PAYMENT")
+
+
+def test_a_page_asked_for_on_the_last_day_is_closed_at_the_deadline(w):
+    desk, job = w.billed()
+    since = desk.book.jobs[job].since
+    w.clock.advance(minutes=60 * 24 * 14 - 30 - (w.clock.now() - since).total_seconds() / 60)
+    w.passes(desk, minutes=5)
+    assert w.press(desk, job)[0] == "page"
+    w.passes(desk, 4, minutes=5)
+    assert w.real.pages() == ["open"] and desk.book.jobs[job].state == "PAYMENT"
+    w.passes(desk, 2, minutes=5)
+    assert w.real.pages() == ["expired"] and desk.book.jobs[job].state == "CLOSING"
+
+
+@pytest.mark.parametrize("why", OVER)
+@pytest.mark.parametrize("bank", [False, True])
+def test_a_payment_in_the_moment_before_the_close(w, why, bank):
+    """He pays while the request to close is on the wire. The money is never lost and never brings an audit."""
+    desk, job, url = opened(w)
+    how = {"method": "us_bank_account", "settle": False} if bank else {}
+    paid = []
+    w.line.moments["/close"] = lambda: paid.append(w.real.pay(url=url, **how))
+    OVER[why](w, desk, job)
+    w.passes(desk, 2)
+    j = desk.book.jobs[job]
+    assert len(paid) == 1 and closing(desk)[1] == ["being_paid" if bank else "paid"] and w.live == []
+    if bank:
+        assert (j.state, j.money_seen) == ("CLOSING" if why in ENDS else "PAYMENT", False)
+        w.real.settles(payment=paid[0])
+        w.passes(desk, 2)
+    assert j.money_seen and "detection.sync" not in w.count
+    if why in ENDS:
+        assert j.state == "REFUND_DUE" and "REFUND_IS_DUE" in j.alerts
+        w.real.refund(payment=paid[0])
+        w.passes(desk, 2)
+        assert j.state == "REFUNDED"
+    else:
+        assert (j.state, j.hold) == ("PAYMENT", "KILL_SWITCH" if why == "kill" else "NOT_ALLOWED")
+
+
+@pytest.mark.parametrize("how", ["before", "after", "half"])
+def test_the_line_breaks_in_the_middle_of_the_close(w, how):
+    desk, job, _ = opened(w)
+    w.line.breaks["/close"] = [how]
     tap(desk, "stop", job, desk.book.jobs[job].n)
-    w.passes(desk)
+    desk.tick()
+    assert w.real.pages() == (["open"] if how == "before" else ["expired"]) and closing(desk)[1] == []
+    w.passes(desk, 2)
+    assert w.real.pages() == ["expired"] and len(closing(desk)[0]) == 1
+    assert closing(desk)[1] == (["closed"] if how == "before" else [])  # else the status had said already that it is over
+
+
+def test_stripe_silent_at_the_close_is_not_sure_and_asked_again_under_the_same_id(w):
+    desk, job, _ = opened(w)
+    w.real.stripe_down(times=50)
+    tap(desk, "stop", job, desk.book.jobs[job].n)
+    w.passes(desk, 3)
+    assert w.real.pages() == ["open"] and closing(desk) == ([closing(desk)[0][0]], [])
+    assert "PROVIDER_SILENT" in desk.book.jobs[job].alerts
+    w.real.stripe_down(times=0)
+    w.passes(desk, 2)
+    assert w.real.pages() == ["expired"] and closing(desk)[1] == ["closed"] and len(closing(desk)[0]) == 1
+
+
+def test_the_kill_switch_set_back_gives_a_new_page_under_the_same_link(w):
+    desk, job, _ = opened(w)
+    for n in (1, 2):
+        w.killed_jobs.add(job)
+        desk.tick()
+        assert w.real.pages() == ["expired"] * n and w.press(desk, job) == ("not_now", None)
+        w.killed_jobs.clear()
+        w.passes(desk)
+        word, url = w.press(desk, job)
+        assert word == "page" and w.real.pages() == ["expired"] * n + ["open"]
+    w.real.pay(url=url)
+    assert released(w, desk, job).state == "DELIVERED" and len(pay_tokens(w)) == 1
+
+
+@pytest.mark.parametrize("before_the_end", [True, False])
+def test_andre_voids_the_invoice_whose_page_was_closed_and_the_job_sees_it(w, before_the_end):
+    """With ``close_pages`` (ADR 0061, a draft that waits for his approval by name). The job ends with or without it."""
+    desk, job, _ = opened(w)
+    tap(desk, "stop", job, desk.book.jobs[job].n)
+    desk.tick()
+    j = desk.book.jobs[job]
+    if not before_the_end:
+        w.connected["shop-1"] = False
+        w.passes(desk, 2)
+        assert j.state == "CLOSED_UNPAID"
+    assert list(desk.view(job)["left"]) == ["INVOICE_STAYS_ISSUED"]
+    assert w.real.andre(invoice=j.invoice, what="void") == 409  # without the flag, as ever
+    assert w.real.andre(invoice=j.invoice, what="void with pages") == 200
     w.connected["shop-1"] = False
-    j = desk.book.jobs[job]
-    assert j.state == "CLOSING" and "CLOSE_NOT_OFFERED_YET" in j.alerts and w.real.pages() == ["open"]
-    assert w.press(desk, job) == ("ended", None)
-    w.passes(desk, 25)
-    assert j.state == "CLOSED_UNPAID" and list(desk.view(job)["left"]) == ["INVOICE_STAYS_ISSUED"]
-    assert w.real.andre(invoice=j.invoice, what="void") == 409  # as Finance is today
-    assert sum(p.endswith("/close") for p, _ in w.line.seen) <= 5  # once in six hours
+    w.passes(desk, 2, minutes=60 * 25)
+    assert j.state == "CLOSED_UNPAID" and desk.view(job)["left"] == {} and w.real.invoices()[0]["status"] == "void"
 
 
-def test_without_the_closing_route_a_payment_after_the_stop_goes_the_refund_way(w):
-    desk, job = w.billed()
-    word, url = w.press(desk, job)
-    tap(desk, "stop", job, desk.book.jobs[job].n)
-    w.passes(desk, 2)
-    payment = w.real.pay(url=url)
-    w.passes(desk, 2)
+# ---- a second payment
+@pytest.mark.parametrize("arrives", [True, False])
+def test_the_audit_does_not_start_while_a_second_payment_is_on_its_way(w, arrives):
+    """The price came by wire while his bank debit on our page is still running. Finance says yes; the job waits."""
+    desk, job, url = opened(w)
+    debit = w.real.pay(url=url, method="us_bank_account", settle=False)
     j = desk.book.jobs[job]
-    assert j.state == "REFUND_DUE" and "REFUND_IS_DUE" in j.alerts and w.live == []
-    w.real.refund(payment=payment)
-    w.passes(desk, 2)
-    assert j.state == "REFUNDED"
+    w.real.wire(invoice=j.invoice)
+    assert w.press(desk, job) == ("received", None)
+    w.passes(desk, 3)
+    said = w.client.status(j.invoice)
+    assert (said["deliver_ok"], said["second_payment_on_its_way"], said["settled"]) == (True, True, False)
+    assert j.state == "PAYMENT" and "SECOND_PAYMENT_ON_ITS_WAY" in j.alerts and "detection.sync" not in w.count
+    assert "SECOND_PAYMENT_ON_ITS_WAY" in desk.view(job)["waits_for"]
+    if arrives:
+        w.real.settles(payment=debit)
+        w.passes(desk, 2)
+        assert (j.state, j.hold, j.hold_detail) == ("PAYMENT", "PARTLY_TAKEN_BACK", "EXTRA_MONEY_IS_WITH_US")
+        w.real.refund(payment=debit)
+    else:
+        w.real.fails(payment=debit)
+    assert released(w, desk, job).state == "DELIVERED"
 
 
 @pytest.mark.parametrize("word", sorted(F.ANDRE))
 def test_a_close_that_waits_for_a_setting_is_a_no_like_the_others(word):
-    assert says("close", 409, reasons(word)) == says("changes", 409, reasons(word)) == (No, word)
+    assert says("close", 409, reasons(word)) == (No, word)
     assert says("close", 409, reasons("DEPENDENCY_UNAVAILABLE:stripe")) == (Silent, "DEPENDENCY_UNAVAILABLE")

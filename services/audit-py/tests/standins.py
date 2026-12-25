@@ -215,7 +215,9 @@ class World:
         yes = state == "here" and not i["held"] and i["status"] == "paid"
         dispute = "open" if i["dispute"] == "open" else "none"
         calm = state in ("none", "here", "part", "gone") and dispute == "none" and i["page"] in ("none", "ended")
-        return {**out, "state": state, "deliver_ok": yes, "dispute": dispute, "settled": calm, **i.get("says", {})}
+        second = i["page"] == "being_paid" and i["money_seen"]
+        words = {"state": state, "deliver_ok": yes, "dispute": dispute, "settled": calm and not second}
+        return {**out, **words, "second_payment_on_its_way": second, **i.get("says", {})}
 
     def take_back(self, inv, how="refunded", amount=None):
         """As Finance does it today: an invoice whose money all went back reads ``issued`` again."""

@@ -33,7 +33,6 @@ if TYPE_CHECKING:
 DEADLINE = timedelta(days=14)  # of a state that waits for the client
 CLOSED = ("closed", "paid", "being_paid")  # nobody can begin to pay any more; what was paid, the status says
 ASK_AGAIN = timedelta(hours=1)  # after a refusal to close
-NOT_OFFERED, NOT_OFFERED_AGAIN = "CLOSE_NOT_OFFERED_YET", timedelta(hours=6)  # Finance has no such route (net_finance)
 NO_PAGE_FOR = timedelta(hours=1)  # a client pressed and got no page: then Andre hears of it
 REMIND = (1, 3, 7)  # days in PAYMENT, after the first mail
 PRESS_WAITS = 20.0  # seconds, for a look or another press at the same job
@@ -123,23 +122,17 @@ def close_if_over(look: Worker, j: Job, *, refused: bool = False) -> dict:
     if s["page"] != "open" or not over:
         return s
     asked = [c for k, c in list(j.calls.items()) if k.startswith(j.key("close"))]
-    if asked and asked[-1].answer == "no":
-        last, wait = asked[-1], NOT_OFFERED_AGAIN if asked[-1].code == NOT_OFFERED else ASK_AGAIN
-        if last.at is None or look.now() - last.at < wait:
-            _not_closed(look, j, last.code)
-            return s
+    if asked and asked[-1].answer == "no" and (asked[-1].at is None or look.now() - asked[-1].at < ASK_AGAIN):
+        look._alert(j, "PAGE_NOT_CLOSED")
+        return s
     name = f"close{sum(c.answer is not None for c in asked)}"  # one that was not answered is asked again as it was
     try:
         look._call(j, name, "finance", lambda _: _closed(look, f"{j.id}:{j.key(name)}", j), lambda a: {"pages": a})
-    except No as n:
-        _not_closed(look, j, n.code)
+    except No:
+        look._alert(j, "PAGE_NOT_CLOSED")
         return s
     look._status_now = None
     return look._status(j)
-
-
-def _not_closed(look: Worker, j: Job, why: str) -> None:
-    look._alert(j, NOT_OFFERED if why == NOT_OFFERED else "PAGE_NOT_CLOSED")
 
 
 def _closed(look: Worker, rid: str, j: Job) -> str:
@@ -297,7 +290,8 @@ class PayLinks:
             return ENDED, None
         may = not look.killed(j.id) and self._allowed(look, j)
         s = look._status(j)
-        if s["page"] == "being_paid" or s["state"] == "on_its_way":
+        whole = s["state"] in ("here", "extra")  # then a second payment may be on its way beside it
+        if not whole and (s["page"] == "being_paid" or s["state"] == "on_its_way"):
             return ON_ITS_WAY, None
         if s["state"] in MONEY:
             return MONEY[s["state"]], None

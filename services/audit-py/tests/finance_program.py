@@ -64,7 +64,9 @@ class Finance:
 
     def andre(self, invoice: str, what: str) -> int:
         body = {"request_id": self.h.rid(), "content_sha256": self.x.svc.db["invoices"][invoice]["content_sha256"]}
-        path, more = ("void", {"reason": "client_cancelled"}) if what == "void" else ("decision", {"decision": what})
+        path, more = "decision", {"decision": what}
+        if what.startswith("void"):  # "void with pages": his act for an invoice whose pages are over (ADR 0061, a draft)
+            path, more = "void", {"reason": "client_cancelled", "close_pages": what != "void"}
         return self.x.post(f"/fin/v1/invoices/{invoice}/{path}", {**body, **more}, andre=self.h.ANDRE_TOKEN).status_code
 
     def pay(self, url: str, method: str = "card", settle: bool = True) -> str:
@@ -72,6 +74,17 @@ class Finance:
         payment = self.sim.pay(sid, method=method, settle=settle)
         self.si.sent(self.x, "checkout.session.completed", {"id": sid, "object": "checkout.session"})
         return payment
+
+    def wire(self, invoice: str) -> None:
+        """The price arrives in the bank, with the invoice's id."""
+        from test_one_register import feed
+
+        feed(self.x, 1, token=invoice)
+
+    def fails(self, payment: str) -> None:
+        self.sim.pis[payment].update(status="requires_payment_method")
+        sid = next(s for s, doc in self.sim.sessions.items() if doc.get("payment_intent") == payment)
+        self.si.sent(self.x, "checkout.session.async_payment_failed", {"id": sid, "object": "checkout.session"})
 
     def settles(self, payment: str) -> None:
         self.sim.succeed(payment)
