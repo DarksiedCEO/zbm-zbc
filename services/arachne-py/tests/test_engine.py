@@ -188,8 +188,8 @@ def test_pages_with_the_same_words_are_followed_as_long_as_they_lead_somewhere_e
     names = [f"{a}{b}" for a in "abcd" for b in "efgh"]
     site["/"] = link("/list?page=0")
     for i, name in enumerate(names):
-        more = [f"/list?page={i + 1}"] if i < len(names) - 1 else []
-        site[f"/list?page={i}"] = f"<p>this is page {i} of the list of all our things</p>" + link(f"/{name}/x", *more)
+        site[f"/list?page={i}"] = (f"<p>this is page {i} of the list of all our things</p><a href=/{name}/x>open</a>"
+                                   f"<a href='/list?page={min(i + 1, len(names) - 1)}'>next</a>")
         site[f"/{name}/x"] = prose(i)
     _, state = rig.go(same_max=3)
     assert state == "COMPLETE" and all(f"/{name}/x" in site.paths() for name in names)
