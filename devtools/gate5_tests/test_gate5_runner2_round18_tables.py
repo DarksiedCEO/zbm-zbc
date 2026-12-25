@@ -165,6 +165,8 @@ class TestsDoNotAskTheCode(unittest.TestCase):
             test_a_change_on_an_unwritten_service_is_caught_at_the_end test_plan_and_check_entry_refuse_the_same_ledger_maps
             test_recorded_roles_equal_the_independent_ones test_the_allowed_differences_are_exactly_the_frozen_operations
             test_the_clock_and_the_order_of_the_records test_writer_timeout_is_the_computed_budget""",
+        "round 23: what each process said is compared with what stands on the disk afterwards; the literals are beside it": """
+            test_all_at_once test_two_runs_with_the_same_evidence""",
         "the evidence identity (as above), held in a variable": """
             test_a_nested_export_is_claimed_and_cannot_be_used_again""",
         "both expected codes are literals; what the check follows is the command that is run": """
