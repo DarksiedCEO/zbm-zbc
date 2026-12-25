@@ -1566,7 +1566,9 @@ compliance-commission is taken after the secret-commit PASS, best before you sta
 that name in `stagedChanges` (names only; the staged start command is in the guard). `COMMISSION_DRIFT:<what>` names a difference to the state
 after secret-commit. At the close of closed-configuration a Compliance that Railway calls SUCCESS or SLEEPING refuses
 `COMPLIANCE_RUNS_BEFORE_COMMISSIONING:WAIT_AND_EXPORT_AGAIN`: it must stop at config.load until routing gives it the Legal URL. If it stays up, contact the
-coordinator: a guard that shows it running ends the run.
+coordinator: a guard that shows it running ends the run. [Round 23] Every export the runner takes refuses a Compliance that is still BUILDING, DEPLOYING, INITIALIZING, QUEUED, WAITING or
+REMOVING, `COMPLIANCE_HAS_NOT_ENDED_ITS_START:<status>:WAIT_AND_EXPORT_AGAIN`: nothing is recorded. Do not deploy it again meanwhile. Look at it on Railway until the status changes no more (before
+routing: CRASHED, its log ends at config.load), then export again. That takes minutes, not hours (not measured yet); after 30 minutes with the same status contact the coordinator.
 
 **Text that looks like a credential** (`Bearer` or `Basic` and a value of 8 or more characters with a digit, a capital or a sign in it, a JSON web token,
 `--password X`, `-p X`, `-pX` when X has a digit or a capital, `curl -u name:X`, `ghp_...`,
@@ -1903,6 +1905,8 @@ sitting put in, to the real begin and close. The ids and digests in them are num
 an id, a time or any other key, is a malformed guard and ends the run (`GUARD_EVIDENCE_MALFORMED`). Write the rows as in `secret-commit.begin.json`.
 [Round 23] One row for EVERY deployment of Compliance, not only the latest: at least as many rows as the freeze, this run's records and the export beside the guard
 show different ones. Fewer refuses `GUARD_HAS_FEWER_ROWS_THAN_COMPLIANCE_HAS_DEPLOYMENTS:<rows>_OF_<known>`, names them, and nothing is begun. A deployment that was
-replaced has `deployment_status` REMOVED; open its log for `stopped_at`. One that Railway does not list any more: REMOVED, and `stopped_at` as you read it when it was the latest.
+replaced has `deployment_status` REMOVED, and `stopped_at` `config.load` if its log ends there. One that Railway does not list any more: REMOVED, and `stopped_at` as you read it when it was
+the latest. **If the log of any deployment of Compliance ends in the build, or nobody knows where it stopped: give no guard, type nothing, leave the step as it is and contact the
+coordinator.** Nothing is lost by waiting; a row with any other `stopped_at` ends the run.
 
 **Decision fingerprints.** No decision text changed in Round 20: D01 stays `b50b1a14`, D07 stays `f391adba`.

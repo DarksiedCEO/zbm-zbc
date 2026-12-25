@@ -121,7 +121,8 @@ class Walked(run20.Base):
         for word, state in run20.STATUS.items():
             ev, run, now = self.at("closed-configuration", "staged")
             compliance(ev["converged_export"])["latestDeployment"]["status"] = word
-            want = "COMPLIANCE_RUNS_BEFORE_COMMISSIONING:WAIT_AND_EXPORT_AGAIN" if word in ("SUCCESS", "SLEEPING") else None
+            want = "COMPLIANCE_RUNS_BEFORE_COMMISSIONING:WAIT_AND_EXPORT_AGAIN" if word in ("SUCCESS", "SLEEPING") else \
+                "COMPLIANCE_HAS_NOT_ENDED_ITS_START:%s:WAIT_AND_EXPORT_AGAIN" % word if state == "wait" else None  # round 23: it stopped nowhere yet
             self.assertEqual(self.verify("closed-configuration", "staged", ev, run, now), want, (word, state))
 
     def commit_of(self, run, step):
