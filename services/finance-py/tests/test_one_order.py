@@ -77,6 +77,12 @@ def test_p26_what_is_one_number_and_what_is_not():
     assert [order_number(x) for x in (None, "", " ", "\u200b", 7)] == [None] * 5
 
 
+def test_one_document_accepted_on_two_links_without_a_number_is_one_order(st):  # noqa: F811
+    legal(st, a=None, b=None)
+    bill(st, "audit_desk")
+    bill(st, "onboarding", ref={**REF, "acceptance_id": ACC2}, want=409)        # no number, another acceptance: the version decides
+
+
 def test_two_numbers_nobody_can_see_are_no_number(st):  # noqa: F811
     legal(st, a="\u200b", b="\u200b")
     bill(st, "audit_desk")
