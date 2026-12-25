@@ -70,7 +70,7 @@ from fixtures_loader import (
     load_subscriptions,
 )
 from zbm_schema import Finding, Order, Subscription
-from zbm_schema.account import Account, by_question
+from zbm_schema.account import Account, OpenAccount, by_question
 from zbm_schema.catalog import StoreCatalog
 from zbm_schema.coupons import CouponLeakRules, CouponUse, code_key
 from zbm_schema.limits import BASE64_PATTERN, SCAN_RESULT_B64_MAX_CHARS, SHA256_PATTERN, ClientId
@@ -425,7 +425,7 @@ class OrdersRequest(BaseModel):
 class DiscountMisuseRequest(OrdersRequest):
     """``accounts`` (docs/rr/contracts/check-account.md): the check's account as the store reader opened it; the answer
     then carries it closed. Absent: the answer is findings only, as before."""
-    accounts: list[Account] = Field(default_factory=list, max_length=1)
+    accounts: list[OpenAccount] = Field(default_factory=list, max_length=1)
 
 
 # AEGIS M3 (Oct 7 2026): the largest clock difference tolerated between the
@@ -503,7 +503,7 @@ class FailedPaymentsRequest(BaseModel):
     as_of: AwareDatetime
     payments: list[OrderPaymentState] = Field(max_length=MAX_BATCH_ITEMS)
     rules: FailedPaymentRules = FailedPaymentRules()
-    accounts: list[Account] = Field(default_factory=list, max_length=1)
+    accounts: list[OpenAccount] = Field(default_factory=list, max_length=1)
 
     @field_validator("as_of")
     @classmethod
@@ -628,7 +628,7 @@ class AccountedResponse(FindingsResponse):
 class BrokenStoreFlowsRequest(BaseModel):
     client_id: ClientId
     catalog: StoreCatalog
-    accounts: list[Account] = Field(default_factory=list, max_length=4)
+    accounts: list[OpenAccount] = Field(default_factory=list, max_length=4)
 
     @model_validator(mode="after")
     def _links_match_their_kind(self):
@@ -778,7 +778,8 @@ def _findings_json(findings: list[Finding]) -> Response:
 _ACCOUNTED_RESPONSE = TypeAdapter(AccountedResponse)
 
 
-def _accounted_json(findings: list[Finding], opened: list[Account], close: Callable[[list[Finding]], list[Account]],
+def _accounted_json(findings: list[Finding], opened: list[OpenAccount],
+                    close: Callable[[list[Finding]], list[Account]],
                     keep: Callable[[list[Finding]], list[Finding]] = list) -> Response:
     """The findings with the check's accounts closed; without accounts in the request, the findings alone. Accounts
     that are not this check's, or that do not fit what it was sent, are refused with no findings. ``keep``: the check's cap on its list (only with

@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from collections import Counter
 
-from zbm_schema.account import Account, opened
+from zbm_schema.account import OpenAccount, opened
 
 from .order_view import CONFLICT_REASON, DUPLICATE_REASON, OrderView
 from .payments import CHECKED_STATES
@@ -30,7 +30,7 @@ STACKED_WORDS = {
 }
 
 
-def stacked(view: OrderView, excluded: dict, cut_by: str | None) -> list[Account]:
+def stacked(view: OrderView, excluded: dict, cut_by: str | None) -> list[OpenAccount]:
     left: Counter = Counter()
     for reason, n in excluded.items():
         if reason != DUPLICATE_REASON:              # an extra copy of an order that was judged is no order left out
@@ -38,7 +38,7 @@ def stacked(view: OrderView, excluded: dict, cut_by: str | None) -> list[Account
     return [opened("stacked_codes", read=len(view.orders) + len(view.conflicted), left_out=left, cut_by=cut_by)]
 
 
-def unpaid(view: OrderView, records: list, cut_by: str | None) -> list[Account]:
+def unpaid(view: OrderView, records: list, cut_by: str | None) -> list[OpenAccount]:
     """Every order read is judged: a paid one is one whose payment came in. Left out here: what has no usable state."""
     kept = {r.order_id.removeprefix("shopify-order-") for r in records}
     left = Counter({"copies_disagree": len(view.conflicted)})
@@ -55,7 +55,7 @@ def unpaid(view: OrderView, records: list, cut_by: str | None) -> list[Account]:
     return [opened("unpaid_orders", read=len(view.orders) + len(view.conflicted), left_out=left, cut_by=cut_by)]
 
 
-def flows(counts: dict) -> list[Account]:
+def flows(counts: dict) -> list[OpenAccount]:
     bad = counts["menu_items_bad_id"]
     links = {"read": counts["menu_items_read"] + bad, "left_out": {"link_unreadable": bad},
              "cut_by": counts["menus_truncated_by"] or ("max_items" if counts["menu_items_capped"] else None)}

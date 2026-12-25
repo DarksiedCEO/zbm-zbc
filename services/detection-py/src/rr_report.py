@@ -569,10 +569,10 @@ def scan_accounts(scan: dict) -> dict[str, Account]:
     try:
         given = [Account.model_validate_json(json.dumps(a)) for a in raw]
     except ValidationError:
-        raise ReportInputError("an account of a check is not readable") from None
+        raise ReportInputError("an account of a check is not readable, or nobody closed it") from None
     out = {a.question: a for a in given}
-    if len(out) != len(given) or not all(a.closed for a in given):
-        raise ReportInputError("a check's account is missing its end, or is there twice")
+    if len(out) != len(given):
+        raise ReportInputError("a check's account is there twice")
     for question, spec in QUESTIONS.items():
         if (spec.check in ran) != (question in out):
             raise ReportInputError("the accounts are not those of the checks that ran")

@@ -168,6 +168,10 @@ _MARK_RUN = re.compile(f"({_MARKS}{{4}}){_MARKS}+")        # at most four marks 
 _HIDDEN = frozenset({"Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp"})
 
 
+def _order_numbers(ids: list[str]) -> str:
+    return ", ".join(re.sub("^shopify-order-(?=[0-9]+$)", "", i) for i in ids)
+
+
 def _t(value: object, limit: int = MAX_TEXT_CHARS) -> str:
     """Text for the inside of an element: made visible, bounded, escaped."""
     s = _MARK_RUN.sub(r"\1", str(value))
@@ -217,6 +221,7 @@ _UNBUYABLE = re.compile(r"Product ([a-z0-9-]+) is (live on the Online Store|link
 _FREE = re.compile(r"Variant [a-z0-9-]+ of product ([a-z0-9-]+) is available for sale at \$0\.00: .*")
 _PLACED = re.compile(r"\(placed ([0-9]{4}-[0-9]{2}-[0-9]{2}) UTC, [0-9]+ days before the store read\)")
 _PAID_TOO = re.compile(r"a paid order of the same items placed ([0-9]{4}-[0-9]{2}-[0-9]{2}) UTC was matched")
+_ALSO_UNPAID = re.compile(r" Also unpaid, with the same items: ([0-9]+(?:, [0-9]+)*)\.")
 _LINK_STATE = (("is DRAFT:", "is still a draft"), ("is ARCHIVED:", "is archived"),
                ("is not published to the Online Store:", "is not published to your online store"))
 _PAYMENT_TEXT = {
@@ -272,6 +277,9 @@ def _told_payment(cause: str, method: str) -> str | None:
         return None
     out = [f"Ordered {_day(placed.group(1) + 'T00:00:00Z')}.", known]
     out += [v for k, v in _PAYMENT_NOTE.items() if method.startswith(k)]
+    more = _ALSO_UNPAID.search(cause)
+    if more:
+        out.append(f"Also unpaid, with the same items: {more[1]}.")
     paid = _PAID_TOO.search(cause)
     if paid:
         out.append(f"The same items were paid for in an order of {_day(paid.group(1) + 'T00:00:00Z')}, so check "
@@ -630,7 +638,8 @@ def _render(rep: dict, methods: dict[str, str], methodologies: dict[str, list[st
                f'{_n(rep["ledger"]["scan_events"], "entry", "entries")} on our tamper-evident record, checked and '
                "unbroken.</p></section>")
 
-    if found:
+    later = [i for a in accounts.values() for i in a.paid_later]
+    if found or later:
         out.append("<section><h2>Full list</h2><p>With Shopify's own number and in the check's own words.</p>")
         for g, share in zip(groups, shares):
             shown = g.rows[:share]
@@ -642,6 +651,10 @@ def _render(rep: dict, methods: dict[str, str], methodologies: dict[str, list[st
                 out.append(f"<p><strong>{_n(len(g.rows) - len(shown), 'more line is', 'more lines are')} not shown, "
                            "to keep this report readable.</strong> The amounts above include them. Ask us for the "
                            "complete list.</p>")
+        if later:
+            out.append(f"<h3>Unpaid orders with a later paid order ({len(later):,})</h3><p>We do not list these as "
+                       "findings, because a later paid order has the same items. It may be the same buyer, or another "
+                       f'one, so check them.</p><p class="small">{_t(_order_numbers(later), 10**6)}</p>')
         out.append("</section>")
 
     title = ("Sample: " if sample else "") + "Store audit"

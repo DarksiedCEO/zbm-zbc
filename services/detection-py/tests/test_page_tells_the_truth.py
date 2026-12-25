@@ -10,8 +10,8 @@ import re
 import pytest
 
 import rr_report_html
-from _audit_world import (DEAD, STACKED, UNPAID_T, Link, Made, Page, World, catalog, expected_dead, expected_stacked,
-                          expected_unpaid, nodes, random_world)
+from _audit_world import (DEAD, MIN_AGE, STACKED, UNPAID, UNPAID_T, Link, Made, Page, World, _seen, catalog,
+                          expected_dead, expected_stacked, expected_unpaid, nodes, random_world)
 from _report_html_fx import AT, make_scan
 
 
@@ -57,6 +57,16 @@ def check_all(w: World, tmp_path, monkeypatch) -> Page:
     check(page, STACKED, expected_stacked(w), "order")
     check(page, UNPAID_T, expected_unpaid(w), "order")
     check(page, DEAD, expected_dead(w), "menu link")
+    want, line = expected_unpaid(w), page.checks[UNPAID_T]
+    assert ("shown as" in line) == (want.groups < want.found)
+    if want.groups < want.found:
+        assert f"Found {want.found}, shown as {want.groups} group{'' if want.groups == 1 else 's'}." in line
+    full = page.text.rpartition("Full list")[2]
+    for o in _seen(w):                               # H1: no unpaid order vanishes, each one is there by its number
+        if o.state in UNPAID and not (o.test or o.cancelled or o.copy) and o.age >= MIN_AGE[o.state]:
+            assert re.search(rf"\b{5000 + o.n}\b", full), o
+    later = full.partition("Unpaid orders with a later paid order")[2]
+    assert {int(n) - 5000 for n in re.findall(r"\b5[0-9]{3}\b", later)} == set(want.named)
     return page
 
 
@@ -81,7 +91,6 @@ CASES = {
 
 
 LATER = pytest.mark.xfail(strict=True, reason="PLAN-2 step 3: updatedAt is not asked of Shopify yet, so it is left out")
-GROUPS = pytest.mark.xfail(strict=True, reason="PLAN-2 step 2: groups of unpaid orders have no end yet")
 
 
 @pytest.mark.parametrize("name", [pytest.param(n, marks=LATER) if "later copy" in n else n for n in CASES])
@@ -89,7 +98,7 @@ def test_the_page_says_what_the_store_holds(name, tmp_path, monkeypatch):
     check_all(CASES[name], tmp_path, monkeypatch)
 
 
-@pytest.mark.parametrize("seed", range(12))
+@pytest.mark.parametrize("seed", range(40))
 def test_any_made_up_store(seed, tmp_path, monkeypatch):
     check_all(random_world(seed), tmp_path, monkeypatch)
 
@@ -106,7 +115,6 @@ def test_l2_with_both_switched_off_there_is_no_page(tmp_path, monkeypatch):
         page_of(World((Made(1, 1),)), tmp_path, monkeypatch, payments=False, catalog_reads=False)
 
 
-@GROUPS
 def test_l6_the_page_names_every_unpaid_order(tmp_path, monkeypatch):
     w = CASES["L6 twenty unpaid orders of one product"]
     page = page_of(w, tmp_path, monkeypatch)

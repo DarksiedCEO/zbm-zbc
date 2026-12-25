@@ -22,37 +22,54 @@ SRC = Path(__file__).resolve().parents[1] / "src"
 CONTRACT = Path(__file__).resolve().parents[3] / "docs" / "rr" / "contracts" / "check-account.md"
 
 
+OPEN = {"question": "stacked_codes", "read": 5, "looked_at": 5}
+CLOSED = {**OPEN, "paid_later": [], "found": 1, "listed": 1}
+
+
 @pytest.mark.parametrize("bad", [
     dict(looked_at=4), dict(looked_at=6), dict(looked_at=-1), dict(read=True), dict(read=5.0), dict(question="other"),
     dict(left_out=[{"word": "nobody_knows", "n": 1}], looked_at=4), dict(left_out=[{"word": "cancelled", "n": 0}]),
     dict(left_out=[{"word": "cancelled", "n": 1}] * 2, looked_at=3),
     dict(left_out=[{"word": "test_order", "n": 1}, {"word": "cancelled", "n": 1}], looked_at=3),
-    dict(left_out=[{"word": "too_new_approved", "n": 1}], looked_at=4), dict(cut_by="tired"), dict(found=1),
-    dict(listed=1), dict(found=1, listed=2), dict(extra=1),
-    dict(read=0, looked_at=0, found=1, listed=1)])
+    dict(left_out=[{"word": "too_new_approved", "n": 1}], looked_at=4), dict(cut_by="tired"), dict(extra=1)])
 def test_an_account_that_does_not_add_up_cannot_be_built(bad):
-    good = {"question": "stacked_codes", "read": 5, "looked_at": 5}
-    A.Account.model_validate(good)
+    for model, good in ((A.OpenAccount, OPEN), (A.Account, CLOSED)):
+        model.model_validate(good)
+        with pytest.raises(ValidationError):
+            model.model_validate({**good, **bad})
+
+
+@pytest.mark.parametrize("bad", [
+    dict(found=None), dict(listed=None), dict(listed=2), dict(read=0, looked_at=0), dict(paid_later=["o1"]),
+    dict(left_out=[{"word": "paid_later", "n": 1}], looked_at=4),
+    dict(left_out=[{"word": "paid_later", "n": 2}], looked_at=3, paid_later=["o1", "o1"])])
+def test_a_closed_account_that_does_not_fit_cannot_be_built(bad):
     with pytest.raises(ValidationError):
-        A.Account.model_validate({**good, **bad})
+        A.Account.model_validate({**CLOSED, **bad})
 
 
-def test_leaving_out_and_closing_check_again():
+def test_a_finished_account_is_no_open_one():
+    for more in ({"found": 0}, {"listed": 0}, {"paid_later": []}):
+        with pytest.raises(ValidationError):
+            A.OpenAccount.model_validate({**OPEN, **more})
+
+
+def test_closing_takes_out_what_the_check_left_out():
     a = A.opened("unpaid_orders", read=10, left_out={"cancelled": 2, "test_order": 0})
-    assert (a.looked_at, a.closed, [x.word for x in a.left_out]) == (8, False, ["cancelled"])
-    b = a.leave_out({"too_new_approved": 3, "cancelled": 1}, rules={"approved_min_days": 3}).close(found=2, listed=1)
+    assert (a.looked_at, [x.word for x in a.left_out]) == (8, ["cancelled"])
+    b = a.close({"too_new_approved": 3, "cancelled": 1}, rules={"approved_min_days": 3}, found=2, listed=1)
     assert (b.looked_at, b.found, b.listed) == (4, 2, 1)
     assert b.reasons() == [("Cancelled orders", 3),
                            ("Too new to judge, because the payment was approved less than 3 days before our check", 3)]
     with pytest.raises(ValidationError):
-        a.leave_out({"cancelled": 9})
+        a.close({"cancelled": 9}, found=0)
 
 
 @pytest.mark.parametrize("read, looked, cut, enough", [(100, 90, None, True), (100, 89, None, False),
                                                        (100, 100, "max_orders", False), (0, 0, None, False)])
 def test_ninety_percent_and_a_whole_read_are_enough(read, looked, cut, enough):
     left = {"cancelled": read - looked}
-    assert A.opened("stacked_codes", read=read, left_out=left, cut_by=cut).enough is enough
+    assert A.opened("stacked_codes", read=read, left_out=left, cut_by=cut).close(found=0).enough is enough
 
 
 def test_every_sentence_is_fit_for_the_page():

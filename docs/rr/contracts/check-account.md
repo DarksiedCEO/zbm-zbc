@@ -5,10 +5,11 @@ Owner: `services/detection-py/src/zbm_schema/account.py`. Tests: `tests/test_che
 Written Dec 24 2026 after red team round 2 (L1 to L5, L10, L15): the page said "found nothing wrong" of orders nobody
 had looked at, because findings travel and the work behind them did not.
 
-`{question, read, looked_at, left_out: [{word, n}], rules: [{word, value}], cut_by, found, listed}`
+`{question, read, looked_at, left_out: [{word, n}], rules: [{word, value}], cut_by, paid_later, found, listed}`
 
 - `read = looked_at + everything left out`. An account that breaks this cannot be built, by anyone.
 - `found` counts in the unit of the question (unpaid orders, not groups); `listed` is the number of findings.
+- `paid_later`: the ids of the orders left out under that word, all of them, so the page can name each.
 - `cut_by`: the read ended before the end of the store. How much lies beyond is unknown.
 
 | step | who | what |
@@ -22,6 +23,8 @@ had looked at, because findings travel and the work behind them did not.
 The page: nothing judged = "Could not check". Nothing found with less than 90 % judged, or a cut read = "This is not an
 all-clear". Only when all six questions are above that does it say "a real result". `X-Report-Complete: yes | partly |
 no` says the same for the person who releases the report.
+
+The open form (`OpenAccount`) has no `paid_later`, `found` or `listed`, so a request cannot carry a finished account.
 
 ## Questions
 

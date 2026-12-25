@@ -50,12 +50,14 @@ from zbm_schema import (
     LeakCategory,
     new_finding,
 )
-from zbm_schema.account import RULE_OF, Account
+from zbm_schema.account import RULE_OF, Account, OpenAccount
 from zbm_schema.limits import CAUSE_DESCRIPTION_MAX_CHARS
 from zbm_schema.payments import (MIN_INTENT_WINDOW_DAYS, UNKNOWN_ITEM_KEY, FailedPaymentRules, OrderPaymentState,
                                  PaymentState)
 
 AGENT_ID = "failed-payments-v1"
+GROUP_DAYS = timedelta(days=7)            # a group of unpaid orders ends this long after its first one,
+GROUP_ORDERS = 10                         # or with this many (coordinator, H1): it stands for one buyer, not a store
 CUSTOMER_NOT_COLLECTED = "not-collected"  # the store connector collects no customer (ADR 0020 section 6)
 DEFAULT_RULES = FailedPaymentRules()
 
@@ -181,9 +183,10 @@ def _capturable(p: OrderPaymentState, as_of: datetime, rules: FailedPaymentRules
             and _due(p, as_of, rules) and _observed_window_open(p, as_of, rules))
 
 
-def _intents(payments: list[OrderPaymentState], window: timedelta) -> list[list[OrderPaymentState]]:
-    """Same ``items_key``, time-sorted, each attempt within ``window`` of the previous one: one purchase intent.
-    A record without an items key is an intent of its own. Chaining merges a retry sequence, never splits it."""
+def _intents(payments: list[OrderPaymentState]) -> list[list[OrderPaymentState]]:
+    """Same ``items_key``, time-sorted: one purchase intent, up to GROUP_DAYS after its FIRST attempt and GROUP_ORDERS
+    attempts. A record without an items key is an intent of its own. Until Dec 24 2026 each attempt was measured from
+    the one before it, so the orders of a store with one product were one endless purchase (L6)."""
     by_key: dict[str, list[OrderPaymentState]] = defaultdict(list)
     intents: list[list[OrderPaymentState]] = []
     for p in payments:
@@ -195,7 +198,7 @@ def _intents(payments: list[OrderPaymentState], window: timedelta) -> list[list[
         group.sort(key=_order_key)
         chain = [group[0]]
         for p in group[1:]:
-            if p.placed_at - chain[-1].placed_at <= window:
+            if p.placed_at - chain[0].placed_at <= GROUP_DAYS and len(chain) < GROUP_ORDERS:
                 chain.append(p)
             else:
                 intents.append(chain)
@@ -213,6 +216,7 @@ class _Pick:
     capturable: bool              # rep is a capturable authorization with an exact amount (it orders the attempts)
     open_auths: int              # uncaptured authorizations in the intent not completed by a paid order (any age)
     completed: int               # attempts of the intent a paid order completed
+    settled: list[OrderPaymentState]    # those attempts (the account names them, not this finding)
     maybe_paid: bool = False     # AEGIS r3 F2: an order in which money moved may share an item, inside the window
     same_cart_as: str | None = None   # an earlier intent with a figure that may be the same cart (review item)
 
@@ -232,7 +236,9 @@ def _pick(members: list[OrderPaymentState], as_of: datetime, rules: FailedPaymen
         rep = max(due, key=_order_key)
     return _Pick(rep=rep, members=members, capturable=bool(capturable),
                  open_auths=sum(1 for m in open_ if m.financial_status == PaymentState.AUTHORIZED),
-                 completed=len(members) - len(open_), maybe_paid=any(_maybe_paid(m, window) for m in members))
+                 completed=len(members) - len(open_),
+                 settled=[m for m in members if _completed(m, window)],
+                 maybe_paid=any(_maybe_paid(m, window) for m in members))
 
 
 def _mark_same_cart(picks: list[_Pick]) -> None:
@@ -271,12 +277,14 @@ def _ids(ids: list[str], shown: int) -> str:
     return f"{text} and {rest} more" if text and rest else text or f"{rest} orders"
 
 
-def _intent_text(pick: _Pick, *, shown: int = 2) -> str:
-    """What the finding says about the rest of its purchase intent (the evidence)."""
-    others = [m.order_id for m in reversed(pick.members) if m is not pick.rep]
+def _intent_text(pick: _Pick, *, shown: int = GROUP_ORDERS) -> str:
+    """What the finding says about the rest of its purchase intent (the evidence). Every unpaid order of the group is
+    named by its number, so none of them is only counted (H1)."""
+    others = [m.order_id.removeprefix("shopify-order-") for m in reversed(pick.members)
+              if m is not pick.rep and m not in pick.settled]
     text = ""
     if others:
-        text += f" Other attempts with the same items, not reported separately: {_ids(others, shown)}."
+        text += f" Also unpaid, with the same items: {_ids(others, shown)}."
     if pick.open_auths > 1:
         note = OPEN_AUTHS_NOTE_CUSTOMER if pick.rep.customer_compared else OPEN_AUTHS_NOTE
         text += f" {pick.open_auths} uncaptured authorizations, {note}"
@@ -370,21 +378,24 @@ def _finding(pick: _Pick, *, client_id: str, as_of: datetime, rules: FailedPayme
     )
 
 
-def close_account(account: Account, payments: list[OrderPaymentState], findings: list[Finding], *, as_of: datetime,
-                  rules: FailedPaymentRules = DEFAULT_RULES) -> Account:
+def close_account(account: OpenAccount, payments: list[OrderPaymentState], findings: list[Finding], *,
+                  as_of: datetime, rules: FailedPaymentRules = DEFAULT_RULES) -> Account:
     """The check's account, closed. ``found`` counts ORDERS (every unpaid one that is old enough and that no later paid
     order may have settled), ``listed`` the findings, each of which can stand for several of them."""
     window = intent_window(rules)
     left: Counter = Counter()
+    settled = [p.order_id for p in payments if _completed(p, window)]
+    left["paid_later"] = len(settled)
     for p in payments:
         if _completed(p, window):
-            left["paid_later"] += 1
-        elif not _due(p, as_of, rules):
+            continue
+        if not _due(p, as_of, rules):
             left["too_new_approved" if p.financial_status == PaymentState.AUTHORIZED else "too_new_waiting"] += 1
     ages = {"approved_min_days": rules.authorized_min_age_days,
             "waiting_min_days": max(rules.pending_min_age_days, rules.reorder_window_days)}
     named = {RULE_OF[w]: ages[RULE_OF[w]] for w in left if w in RULE_OF}
-    return account.leave_out(left, rules=named).close(found=len(payments) - sum(left.values()), listed=len(findings))
+    return account.close(left, found=len(payments) - sum(left.values()), listed=len(findings), rules=named,
+                         paid_later=settled)
 
 
 def detect(payments: list[OrderPaymentState], *, client_id: str, as_of: datetime,
@@ -394,7 +405,7 @@ def detect(payments: list[OrderPaymentState], *, client_id: str, as_of: datetime
     if as_of.tzinfo is None or as_of.utcoffset() is None:
         raise ValueError("as_of must be timezone-aware")
     window = intent_window(rules)
-    picks = [pick for intent in _intents(payments, window)
+    picks = [pick for intent in _intents(payments)
              if (pick := _pick(intent, as_of, rules, window)) is not None]
     _mark_same_cart(picks)
     position: dict[str, int] = {}

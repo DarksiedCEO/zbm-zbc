@@ -124,6 +124,7 @@ class Want:
     left: Counter
     cut: bool = False
     groups: int = 0
+    named: frozenset = frozenset()          # unpaid orders with a later paid one
 
 
 def _seen(w: World) -> list[Made]:
@@ -179,15 +180,19 @@ def expected_unpaid(w: World) -> Want:
         looked += 1
         if r.state in UNPAID:
             open_.append(r)
-    groups, start = 0, {}
-    for o in sorted(open_, key=lambda o: -o.age):
-        first, size = start.get(o.item, (None, 0)) if o.item else (None, 0)
-        if first is not None and first - o.age <= 7 and size < 10:
-            start[o.item] = (first, size + 1)
-        else:
-            groups += 1
-            start[o.item] = (o.age, 1)
-    return Want(len(seen), looked, len(open_), left, cut=len(seen) < len(w.orders), groups=groups)
+    # a group: unpaid orders with the same item, up to 7 days after the first and 10 orders; it is told when one of its
+    # orders is listed
+    told, start, listed = set(), {}, {o.n for o in open_}
+    tries = [o for o in seen if o.state in UNPAID and not (o.test or o.cancelled or o.copy == "undated_refunded")]
+    for o in sorted(tries, key=lambda o: (-o.age, o.n)):
+        name, first, size = start.get(o.item, (None, 0, 0)) if o.item else (None, 0, 0)
+        if name is None or round(first - o.age, 6) > 7 or size == 10:
+            name, first, size = o.n, o.age, 0
+        start[o.item] = (name, first, size + 1)
+        if o.n in listed:
+            told.add(name)
+    return Want(len(seen), looked, len(open_), left, cut=len(seen) < len(w.orders), groups=len(told),
+                named=frozenset(settled))
 
 
 def expected_dead(w: World) -> Want:

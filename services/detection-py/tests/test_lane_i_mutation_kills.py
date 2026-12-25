@@ -21,6 +21,7 @@ Survivors argued EQUIVALENT (no test can kill them; the reason is in the report 
 
 from __future__ import annotations
 
+import re
 import json
 import random
 from datetime import datetime, timedelta
@@ -175,8 +176,7 @@ def test_mut_i_03_one_authorization_among_other_attempts_names_them_but_counts_n
     (f,) = findings
     assert f["entity_id"] == "shopify-order-5001"
     assert f["cause_description"].endswith(
-        "no money has moved. Other attempts with the same items, not reported separately: "
-        "shopify-order-5002.")
+        "no money has moved. Also unpaid, with the same items: 5002.")
     assert "uncaptured authorizations" not in f["cause_description"]
 
 
@@ -209,12 +209,12 @@ KA, KB, SKU = "a" * 24, "b" * 24, "c" * 24
 BIG = "999999999999999.99"
 
 
-def _long_intent(*, earlier_id_len: int, n_open: int = 99, n_done: int = 895) -> list[dict]:
+def _long_intent(*, earlier_id_len: int, n_open: int = 3, n_done: int = 4) -> list[dict]:
     """Hand-built records (as a snapshot carries them) for the longest cause the check can write: intent A (one
     capturable authorization, sku S) starts first; intent B (sku S, other items) has a capturable authorization at
     MAX_MONEY (the representative), ``n_open`` smaller open authorizations, ``n_done`` authorizations completed by a
     paid order, and two newer pending attempts with 64-character ids (the two ids the long form names). The length
-    of A's id tunes the long form to an exact character count. 998 records: under the 1000-row route limit."""
+    of A's id tunes the long form to an exact character count. Ten attempts: the most a group holds (round 2)."""
     t0 = NOW - timedelta(days=5)
 
     def rec(oid: str, at: datetime, status: str = "authorized", amount: str | None = "1.00", key: str = KB,
@@ -257,12 +257,11 @@ def test_mut_i_05_a_cause_of_exactly_the_limit_keeps_the_long_form_with_the_orde
     (f,) = [f for f in findings if f["entity_id"] == "rep"]
     text = f["cause_description"]
     assert len(text) == fp.CAUSE_DESCRIPTION_MAX_CHARS
-    assert ("Other attempts with the same items, not reported separately: " + "N" + "1" * 63 + ", " + "M" + "2" * 63
-            + " and 994 more.") in text
+    assert f"Also unpaid, with the same items: N{'1' * 63}, M{'2' * 63}, x1, x2, x3." in text
     assert f"May be the same cart as A{'0' * 63} (shares an item)." in text
-    assert ("100 uncaptured authorizations, possibly different customers (no customer is read); reported "
+    assert ("4 uncaptured authorizations, possibly different customers (no customer is read); reported "
             "as one purchase.") in text
-    assert "A paid order of the same items completed 895 attempt(s) of this purchase" in text
+    assert "A paid order of the same items completed 4 attempt(s) of this purchase" in text
     assert (kind(f), f["methodology_id"]) == ("lowered", "fp_auth_maybe_paid")
     _check(findings)
 
@@ -273,7 +272,7 @@ def test_mut_i_06_one_character_over_the_limit_gives_the_short_form_with_counts_
     (f,) = [f for f in findings if f["entity_id"] == "rep"]
     text = f["cause_description"]
     assert len(text) < fp.CAUSE_DESCRIPTION_MAX_CHARS
-    assert " Other attempts with the same items, not reported separately: 996 orders." in text
+    assert " Also unpaid, with the same items: 5 orders." in text
     assert "May be the same cart as an earlier purchase (shares an item)." in text
     assert "N111" not in text and "M222" not in text and "A000" not in text and "x1" not in text
     assert "; reported as one purchase." in text
@@ -478,3 +477,16 @@ def test_the_report_row_counts_every_open_authorization_and_adds_no_money(client
     _, findings, row = run(client, tmp_path, monkeypatch, orders)
     assert [kind(f) for f in findings] == ["open", "open"]
     assert no_figure_in(row) and row["findings"] == row["findings_without_figure"] == 2
+
+
+def test_shopifys_own_order_numbers_always_fit_so_every_order_of_a_group_is_named(client):
+    """H1: the short form names nobody, so it must never be reached with real ids (up to 20 digits)."""
+    recs = _long_intent(earlier_id_len=64, n_open=7, n_done=0)
+    for k, r in enumerate(recs):
+        r["order_id"] = f"shopify-order-{9 * 10**19 + k}"
+        r["customer_compared"] = True
+    findings = _detect(client, recs)
+    text = max((f["cause_description"] for f in findings), key=len)
+    assert len(re.findall(r"9[0-9]{19}", text)) == 10      # 9 more, and A
+    assert len(text) < fp.CAUSE_DESCRIPTION_MAX_CHARS
+    _check(findings)

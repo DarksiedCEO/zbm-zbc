@@ -22,7 +22,7 @@ from __future__ import annotations
 from collections import Counter
 
 from zbm_schema import CauseCertainty, EntityType, EvidenceClass, Finding, LeakCategory, new_finding
-from zbm_schema.account import Account, by_question
+from zbm_schema.account import Account, OpenAccount, by_question
 from zbm_schema.catalog import CatalogMenuItem, CatalogProduct, StoreCatalog
 
 AGENT_ID = "broken-store-flows-v1"
@@ -194,7 +194,7 @@ def _not_judged_product(p: CatalogProduct, seen: bool, answered: bool) -> str | 
     return "many_versions" if not p.variants_complete else "no_versions" if not p.variants else None
 
 
-def close_accounts(catalog: StoreCatalog, findings: list[Finding], opened: list[Account]) -> list[Account]:
+def close_accounts(catalog: StoreCatalog, findings: list[Finding], opened: list[OpenAccount]) -> list[Account]:
     """The four accounts of the check, closed. ``opened``: what the store reader opened, one for each question."""
     products = {p.product_id: p for p in catalog.products}
     collections = {c.collection_id: c for c in catalog.collections}
@@ -215,5 +215,5 @@ def close_accounts(catalog: StoreCatalog, findings: list[Finding], opened: list[
             raise ValueError("the account does not belong to this catalog")
         n = sum(f.methodology_id == method for f in findings)
         left = Counter(w for w in why[question] if w)
-        out.append(accounts[question].leave_out(left).close(found=n, listed=min(n, MAX_LISTED)))
+        out.append(accounts[question].close(left, found=n, listed=min(n, MAX_LISTED)))
     return out

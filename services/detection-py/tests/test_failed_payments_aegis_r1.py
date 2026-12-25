@@ -108,7 +108,7 @@ def test_p3_c1_two_uncaptured_authorizations_of_one_cart_count_once(client, tmp_
     # AEGIS r2: roles no longer carry position; the cause names the other attempt and the authorization count.
     assert roles(snap) == {"shopify-order-5002": "open", "shopify-order-5001": "open"}
     assert "2 uncaptured authorizations, possibly different customers" in findings[0]["cause_description"]
-    assert "shopify-order-5001" in findings[0]["cause_description"]
+    assert "Also unpaid, with the same items: 5001." in findings[0]["cause_description"]
 
 
 def test_p3_c1_exact_probe_ages_give_one_finding_and_no_double_count(client, tmp_path, monkeypatch):
@@ -144,12 +144,14 @@ def test_a_too_young_later_attempt_never_hides_a_capturable_one(client, tmp_path
     assert summary(findings) == [("shopify-order-5001", "open")]
 
 
-def test_attempts_chain_through_the_window_and_split_past_it(client, tmp_path, monkeypatch):
+def test_a_group_ends_seven_days_after_its_first_attempt(client, tmp_path, monkeypatch):
+    """Until round 2 each attempt was measured from the one before it, without an end (L6)."""
     chained = [order(1, lines=CART, status="EXPIRED", created=d(20)),
                order(2, lines=CART, status="VOIDED", created=d(13)),           # exactly 7 days later: same intent
-               order(3, lines=CART, status="AUTHORIZED", created=d(6))]        # 7 days later again: same intent
+               order(3, lines=CART, status="AUTHORIZED", created=d(6))]        # 14 days after the first: a new group
     _, findings, _ = run(client, tmp_path, monkeypatch, chained)
-    assert summary(findings) == [("shopify-order-5003", "open")]
+    assert summary(findings) == [("shopify-order-5002", "none"), ("shopify-order-5003", "open")]
+    assert ["same items: 5001." in f["cause_description"] for f in findings].count(True) == 1
     split = [order(1, lines=CART, status="AUTHORIZED", created=d(6, seconds=1)),
              order(2, lines=CART, status="AUTHORIZED", created=d(13, seconds=2))]   # 7 days + 1 s apart: two
     _, findings, row = run(client, tmp_path, monkeypatch, split)

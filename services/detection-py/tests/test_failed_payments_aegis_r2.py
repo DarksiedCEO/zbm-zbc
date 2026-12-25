@@ -108,7 +108,7 @@ def test_u4_a_later_uncapturable_attempt_never_hides_the_capturable_authorizatio
     _, findings, row = run(client, tmp_path, monkeypatch, orders)
     assert summary(findings) == [("shopify-order-5001", "open")]
     assert no_figure_in(row)
-    assert "shopify-order-5002" in findings[0]["cause_description"]          # the other attempt is evidence
+    assert "same items: 5002." in findings[0]["cause_description"]          # the other attempt is evidence
 
 
 def test_u3_a_too_young_later_authorization_never_hides_the_due_one(client, tmp_path, monkeypatch):
@@ -155,7 +155,7 @@ def test_p7_time_sweep_the_authorization_has_a_figure_in_every_scan_it_is_captur
             with_figure.append(k)
         if -4 <= k <= 4:          # 5001 is capturable: its intent shows the figure, on it or naming it as evidence
             (f,) = [f for f in findings if kind(f) == "open"]
-            assert f["entity_id"] == "shopify-order-5001" or "shopify-order-5001" in f["cause_description"], (name, k)
+            assert f["entity_id"] == "shopify-order-5001" or "same items: 5001" in f["cause_description"], (name, k)
     if name == "U3":                                           # 5002 (created NOW - 1 d) is capturable to NOW + 6 d
         assert with_figure == list(range(-4, 13)), with_figure
     else:
@@ -313,7 +313,9 @@ def test_o1_o2_o6_one_cart_never_shows_more_than_one_figure(client, tmp_path, mo
     }
     for name, orders in cases.items():
         _, findings, row = run(client, tmp_path / name, monkeypatch, orders)
-        assert no_figure_in(row) and [kind(f) for f in findings] == ["open"], name
+        # O2 runs over 18 days: two groups since round 2 (a group ends 7 days after its first attempt)
+        want = ["open", "none"] if name == "O2" else ["open"]
+        assert no_figure_in(row) and [kind(f) for f in findings] == want, name
 
 
 def test_o5_partial_capture_latest_gives_no_figure(client, tmp_path, monkeypatch):

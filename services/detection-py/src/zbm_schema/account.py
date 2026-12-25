@@ -19,6 +19,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from .limits import Id
 from .money import ExactInt
 
 MAX_COUNT = 10**6
@@ -75,6 +76,8 @@ WORDS: dict[str, str] = {
     "many_versions": "Products with more versions than we read",
     "no_versions": "Products that came without any version",
 }
+NAMED = "paid_later"         # the word whose orders are named one by one, not only counted (H1)
+MAX_NAMED = 1000             # the most orders one read holds
 RULE_OF = {"too_new_approved": "approved_min_days", "too_new_waiting": "waiting_min_days"}
 # why a read ended before the end of the store -> the sentence
 CUTS: dict[str, str] = {
@@ -100,10 +103,9 @@ class Rule(BaseModel):
     value: ExactInt = Field(ge=0, le=MAX_COUNT)
 
 
-class Account(BaseModel):
-    """One question's account. ``found`` and ``listed`` are set when the check closes it: everything it found, in the
-    unit of the question, and how many findings are in its answer (a finding can hold several orders; what is over the
-    check's cap is found and not listed)."""
+class OpenAccount(BaseModel):
+    """One question's account as the store reader opens it, and as a check is sent it: what was read, what was left out
+    so far. It has no room for what only a check can say, so a request cannot carry a finished one."""
 
     model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
 
@@ -113,11 +115,9 @@ class Account(BaseModel):
     left_out: list[LeftOut] = Field(default_factory=list, max_length=len(WORDS))
     rules: list[Rule] = Field(default_factory=list, max_length=len(RULE_OF))
     cut_by: Literal[tuple(CUTS)] | None = None
-    found: ExactInt | None = Field(default=None, ge=0, le=MAX_COUNT)
-    listed: ExactInt | None = Field(default=None, ge=0, le=MAX_COUNT)
 
     @model_validator(mode="after")
-    def _adds_up(self) -> "Account":
+    def _adds_up(self):
         words, rules = [x.word for x in self.left_out], [r.word for r in self.rules]
         if words != sorted(set(words)) or rules != sorted(set(rules)):
             raise ValueError("each word once, in order")
@@ -125,39 +125,43 @@ class Account(BaseModel):
             raise ValueError("read is not looked_at and what was left out")
         if any(RULE_OF[w] not in rules for w in words if w in RULE_OF):
             raise ValueError("a reason that names a rule needs the rule")
-        if (self.found is None) != (self.listed is None):
-            raise ValueError("found and listed are set together")
-        if self.found is not None and self.listed > self.found:
+        return self
+
+    def close(self, left_out: Mapping[str, int] | None = None, *, found: int, listed: int | None = None,
+              rules: Mapping[str, int] | None = None, paid_later: Iterable[str] = ()) -> "Account":
+        """The check's last word. ``left_out``: what it could not judge, taken out of what was looked at (0 counts
+        dropped); ``rules`` and ``paid_later`` (order ids) go with their words."""
+        left = _merged(self.left_out, left_out)
+        kept = {**{r.word: r.value for r in self.rules}, **(rules or {})}
+        return Account.model_validate({
+            **self.model_dump(), "left_out": left, "looked_at": self.read - sum(x["n"] for x in left),
+            "rules": [{"word": w, "value": v} for w, v in sorted(kept.items())], "paid_later": list(paid_later),
+            "found": found, "listed": found if listed is None else listed})
+
+
+class Account(OpenAccount):
+    """The account a check has closed. ``found``: everything it found, in the unit of the question; ``listed``: how
+    many findings are in its answer (one can hold several orders; what is over the check's cap is found, not listed)."""
+
+    paid_later: list[Id] = Field(max_length=MAX_NAMED)          # the orders left out under NAMED
+    found: ExactInt = Field(ge=0, le=MAX_COUNT)
+    listed: ExactInt = Field(ge=0, le=MAX_COUNT)
+
+    @model_validator(mode="after")
+    def _fits(self):
+        settled = sum(x.n for x in self.left_out if x.word == NAMED)
+        if len(self.paid_later) != settled or len(set(self.paid_later)) != settled:
+            raise ValueError("the orders with a later paid order are all named, once")
+        if self.listed > self.found:
             raise ValueError("more listed than found")
         if self.found and not self.looked_at:
             raise ValueError("found something without looking at anything")
         return self
 
     @property
-    def closed(self) -> bool:
-        return self.found is not None
-
-    @property
     def enough(self) -> bool:
         """Enough was judged, and the read went to the end: "nothing found" may stand without a warning."""
         return bool(self.looked_at) and self.cut_by is None and self.looked_at * 100 >= ENOUGH * self.read
-
-    def leave_out(self, more: Mapping[str, int], *, rules: Mapping[str, int] | None = None) -> "Account":
-        """The account with ``more`` taken out of what was looked at (0 counts dropped)."""
-        left = {x.word: x.n for x in self.left_out}
-        for word, n in more.items():
-            if n:
-                left[word] = left.get(word, 0) + n
-        kept = {**{r.word: r.value for r in self.rules}, **(rules or {})}
-        return self._with(left_out=[{"word": w, "n": n} for w, n in sorted(left.items())],
-                          looked_at=self.read - sum(left.values()),
-                          rules=[{"word": w, "value": v} for w, v in sorted(kept.items())])
-
-    def close(self, *, found: int, listed: int | None = None) -> "Account":
-        return self._with(found=found, listed=found if listed is None else listed)
-
-    def _with(self, **change) -> "Account":
-        return Account.model_validate({**self.model_dump(), **change})       # model_copy would skip the checks
 
     def reasons(self) -> list[tuple[str, int]]:
         """[(sentence, how many)], the largest first."""
@@ -166,17 +170,26 @@ class Account(BaseModel):
                 for x in sorted(self.left_out, key=lambda x: (-x.n, x.word))]
 
 
+def _merged(have: Iterable[LeftOut], more: Mapping[str, int] | None) -> list[dict]:
+    left = {x.word: x.n for x in have}
+    for word, n in (more or {}).items():
+        if n:
+            left[word] = left.get(word, 0) + n
+    return [{"word": w, "n": n} for w, n in sorted(left.items())]
+
+
 def opened(question: str, *, read: int, left_out: Mapping[str, int] | None = None,
-           cut_by: str | None = None) -> Account:
-    base = Account(question=question, read=read, looked_at=read, cut_by=cut_by)
-    return base.leave_out(left_out or {})
+           cut_by: str | None = None) -> OpenAccount:
+    left = _merged((), left_out)
+    return OpenAccount.model_validate({"question": question, "read": read, "left_out": left, "cut_by": cut_by,
+                                       "looked_at": read - sum(x["n"] for x in left)})
 
 
 def questions_of(check: str) -> tuple[str, ...]:
     return tuple(q for q, spec in QUESTIONS.items() if spec.check == check)
 
 
-def by_question(accounts: Iterable[Account], check: str) -> dict[str, Account]:
+def by_question(accounts: Iterable[OpenAccount], check: str) -> dict[str, OpenAccount]:
     """The accounts of one check, one for each of its questions and none of another's, or ValueError."""
     given = list(accounts)
     if sorted(a.question for a in given) != sorted(questions_of(check)):

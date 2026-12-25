@@ -139,10 +139,11 @@ attempts paid orders were matched to. No customer identity is used (Q-I4: item m
 
 **At `as_of`** (`agents/failed_payments.py`, with the request's rules; the route passes the whole batch at once):
 
-3. Records with the same `items_key`, in time order, each within the **grouping window** of the previous one, are one
-   purchase intent. The window is `max(7, authorized_observed_max_age_days)` days, so it follows the age limit: two
-   capturable authorizations of the same items are always in one intent at every allowed setting (review item:
-   30 days, $240 for one cart). A record without an items key is its own intent.
+3. Records with the same `items_key`, in time order, are one purchase intent **up to 7 days after the first attempt and
+   up to 10 attempts** (`GROUP_DAYS`, `GROUP_ORDERS`; round 2 of Dec 24 2026, L6: measured from the attempt before,
+   without an end, 40 unpaid orders of a store with one product were told as "1 order"). The finding names every other
+   unpaid order of the group by its number, and the account counts orders, not groups. The paid match (item 4a) keeps
+   the grouping window `max(7, authorized_observed_max_age_days)`. A record without an items key is its own intent.
 4. **The figure comes from what can still be collected.** Capturable = `authorized`, exact amount, aged at least
    `authorized_min_age_days` and at most `authorized_observed_max_age_days`, not completed (item 4a). The intent is
    reported by its largest capturable authorization (the newest on a tie), with that ONE amount: one cart's worth,
@@ -150,6 +151,8 @@ attempts paid orders were matched to. No customer identity is used (Q-I4: item m
    finding of its own. With no capturable authorization, the newest attempt that is due under its own rule is
    reported without a figure (its own methodology); with none due, the intent waits. A later scan never loses a figure
    while an authorization of the intent is still capturable (tests: the p7-style 12-hour sweeps).
+4b. **Nothing vanishes** (round 2, H1): a completed attempt is no finding, but the check's account names it
+   (`paid_later`), and the page lists it under "Unpaid orders with a later paid order".
 4a. **Completed** (round 3, F3): an attempt whose `same_items_paid_at` is at most the grouping window after it. It is
    never reported and never a figure; the report discloses the matched attempts (item 8). `reorder_window_days` no
    longer decides completion; it only sets when an `expired` / `voided` order is due.
