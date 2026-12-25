@@ -909,3 +909,38 @@ def test_12_the_job_itself_checks_whose_result_a_plug_hands_over(w):
     run(w, desk, times=2)
     j = desk.book.jobs[job]
     assert (j.state, j.hold_detail, j.result_sha) == ("AUDIT", "WRONG_CLIENT", None)
+
+
+def test_11_a_stop_while_the_store_is_being_read_is_not_lost_by_the_move(w):
+    desk, job = at(w, "AUDIT")
+    j, plug = desk.book.jobs[job], desk.near.audits["store_audit"]
+    real = plug.run
+
+    def run_and_stop(*a):
+        plug.run = real
+        out = real(*a)
+        desk.act(ANDRE, "stop", job, j.n)
+        return out
+
+    plug.run = run_and_stop
+    desk.tick()
+    assert w.states_of(desk, job)[-2:] == ["AUDIT", "REFUND_DUE"]
+
+
+def test_11_a_stop_while_the_intent_is_written_stops_the_call(w):
+    desk, job = at(w, "INVOICE")
+    j, real = desk.book.jobs[job], desk.journal.commit
+
+    def commit(kind, at_, data):
+        real(kind, at_, data)
+        if kind == "intended":
+            desk.journal.commit = real
+            desk.act(ANDRE, "stop", job, j.n)
+            w.faults["finance.draft"] = ["no TOO_LATE"]  # whatever asks first now is CLOSING, to learn if one exists
+
+    desk.journal.commit = commit
+    desk.tick()
+    asked = [
+        r["data"].get("to") or r["data"].get("code") for r in desk.log.records if r["kind"] in ("moved", "answered")
+    ]
+    assert asked[-2:] == ["CLOSING", "TOO_LATE"] and w.invoices == {}
