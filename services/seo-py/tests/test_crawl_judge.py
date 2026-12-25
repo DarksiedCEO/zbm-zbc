@@ -30,6 +30,9 @@ def children(monkeypatch) -> list:
 
     def watched(files, job, started):
         def told(child):
+            until = time.monotonic() + 60                       # before that it is still a copy of this process
+            while b"crawl_judge.py" not in Path(f"/proc/{child.pid}/cmdline").read_bytes() and time.monotonic() < until:
+                time.sleep(0.01)
             seen.append((child, Path(f"/proc/{child.pid}/environ").read_bytes()))
             started(child)
         return real(files, job, told)
