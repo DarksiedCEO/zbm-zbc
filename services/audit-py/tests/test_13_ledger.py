@@ -203,3 +203,9 @@ def test_the_connection_has_a_time_limit_of_its_own_and_each_question_sets_its_o
     assert net._client.timeout == httpx.Timeout(10.0)
     net.ask("GET", "/x", limit=3.0)
     assert set(seen[0].values()) == {3.0}
+
+
+def test_no_proxy_of_the_environment_sees_a_neighbours_token(monkeypatch):
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
+        monkeypatch.setenv(name, "http://proxy.example:3128")
+    assert Net("http://ledger.example", {})._client._mounts == {}
