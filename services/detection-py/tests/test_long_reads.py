@@ -17,8 +17,10 @@ import api
 from _metered_shopify import NOW, Desk, Metered, Sale, sales
 from _store_fakes import CATALOG_SCOPES, Clock, load_catalog_fixture
 from conftest import TEST_SERVICE_TOKEN
+from store_connector import shopify_models as m
 from store_connector.config import HARD_MAX_ORDERS
 from store_connector.progress import FileShelf, shelf_from_env
+from store_connector.shopify_client import ShopifySession
 
 NOT_YET = "STORE_READ_NOT_FINISHED"
 BIG = {"max_orders": HARD_MAX_ORDERS, "max_cost_points": 400_000}
@@ -116,6 +118,17 @@ def test_a_shop_whose_points_others_use_too_is_read_with_smaller_pages(tmp_path,
 def test_too_few_points_for_one_order_is_still_a_refusal(tmp_path):
     d = desk(tmp_path, sales(5), shared=300, switches={"sync_deadline_s": 120.0})
     assert d.step() is None and d.answers == ["STORE_THROTTLED"]
+
+
+def test_points_that_are_short_once_are_waited_for_and_only_twice_in_a_row_make_the_page_smaller():
+    clock = Clock()
+    session = ShopifySession("acme-store", deadline_s=120.0, monotonic=clock.monotonic, sleep=clock.sleep)
+
+    def after(free):
+        return session._pace(m.Cost(requestedQueryCost=862.0, actualQueryCost=40.0, throttleStatus=m.ThrottleStatus(
+            maximumAvailable=2000.0, currentlyAvailable=free, restoreRate=100.0)), 2, 2)
+    assert [after(free) for free in (700.0, 2000.0, 700.0, 700.0)] == [2, 2, 2, 1]
+    assert [round(s, 2) for s in clock.sleeps] == [1.62, 1.62]
 
 
 def test_pages_grow_again_when_the_points_are_back(tmp_path):
