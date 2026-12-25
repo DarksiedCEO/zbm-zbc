@@ -18,12 +18,12 @@ So `add` and `rotate` also take --deployed, a file holding the value copied from
 hashes only and is NOT Sealed, so it can be read back), and refuse unless the record holds exactly the same callers,
 hashes and grants. `compare` runs that check alone. Neither prints a hash: a difference is named by caller.
 
-CALLERS below is the one place that sets each deployed caller's ledger rights (AEGIS detection-branch M-2, M-4): every
+CALLERS and LATER below are the one place that sets each caller's ledger rights (AEGIS detection-branch M-2, M-4): every
 caller writes exactly one department, and nothing reads more (no read_departments, no read_all). A current value whose
 entries differ from it in any way is refused, as is anything the ledger itself would refuse at start (load_callers in
 services/ledger-rust/src/bin/server.rs): a key that is not 64 lowercase hex characters, a repeated key, an unknown
 field. On top of the ledger's rules it refuses an empty or short token (under the ledger's 32 bytes), a token with
-whitespace or a non-printable character, the same token for two callers, a caller name not in CALLERS (so a typo
+whitespace or a non-printable character, the same token for two callers, a caller name in neither (so a typo
 cannot cut a department off or invent one), the same caller listed twice, and a token typed differently the second
 time it is asked for.
 
@@ -49,7 +49,13 @@ CALLERS: dict[str, tuple[str, str]] = {
     "detection-py": ("rr_store", "DETECTION_LEDGER_TOKEN on detection"),
     "compliance-py": ("compliance", "LEDGER_SERVICE_TOKEN on compliance"),   # ADR 0024
 }
-KNOWN_DEPARTMENTS = frozenset(d for d, _where in CALLERS.values())
+# Callers that come one at a time, with `add`, when their service is deployed: `new` does not ask for them, and a value
+# without them is whole. Same rule: each writes and reads its one department.
+LATER: dict[str, tuple[str, str]] = {
+    "audit-py": ("audit_desk", "AUDIT_LEDGER_TOKEN on audit"),   # the paid store audit's own log anchors
+}
+GRANTS = CALLERS | LATER
+KNOWN_DEPARTMENTS = frozenset(d for d, _where in CALLERS.values())     # the runbook's check asks each of these
 MIN_TOKEN_BYTES = 32                       # ledger-rust MIN_TOKEN_BYTES: a shorter configured token is refused (401)
 MAX_CALLERS_FILE_BYTES = 1024 * 1024       # ledger-rust MAX_CALLERS_FILE_BYTES
 LEDGER_FIELDS = {"caller", "departments", "scope", "read_departments", "read_all"}   # serde(deny_unknown_fields)
@@ -62,8 +68,8 @@ class Refused(Exception):
 
 
 def entry(caller: str) -> dict:
-    """The exact grant CALLERS gives `caller`."""
-    department, _where = CALLERS[caller]
+    """The exact grant GRANTS gives `caller`."""
+    department, _where = GRANTS[caller]
     return {"caller": caller, "departments": [department], "scope": "write"}
 
 
@@ -83,9 +89,9 @@ def check_token(caller: str, token: str) -> None:
 
 
 def known_caller(caller: str) -> str:
-    if caller not in CALLERS:
-        raise Refused(f"unknown caller {caller!r}; the callers are: {', '.join(CALLERS)} (a new one is added to CALLERS "
-                      "in devtools/ledger_callers.py, reviewed, first)")
+    if caller not in GRANTS:
+        raise Refused(f"unknown caller {caller!r}; the callers are: {', '.join(GRANTS)} (a new one is added to CALLERS "
+                      "or LATER in devtools/ledger_callers.py, reviewed, first)")
     return caller
 
 
@@ -100,7 +106,7 @@ def _no_duplicate_keys(pairs: list) -> dict:
 
 def parse_current(text: str) -> list[tuple[str, dict]]:
     """The current LEDGER_CALLERS value as (hash, entry) pairs in order, refused unless the ledger would load it AND
-    every entry is exactly its caller's grant in CALLERS."""
+    every entry is exactly its caller's grant in GRANTS."""
     if len(text.encode("utf-8")) > MAX_CALLERS_FILE_BYTES:
         raise Refused(f"the current value is larger than {MAX_CALLERS_FILE_BYTES} bytes")
     try:
@@ -126,8 +132,8 @@ def parse_current(text: str) -> list[tuple[str, dict]]:
         caller = fields.get("caller")
         if not isinstance(caller, str):
             raise Refused(f"entry {n}: no caller name")
-        if caller not in CALLERS:
-            raise Refused(f"entry {n}: unknown caller {caller!r}; the callers are: {', '.join(CALLERS)}")
+        if caller not in GRANTS:
+            raise Refused(f"entry {n}: unknown caller {caller!r}; the callers are: {', '.join(GRANTS)}")
         if caller in seen_callers:
             raise Refused(f"entry {n}: caller {caller} is listed twice (each caller has one token)")
         for list_field in ("departments", "read_departments"):
@@ -136,7 +142,7 @@ def parse_current(text: str) -> list[tuple[str, dict]]:
         for d in list(fields.get("departments") or []) + list(fields.get("read_departments") or []):
             if not isinstance(d, str) or not SLUG.fullmatch(d):
                 raise Refused(f"entry {n} ({caller}): a department is not [a-z0-9_]{{1,64}}")
-            if d not in KNOWN_DEPARTMENTS:
+            if d not in KNOWN_DEPARTMENTS | {d for d, _where in LATER.values()}:
                 raise Refused(f"entry {n} ({caller}): unknown department {d!r}")
         if fields != entry(caller):
             raise Refused(f"entry {n} ({caller}): its grant is not the one devtools/ledger_callers.py gives it "
@@ -165,6 +171,9 @@ def summary(pairs: list[tuple[str, dict]]) -> str:
     missing = [c for c in CALLERS if c not in present]
     lines.append(f"  {len(pairs)} caller(s)" + (f"; not in this value: {', '.join(missing)}" if missing else
                                                  "; every caller in devtools/ledger_callers.py is present"))
+    later = [c for c in LATER if c not in present]
+    if later:
+        lines.append(f"  not here yet, added when its service is deployed: {', '.join(later)}")
     return "\n".join(lines)
 
 
@@ -175,7 +184,7 @@ def ask_token(caller: str, prompt: Callable[[str], str], fresh: bool = False) ->
     """fresh: a token made for this change (add, rotate) must look like `openssl rand -hex 32` output. LEDGER_CALLERS
     is no longer Sealed, so its hashes can be read; only a random 256-bit token keeps an offline guess hopeless
     (AEGIS ledger-callers r2 L-8). `new` re-enters tokens that already exist, so it keeps the ledger's own rule."""
-    where = CALLERS[caller][1]
+    where = GRANTS[caller][1]
     token = prompt(f"{caller}: paste the {where} (not shown): ")
     check_token(caller, token)
     if fresh and not FRESH_TOKEN.fullmatch(token):
@@ -239,7 +248,7 @@ def compare(record: list[tuple[str, dict]], deployed: list[tuple[str, dict]]) ->
     rec = {e["caller"]: h for h, e in record}
     dep = {e["caller"]: h for h, e in deployed}
     diffs = []
-    for caller in CALLERS:
+    for caller in GRANTS:
         if caller in rec and caller in dep and rec[caller] != dep[caller]:
             diffs.append(f"{caller}: its token hash differs (the record is stale, or the deployed value was changed "
                          "another way)")
@@ -247,7 +256,7 @@ def compare(record: list[tuple[str, dict]], deployed: list[tuple[str, dict]]) ->
             diffs.append(f"{caller}: in the deployed value, not in the record")
         elif caller in rec and caller not in dep:
             diffs.append(f"{caller}: in the record, not in the deployed value")
-    if not diffs and dict(record) != dict(deployed):      # parse_current pins each grant to CALLERS; belt and braces
+    if not diffs and dict(record) != dict(deployed):      # parse_current pins each grant; belt and braces
         diffs.append("the entries differ")
     return diffs
 

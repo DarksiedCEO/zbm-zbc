@@ -257,6 +257,14 @@ Its table is the only place that sets what each caller may do:
 - compliance-py writes `compliance`, its rulings, register versions and log anchors (ADR 0024). Its control C-11
   calls `GET /ledger/verify` (open to every caller) and reads `GET /ledger/entries` scoped to `compliance`.
 
+One caller comes later, when its service is deployed: audit-py (the paid store audit) writes `audit_desk`, the anchors of
+its own log. `new` does not ask for it, and a value without it is whole. Give it its token with
+`python3 devtools/ledger_callers.py add audit-py`, with the same `--current`, `--deployed` and `--out` as for detection
+("Changing `LEDGER_CALLERS`", steps 1 to 7); the token is the desk's `AUDIT_LEDGER_TOKEN`. In the per-department
+check the desk's settings have other names, so begin its command there with
+`LEDGER_SERVICE_URL="$AUDIT_LEDGER_URL" LEDGER_SERVICE_TOKEN="$AUDIT_LEDGER_TOKEN" D=audit_desk`; it must print
+`audit_desk 200`.
+
 Each caller reads only its own department: no `read_departments`, no `read_all`. Every command prints one line per
 caller: its name, what it writes and what it reads. It never prints a token, and never a hash outside the value it
 writes.
