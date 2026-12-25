@@ -170,8 +170,10 @@ needs_measure = pytest.mark.skipif(not READER,
 @needs_measure
 def test_the_real_measure_says_what_the_job_reads(api):
     plug = StoreAudit(real(api), None)
-    assert set(real(api).measure("shop.1-a")["checks"]) == AUDIT_CHECKS
-    assert outcome(plug.measure, "shop.1-a") == ("yes", {"readable": "yes", "orders": 1, "reason": ""})
+    said = real(api).measure("shop.1-a")
+    assert set(said["checks"]) == AUDIT_CHECKS and type(said["read_seconds"]) is int
+    assert outcome(plug.measure, "shop.1-a") == (
+        "yes", {"readable": "yes", "orders": 1, "reason": "", "read_seconds": said["read_seconds"]})
     assert outcome(plug.measure, "shop-9") == ("NotYet", "NOT_CONNECTED")
 
 

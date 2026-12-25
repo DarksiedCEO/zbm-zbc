@@ -399,7 +399,12 @@ def test_from_the_order_to_the_opened_report(house, store):
     house.to_paid()
     house.until("RELEASE", waits_for="REPORT_NEEDS_ANDRE")
     assert house.invoice["status"] == "paid" and house.invoice["total"] == PRICES["store_audit"]
+    house.passes(hours=1)                                                                   # one mail an hour to Andre
     shown = house.desk.view(house.job)
+    whole = store == "look-alikes"                                                          # the others: something was left out
+    assert shown["report_complete"] == ("yes" if whole else "partly")
+    told = " ".join(m["text"] for m in house.mail.to(ANDRE_READS))
+    assert ("it could judge everything" in told, "It could judge only a part" in told) == (whole, not whole)
     house.andre("release", sha256=shown["report_sha256"])
     house.until("DELIVERED")
     report = house.browser("GET", house.link("report"))
