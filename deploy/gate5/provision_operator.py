@@ -147,7 +147,7 @@ def state_bytes(state):
 def checkpoint(path,state,again=(0.5,1.0,2.0)):
     """Atomic (round 4): a new temp file in the same directory (O_EXCL, 0600), fsync, rename over the state file,
     directory fsync. A kill at any instant leaves either the previous complete state or the new one, never a torn
-    file; a stray temp file from a crash makes the sitting runner's run load as stopped (round 7). Round 22 (rt-blackout
+    file; a stray temp file from a crash says nothing to the sitting runner: it may be the file of a writer that still runs (round 23). Round 22 (rt-blackout
     K16): the directory sync is tried four times in 3.5 s, as the runner does (Run.SYNC_RETRY_SECONDS): one failed answer
     at one of about a hundred checkpoints is no reason to end the one writer a project gets. The sync of the file is not
     repeated: after a failed one a second may say "good" for data that never reached the disk."""

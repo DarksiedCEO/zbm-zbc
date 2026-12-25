@@ -315,8 +315,8 @@ Railway. Exactly what `deploy/gate5/sitting_runner.py` now enforces:
 - **Records.** Each transition (begin = UNKNOWN, close = PASS or FAIL, and STOP) is one atomic file `rec-NNNN.json`
   (tmp, fsync, link, directory fsync) carrying run id, plan sha256, step, status, evidence sha256, the sha256 of the
   previous record and an HMAC-SHA256 over its canonical bytes. A record that is edited, reordered, missing or
-  copied from another run, or any other entry in the run directory (a sub-directory included), refuses (round 7: a
-  crash leftover `.tmp-*` of the runner's or the writer's own name pattern instead loads as stopped). Evidence single use is keyed by the sha256 of its typed normal form (round 4: keys and strings
+  copied from another run, or any other entry in the run directory (a sub-directory included), refuses ([Round 23] a
+  leftover `.tmp-writer-*` of a killed writer refuses nothing: it may belong to a writer that still runs). Evidence single use is keyed by the sha256 of its typed normal form (round 4: keys and strings
   NFC, integral numbers as integers, booleans kept apart from numbers, and every list treated as a set, sorted and
   deduplicated), so a re-encoded copy (indent, key order, escapes, list order, duplicates, Unicode normalisation) is
   the same evidence: it closes one step in one run only (also across runs, through
@@ -325,8 +325,8 @@ Railway. Exactly what `deploy/gate5/sitting_runner.py` now enforces:
   the macOS login keychain (`security`, item `zbm-gate5-sitting.<run id>.key`; written through `security -i` so the
   key is never in argv), together with the chain head (`...head`: last record number and sha256). The manifest and
   every record carry an HMAC under that key, and every `begin`, `close` and `status` checks all of them and the
-  head: editing or forging any record refuses; deleting the last record leaves the run STOPPED (round 4, below),
-  deleting more refuses. On any other
+  head: editing or forging any record refuses; [Round 23] with its last record deleted the run is not
+  stopped and does not go on: every command refuses `RECORD_MISSING`, `status` says `stopped: "UNKNOWN"`, until the exact file is back; deleting more refuses too. On any other
   OS the runner refuses (`KEYSTORE_UNAVAILABLE`); tests inject an in-memory store. Every typed confirmation shows
   the chain head's short code (first 8 hex of the last record's sha256) and the phrase includes it, e.g.
   `BEGIN merge 3f1c09ab`, `CLOSE merge PASS 3f1c09ab`.
@@ -442,7 +442,7 @@ Red team #3 (c006fc94) broke the round-3 chain end and the launch. Exactly what 
 - **status** takes a shared lock: it never reports INVALID because a write is in progress; if a `begin`/`close` holds
   the directory longer than 3 s (e.g. at its typed confirmation) it reports `BUSY` and exits 3.
 - **Writer state** is written atomically (temp file, fsync, rename) by `provision_operator.py`; a crash can leave a
-  `.tmp-writer-*` file; round 7: the run then loads as stopped (`UNCOMMITTED_TAIL`, see round 7), and `stop` works.
+  `.tmp-writer-*` file; [Round 23] it stops and refuses nothing: leave it where it is.
   Its CLI child exits at once if the writer is already gone.
 - **Writer target and binding (R4-Q1, Andre 2026-12-21).** Before `begin secret-provision` records anything, the
   writer's hard-coded target (project and environment) must be the run's bound target
@@ -452,7 +452,7 @@ Red team #3 (c006fc94) broke the round-3 chain end and the launch. Exactly what 
 - **STOP_NOT_ANCHORED lock (R4-Q2, Andre 2026-12-21).** After `STOP_NOT_ANCHORED` every command except `status`
   refuses (`STOP_NOT_ANCHORED:RUN_STOP_COMMAND_FIRST`); `status` reports it. Once the keychain works again, run
   `python3 -I -B -P deploy/gate5/sitting_runner.py stop --run <run-dir>` [Round 22: no plan is needed]: it anchors the STOP (typed
-  confirmation `STOP <head>`), chains a STOP record if missing and closes any begun step FAIL; it exits 2 (stopped).
+  confirmation `STOP <head>`), chains a STOP record if missing and closes any begun step FAIL; [Round 23] it exits 0 when the run is stopped and nothing is left to write.
   Only then is the halt key-store backed. `stop` also chains a plain STOP file that has no STOP record.
 
 ### Days before the freeze: Compliance [Round 23]
@@ -713,7 +713,7 @@ The threat model above is unchanged. What changed, exactly as the code does it (
   lock (so another run's claim is never seen half done); any break, `KEYSTORE_*` included, shows `BROKEN:...` with
   `stopped: true` and exit 2; a lock still held after 5 s shows `"registry": "BUSY"` (exit 3: run status again).
 - **Crash leftovers.** A stray `.tmp-<32 hex>` (a record or marker write killed before its link) or
-  `.tmp-writer-<16 hex>` (a killed writer checkpoint) in the run directory makes the run load as STOPPED:
+  `.tmp-writer-<16 hex>` (a killed writer checkpoint; [Round 23] this one refuses and stops nothing any more) in the run directory makes the run load as STOPPED:
   `status` shows `UNCOMMITTED_TAIL:INTENT_WITHOUT_RECORD` (the head moved) or `UNCOMMITTED_TAIL:UNCOMMITTED_WRITE` [Round 22: not any more: such a file refuses, `RUN_DIR_UNEXPECTED_ENTRY`],
   `stopped: true`, exit 2. `stop` works with the file present: latch, STOP file, a chained STOP record (written over
   an anchored intent whose record never landed) and FAIL of the open step. Any other unexpected entry still refuses
@@ -1471,8 +1471,10 @@ operations. Checked again after the typed confirmation.
 **What a PASS note says.** Every note about an export (the baseline and the admission baseline included) is generated from
 the comparison. It ends with the export's own `authority` and `limitations` (at most 16), quoted: they are the export's words, not the
 runner's. `close ... PASS` prints the note
-(`pass_will_record`) before you type the confirmation: read it. [Round 22: and every fact the record will hold, one a line (`will_be_recorded`), at the begin
-too: deployment ids and times, main's tip, the time a health was read.] Every note then says who vouches for the evidence
+(`pass_will_record`) before you type the confirmation: read it. [Round 22: and the facts the record will hold, one a line (`will_be_recorded`), at the begin
+too: deployment ids and times, main's tip, the time a health was read.] [Round 23] The record also holds these, which get no such line. Fingerprints of files: `evidence_parts`, `binding_sha256`,
+`writer_state_sha256`, `decisions_sha256`. What you answered row by row: `decisions`, `founder_typed_fp`, `custody_confirmed`. The ids of new-resources, never printed: `services`, `volumes`. The
+end state, compared with the plan: `end_state`. And of secret-provision `planned_writes` (how many names; printed once the step is begun) and `completed_names` (the names the writer wrote). Every note then says who vouches for the evidence
 (`source: ...`): the runner never reads Railway itself.
 
 **When evidence was captured.** Every readback of production carries `captured_at`: the instant of the readback, after the
@@ -1505,8 +1507,8 @@ fetch origin/main and the reviewed head into this checkout first (a full, not sh
 
 **STOP.** A STOP file that any command sees, at any moment, stops the run for good, also if the file is deleted later. A
 STOP file in a run directory that has no run yet makes that directory unusable (`RUN_STOPPED:USE_A_NEW_RUN_DIRECTORY`).
-`status` shows `stop_latch`: NOT_SET, SET, UNREADABLE (exit 2), or NOT_READ (no run in the directory yet, or the run is
-busy: the key store was not asked). When a refused command already completed the stop,
+`status` shows `stop_latch`: NOT_SET, SET, UNREADABLE (exit 2), or NOT_READ (no run in the directory yet, or
+nothing says which run it is: there is no latch to ask for). [Round 23] A busy run's latch is asked for like any other. When a refused command already completed the stop,
 `stop` answers 0 and says `nothing_left_to_write` [Round 23; it refused `NOTHING_TO_ANCHOR`]. [Round 22: on a run that is not stopped, `stop` stops it, after the typed `STOP <head>`.]
 
 **Exports.** One credential filter covers every string of an export, at the freeze and in the runner
@@ -1748,7 +1750,9 @@ another word than COMPLETE_HOLD): some values may be written; close FAIL, contac
 receipt before you confirm: compare it with the alert mail. If it happened: redeploy that service (same configuration) and take the export again.
 
 **What counts as a key of the guard in a damaged file** [Round 21]. A quoted name followed by a colon, wherever a key can stand (at the start, behind a brace, a comma,
-another quote, a number, true, false, null). A quote too many or too few in front hides nothing any more. The word inside a sentence is no key.
+another quote, a number, true, false, null). A quote too many or too few directly in front of the name hides nothing. The word inside a sentence is no key.
+[Round 23] Words in front of it can still hide it when the file is damaged: a sender's initials (`AL> `), line numbers, `<br>`, `&gt;`, typographic quotes, in a mail
+with an apostrophe before the guard and one after it (`Here's`, `That's`). Then the refusal is plain (`EVIDENCE_MALFORMED`) and nothing is begun. So a plain refusal of a damaged guard does not say that Compliance is well: read it again on Railway.
 
 **A step that is begun, and nothing was shown.** A refusal that starts with `STEP_IS_BEGUN_THEN_` came after the step's record: do not begin
 it again (`STEP_ALREADY_BEGUN_NO_RETRY`). `status` shows `open_step`: its actions, its rollback and what comes next.
