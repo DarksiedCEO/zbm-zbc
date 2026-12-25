@@ -1088,11 +1088,14 @@ class FinanceService:
             holds = sum(1 for i in self.db["invoices"].values() if i.get("held_compliance")) \
                 + sum(1 for r in self.db["receipts"].values() if r.get("held_compliance")) \
                 + sum(1 for b in self.db["breaks"].values() if b.get("kind") == "founder_alert" and b["status"] == "open")
+        # an extra line only: health must say the rest whatever this part is made of
+        refused = sorted(getattr(getattr(getattr(self, "ports", None), "stripe_in", None), "refused", ()))
         return {"status": "ok", "service": "finance-py", "rules_version": self.rules_version,
                 "in_memory": self.log.in_memory, "rules_pinned": self.rules_pinned, "production": self.rules_pinned,
                 "entities": list(C.ENTITIES), "reconcile_mode": self.reconcile_mode,
                 "reconcile_required": bool(self.reconcile_required), "log_write_fault": bool(self.log.fault),
-                "stripe_incoming": {"wired": self.cfg.stripe_incoming, "livemode": self.cfg.stripe_livemode},
+                "stripe_incoming": {"wired": self.cfg.stripe_incoming, "livemode": self.cfg.stripe_livemode,
+                                    **({"key_refused": refused} if refused else {})},     # no paid client gets a yes (P43)
                 # AEGIS r5 C2: a count only (no ids): the private heartbeat check pings only while this is 0
                 "compliance_holds_open": holds}
 
@@ -1106,8 +1109,10 @@ from svc_payouts import PayoutsMixin  # noqa: E402
 from svc_recon import ReconMixin  # noqa: E402
 from svc_stripe import StripeMixin  # noqa: E402
 from svc_alerts import AlertsMixin  # noqa: E402
+from svc_audit_desk import AuditDeskMixin  # noqa: E402
+from svc_money import MoneyMixin  # noqa: E402
 
 
-class Service(AlertsMixin, BooksMixin, ReceiptDeliveryMixin, MediaMixin, StripeMixin, PayablesMixin, PayeesMixin, PayoutsMixin, ReconMixin,
+class Service(AlertsMixin, AuditDeskMixin, MoneyMixin, BooksMixin, ReceiptDeliveryMixin, MediaMixin, StripeMixin, PayablesMixin, PayeesMixin, PayoutsMixin, ReconMixin,
               FinanceService):
     """The assembled Finance service."""

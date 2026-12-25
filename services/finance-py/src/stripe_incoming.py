@@ -30,6 +30,8 @@ import hmac
 import json
 import re
 import threading
+import time
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Optional
@@ -38,7 +40,8 @@ from urllib.parse import urlencode
 import httpx
 
 from clients import MAX_RESPONSE_BYTES, _run_bounded
-from ports import RailBalance, StripeCheckout, StripeDispute, StripePayment, StripePayout, StripeSession
+from ports import (RailBalance, StripeCheckout, StripeDispute, StripeDisputes, StripePayment, StripePayout,
+                   StripeRefunds, StripeSession)
 
 API_BASE = "https://api.stripe.com"
 API_VERSION = "2026-09-30.endive"
@@ -48,6 +51,10 @@ MAX_SIGNATURE_HEADER = 1024
 _SID = re.compile(r"[a-z]{2,8}_[A-Za-z0-9_]{1,120}")
 _FIN_ID = re.compile(r"[A-Za-z0-9._:-]{1,128}")
 CHECKOUT_METHODS = ("us_bank_account", "card")
+# every kind of read a yes needs, by the name of the key's right
+READS = {"PaymentIntents": "/v1/payment_intents", "Charges": "/v1/charges", "Refunds": "/v1/refunds",
+         "Disputes": "/v1/disputes", "Checkout Sessions": "/v1/checkout/sessions",
+         "Balance transactions": "/v1/balance_transactions"}
 
 
 # --- money ------------------------------------------------------------------------------------------------------------
@@ -134,6 +141,21 @@ class StripeIncoming:
         self._transport = transport
         self._budget = budget_s
         self._clock = clock
+        self._local = threading.local()
+        self.refused: set = set()                     # kinds of read Stripe refuses to this key (401, 403)
+
+    @contextmanager
+    def within(self, seconds: int):
+        """Every call this thread makes inside shares one time limit (a read that somebody is waiting for)."""
+        self._local.end = time.monotonic() + seconds
+        try:
+            yield
+        finally:
+            self._local.end = None
+
+    def _left(self):
+        end = getattr(self._local, "end", None)
+        return self._budget if end is None else min(self._budget, end - time.monotonic())
 
     def __repr__(self) -> str:                        # never print a secret
         return f"StripeIncoming(livemode={self.livemode})"
@@ -152,10 +174,13 @@ class StripeIncoming:
         if idem:
             headers["Idempotency-Key"] = idem
         url = API_BASE + path + (("?" + urlencode(query)) if query else "")
+        budget = self._left()
+        if budget <= 0:
+            return "error", "deadline", None
 
         def run(cancel: threading.Event):
             try:
-                with httpx.Client(timeout=httpx.Timeout(self._budget), transport=self._transport,
+                with httpx.Client(timeout=httpx.Timeout(budget), transport=self._transport,
                                   follow_redirects=False) as c:
                     with c.stream(method, url, headers=headers, content=content) as resp:
                         enc = resp.headers.get("content-encoding", "identity").strip().lower()
@@ -176,8 +201,19 @@ class StripeIncoming:
             except httpx.HTTPError as exc:
                 return "error", type(exc).__name__, None
 
-        r = _run_bounded(run, self._budget)
+        r = _run_bounded(run, budget)
+        what = next((k for k, v in READS.items() if path.startswith(v)), None) if method == "GET" else None
+        if r is not None and what and r[1] in (401, 403):
+            self.refused.add(what)
+        elif r is not None and r[0] == "ok":
+            self.refused.discard(what)
         return r if r is not None else ("error", "deadline", None)
+
+    def rights(self) -> bool:
+        """Ask once for every kind of read a yes needs. True: every one was answered or refused (``refused`` says which);
+        False: some could not be asked now."""
+        said = [self._call("GET", path, query=[("limit", "1")]) for path in READS.values()]
+        return all(kind == "ok" or status in (401, 403) for kind, status, _ in said)
 
     def _get(self, path: str, query: Optional[list] = None, want_id: Optional[str] = None,
              want_object: Optional[str] = None):
@@ -217,17 +253,24 @@ class StripeIncoming:
         kind, status, doc = self._call("POST", "/v1/checkout/sessions", form=form, idem=idempotency_key)
         if kind == "error" or (kind == "http" and (status == 429 or status >= 500)):
             return StripeCheckout("transport_error", reason=f"stripe unreachable or busy ({status})")
-        if kind != "ok" or not isinstance(doc, dict):
+        if kind == "ok" and not isinstance(doc, dict):
+            # Stripe said yes and the rest was lost: a page may be open. Not known, never "refused" (P33)
+            return StripeCheckout("transport_error", reason="stripe's answer cannot be read")
+        if kind != "ok":
             code = (doc or {}).get("error", {}).get("code") if isinstance(doc, dict) else None
             return StripeCheckout("rejected", reason=f"stripe refused the session ({status}, "
                                                      f"{str(code)[:40] if code else 'no code'})")
         sid, url, exp = doc.get("id"), doc.get("url"), doc.get("expires_at")
+        if any(doc.get(k) is None for k in ("id", "url", "expires_at", "livemode", "amount_total", "client_reference_id",
+                                            "currency")):
+            return StripeCheckout("transport_error", reason="stripe's answer cannot be read")
         if not (isinstance(sid, str) and _SID.fullmatch(sid) and isinstance(url, str) and type(exp) is int
                 and doc.get("livemode") is self.livemode and doc.get("amount_total") == cents
                 and doc.get("client_reference_id") == invoice_id and doc.get("currency") == "usd"
                 and (doc.get("adaptive_pricing") or {}).get("enabled") is not True):
             return StripeCheckout("rejected", reason="stripe's session does not match what was asked")
-        return StripeCheckout("created", session_id=sid, url=url, expires_at=_iso(exp))
+        # never later than what was asked: once that time is over Stripe is asked how the page ended
+        return StripeCheckout("created", session_id=sid, url=url, expires_at=_iso(min(exp, int(expires_at))))
 
     def verify_event(self, payload: str, signature: str, now_epoch: int) -> bool:
         if not isinstance(payload, str):
@@ -259,6 +302,13 @@ class StripeIncoming:
             return self.session(session_id)
         return StripeSession(False, reason="stripe unavailable")
 
+    def page_of(self, payment_intent: str) -> StripeSession:
+        """The Checkout page this payment was made on (docs.stripe.com/api/checkout/sessions/list: ``payment_intent``)."""
+        rows = self._list("/v1/checkout/sessions", payment_intent)
+        if rows is None or len(rows) > 1:
+            return StripeSession(False, reason="Stripe cannot say on which page this payment was made")
+        return self._session_answer(rows[0]) if rows else StripeSession(True, found=False)
+
     def _session_answer(self, doc: dict) -> StripeSession:
         pi = doc.get("payment_intent")
         pi = pi.get("id") if isinstance(pi, dict) else pi
@@ -279,6 +329,12 @@ class StripeIncoming:
             return StripePayment(False, reason="stripe unavailable")
         try:
             ch = doc.get("latest_charge") if isinstance(doc.get("latest_charge"), dict) else {}
+            back = ch.get("amount_refunded")
+            if ch and ch.get("payment_intent", payment_intent) != payment_intent:
+                return StripePayment(False, reason="the charge belongs to another payment")
+            if ch and (type(back) is not int or not 0 <= back <= doc["amount_received"] and ch.get("status") == "succeeded"
+                       or back < 0):
+                return StripePayment(False, reason="the charge's refunded amount is not usable")
             bt = ch.get("balance_transaction") if isinstance(ch.get("balance_transaction"), dict) else {}
             ft = ch.get("failure_balance_transaction") if isinstance(ch.get("failure_balance_transaction"), dict) \
                 else {}
@@ -297,8 +353,8 @@ class StripeIncoming:
                 failure_txn=ft.get("id") if ft else None,
                 failure_amount=from_cents(ft["amount"]) if ft else None,
                 failure_fee=from_cents(ft["fee"]) if ft else None,
-                amount_refunded=from_cents(ch["amount_refunded"]) if isinstance(ch.get("amount_refunded"), int)
-                and ch["amount_refunded"] >= 0 else None,
+                amount_refunded=from_cents(back) if ch else None,
+                disputed=ch["disputed"] if type(ch.get("disputed")) is bool else None,
                 livemode=doc.get("livemode") is True)
         except (KeyError, TypeError, ValueError, AttributeError):
             return StripePayment(False, reason="stripe answer not understood")
@@ -315,7 +371,7 @@ class StripeIncoming:
             pi = doc.get("payment_intent")
             pi = pi.get("id") if isinstance(pi, dict) else pi
             txns = []
-            for t in doc.get("balance_transactions") or []:
+            for t in doc["balance_transactions"]:
                 if t.get("currency") != "usd":
                     return StripeDispute(False, reason="a dispute balance transaction is not in USD")
                 txns.append({"txn_id": t["id"], "amount": from_cents(t["amount"]), "fee": from_cents(t["fee"])})
@@ -324,6 +380,43 @@ class StripeIncoming:
                                  livemode=doc.get("livemode") is True)
         except (KeyError, TypeError, ValueError, AttributeError):
             return StripeDispute(False, reason="stripe answer not understood")
+
+    def _list(self, path: str, payment_intent: str, expand: tuple = ()) -> Optional[list]:
+        """The whole list for one payment, or None: an odd answer, or more than one page, is never read as "all"."""
+        if not _SID.fullmatch(payment_intent or ""):
+            return None
+        kind, _, doc = self._call("GET", path, query=[("payment_intent", payment_intent), ("limit", "100"),
+                                                      *(("expand[]", x) for x in expand)])
+        if kind != "ok" or not isinstance(doc, dict) or doc.get("object") != "list" or doc.get("has_more") is not False \
+                or not isinstance(doc.get("data"), list) \
+                or not all(isinstance(x, dict) and x.get("payment_intent") == payment_intent for x in doc["data"]):
+            return None
+        return doc["data"]
+
+    def refunds(self, payment_intent: str) -> StripeRefunds:
+        rows = self._list("/v1/refunds", payment_intent, ("data.balance_transaction",
+                                                          "data.failure_balance_transaction"))
+        if rows is None:
+            return StripeRefunds(False, reason="Stripe's refunds of this payment cannot be read")
+        try:
+            items = []
+            for r in reversed(rows):                                    # Stripe lists the newest first
+                txn, back = r["balance_transaction"], r.get("failure_balance_transaction")
+                if r["currency"] != "usd" or any(t is not None and t["currency"] != "usd" for t in (txn, back)):
+                    return StripeRefunds(False, reason="a refund is not in USD")
+                items.append({"refund_id": r["id"], "status": r["status"], "amount": from_cents(r["amount"]),
+                              "txn_id": txn["id"] if txn else None, "txn_amount": from_cents(txn["amount"]) if txn else None,
+                              "failure_txn_id": back["id"] if back else None,
+                              "failure_amount": from_cents(back["amount"]) if back else None})
+            return StripeRefunds(True, tuple(items))
+        except (KeyError, TypeError, ValueError, AttributeError):
+            return StripeRefunds(False, reason="stripe answer not understood")
+
+    def disputes(self, payment_intent: str) -> StripeDisputes:
+        rows = self._list("/v1/disputes", payment_intent)
+        if rows is None or not all(isinstance(r.get("id"), str) for r in rows):
+            return StripeDisputes(False, reason="Stripe's disputes of this payment cannot be read")
+        return StripeDisputes(True, tuple(r["id"] for r in rows))
 
     def payout(self, payout_id: str) -> StripePayout:
         if not _SID.fullmatch(payout_id or ""):

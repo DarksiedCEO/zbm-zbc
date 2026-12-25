@@ -31,10 +31,11 @@ import hmac
 import logging
 import os
 import re
+import threading
 import time
 from typing import Any, Callable, Optional
 
-from fastapi import Body, Depends, FastAPI, Header, HTTPException, Query, Request, status
+from fastapi import Body, Depends, FastAPI, Header, HTTPException, Query, Request, Response, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ValidationError
@@ -249,6 +250,7 @@ def _sanitize(errors: list[dict]) -> dict:
 
 ID_RE = m.ID_RE
 SEO_STATUS_ROUTE = re.compile(r"/fin/v1/invoices/[A-Za-z0-9._:-]{1,128}/status")
+AUDIT_STATUS_ROUTE = re.compile(r"/fin/v1/invoices/[A-Za-z0-9._:-]{1,128}/audit-status")
 STRIPE_EVENTS_ROUTE = re.compile(r"/fin/v1/stripe/events")
 PAYOUT_RAIL_EVENTS_ROUTE = re.compile(r"/fin/v1/rails/(?:%s)/events" % "|".join(config_mod.RAILS))
 # Route allowlist per narrow caller: each reaches EXACTLY these (method, path) pairs, plus GET /health (open to anyone
@@ -256,6 +258,9 @@ PAYOUT_RAIL_EVENTS_ROUTE = re.compile(r"/fin/v1/rails/(?:%s)/events" % "|".join(
 # names does not admit them, so no route that forgot to name its callers and no Andre-only route can answer them
 # anything but 403.
 #   - seo_02 (AEGIS SEO Wave 3 M2): the narrow invoice status read.
+#   - audit_desk (the audit job): drafts the invoice of an accepted SOW, makes or replaces its payment page,
+#     asks for its status (a POST: it asks Stripe and books what Stripe says) and reads whether a draft request made an
+#     invoice (its own invoices only). It never approves, voids or refunds.
 #   - rail_gateway (ADR 0023, AEGIS A1 M1): the internet-facing stripe-gateway's caller; Stripe webhooks only. It
 #     used to reach every ``caller()`` route (invoices, treasury, breaks, audit export, payables) and the dispute
 #     opener.
@@ -266,6 +271,9 @@ NAMED_ROUTES: dict[str, tuple[tuple[str, re.Pattern], ...]] = {
     "seo_02": (("GET", SEO_STATUS_ROUTE),),
     "rail_gateway": (("POST", STRIPE_EVENTS_ROUTE),),
     "payout_rail_gateway": (("POST", PAYOUT_RAIL_EVENTS_ROUTE),),
+    "audit_desk": (("POST", AUDIT_STATUS_ROUTE), ("POST", re.compile(r"/fin/v1/invoices")),
+                   ("POST", re.compile(r"/fin/v1/invoices/[A-Za-z0-9._:-]{1,128}/stripe-checkout(/replace)?")),
+                   ("GET", re.compile(r"/fin/v1/audit-desk/drafts/[A-Za-z0-9._:-]{1,128}"))),
     "ops_cron": (("POST", re.compile(r"/fin/v1/jobs/stripe-sessions/run")),),
     "ops_alerts": (("POST", re.compile(r"/fin/v1/ops/observations/run")),),
 }
@@ -418,6 +426,10 @@ def create_app(service: Service, settings: config_mod.Settings) -> FastAPI:
         # percent-encoding at all in a narrow caller's path: none of their routes needs one.
         name = callers.identify(request.headers.get(CALLER_HEADER))
         raw_path = request.scope.get("raw_path") or b""
+        if name == "audit_desk" and request.method == "GET" and b"%" not in raw_path \
+                and AUDIT_STATUS_ROUTE.fullmatch(request.scope["path"]):
+            # the status was a GET until 2026-12-24: its one caller gets the router's own answer, not "not yours"
+            return JSONResponse(status_code=405, headers={"Allow": "POST"}, content={"detail": "Method Not Allowed"})
         if name in NAMED_ONLY and (b"%" in raw_path or "?" in request.scope["path"] or "#" in request.scope["path"]
                                    or not named_route_allowed(name, request.method, request.scope["path"])):
             return JSONResponse(status_code=403, content={"detail": "this caller reaches only the routes that "
@@ -545,7 +557,7 @@ def create_app(service: Service, settings: config_mod.Settings) -> FastAPI:
     # --- receivables ------------------------------------------------------------------------------------------------
 
     @app.post("/fin/v1/invoices", dependencies=auth, status_code=201)
-    def invoice_draft(who: str = Depends(caller("onboarding", "scheduler")),
+    def invoice_draft(who: str = Depends(caller("onboarding", "scheduler", "audit_desk")),
                       req: m.InvoiceDraft = Depends(body(m.InvoiceDraft))) -> dict:
         return svc.draft_invoice(who, req.request_id, dump(req))
 
@@ -554,6 +566,19 @@ def create_app(service: Service, settings: config_mod.Settings) -> FastAPI:
         """AEGIS SEO Wave 3 M2: what Search & Answer Intelligence (2) needs to verify a paid audit's invoice and
         nothing more (no lines, amounts, descriptions, template variables or legal references)."""
         return svc.invoice_status(_id(invoice_id))
+
+    @app.post("/fin/v1/invoices/{invoice_id}/audit-status", dependencies=auth)
+    def invoice_audit_status(invoice_id: str, _: str = Depends(caller("audit_desk")),
+                             _req: m.AuditStatusAsk = Depends(body(m.AuditStatusAsk))) -> dict:
+        """What the audit job needs before it goes on: money taken back, an open dispute, a hold, the payment page and
+        the status, all from one moment, for an invoice this caller drafted (any other: 404). A POST because it writes:
+        it asks Stripe and books a movement Finance had not heard of. No answer is ever kept or given twice."""
+        return svc.audit_status(_id(invoice_id))
+
+    @app.get("/fin/v1/audit-desk/drafts/{request_id}", dependencies=auth)
+    def audit_desk_draft(request_id: str, _: str = Depends(caller("audit_desk"))) -> dict:
+        """Did this draft request make an invoice? 503 while it is being worked on."""
+        return svc.desk_draft_lookup(_id(request_id))
 
     @app.get("/fin/v1/invoices/{invoice_id}", dependencies=auth)
     def invoice_get(invoice_id: str, who: str = Depends(andre_or_any_caller("invoices/get"))) -> dict:
@@ -637,6 +662,14 @@ def create_app(service: Service, settings: config_mod.Settings) -> FastAPI:
                        req: m.DepositReturn = Depends(body(m.DepositReturn))) -> dict:
         return svc.deposit_return(who, req.request_id, _id(receipt_id), dump(req))
 
+    @app.post("/fin/v1/receipts/{receipt_id}/movements", dependencies=auth, status_code=201)
+    def receipt_settle(receipt_id: str, response: Response, _: str = Depends(andre("receipts/movements")),
+                       req: m.SettleMovement = Depends(body(m.SettleMovement))) -> dict:
+        """Andre books ONE movement of a client's money that Finance is missing, under its Stripe or bank identity."""
+        out = svc.settle_movement(req.request_id, _id(receipt_id), dump(req))
+        response.status_code = 200 if out["already_booked"] else 201
+        return out
+
     @app.post("/fin/v1/rails/{rail}/events", dependencies=auth)
     def rail_events(rail: str, who: str = Depends(caller("payout_rail_gateway")),
                     req: m.RailEvents = Depends(body(m.RailEvents))) -> dict:
@@ -645,9 +678,16 @@ def create_app(service: Service, settings: config_mod.Settings) -> FastAPI:
     # --- Stripe incoming (ADR 0009 amendment, Oct 5 2026) -----------------------------------------------------------
 
     @app.post("/fin/v1/invoices/{invoice_id}/stripe-checkout", dependencies=auth)
-    def stripe_checkout(invoice_id: str, who: str = Depends(andre_or_caller("stripe/checkout", "onboarding")),
+    def stripe_checkout(invoice_id: str,
+                        who: str = Depends(andre_or_caller("stripe/checkout", "onboarding", "audit_desk")),
                         req: m.StripeCheckoutRequest = Depends(body(m.StripeCheckoutRequest))) -> dict:
         return svc.stripe_checkout(who, req.request_id, _id(invoice_id))
+
+    @app.post("/fin/v1/invoices/{invoice_id}/stripe-checkout/replace", dependencies=auth)
+    def stripe_checkout_replace(invoice_id: str, _: str = Depends(caller("audit_desk")),
+                                req: m.PageReplace = Depends(body(m.PageReplace))) -> dict:
+        """The link went to a wrong address: close the open page at Stripe, then make a new one."""
+        return svc.replace_page(req.request_id, _id(invoice_id))
 
     @app.get("/fin/v1/invoices/{invoice_id}/stripe-checkout", dependencies=auth)
     def stripe_checkout_view(invoice_id: str, _: str = Depends(andre_or_caller("stripe/checkout", "onboarding"))) -> dict:
@@ -1003,11 +1043,20 @@ def _app_from_env() -> FastAPI:
 app = _app_from_env()
 
 
+def _ask_key_rights() -> None:
+    """Beside the start, never in its way: a Stripe that is slow or down must not keep Finance from starting."""
+    try:
+        app.state.service.check_stripe_key()
+    except Exception as exc:  # noqa: BLE001 - the hourly job asks again
+        log.warning("the Stripe key could not be checked at the start: %s", type(exc).__name__)
+
+
 def main() -> None:
     import serve
 
     host = os.environ.get("FIN_BIND_ADDR", "127.0.0.1")
     port = int(os.environ.get("FIN_PORT", "8410"))
+    threading.Thread(target=_ask_key_rights, daemon=True, name="stripe-key-check").start()
     serve.run(app, host=host, port=port)
 
 

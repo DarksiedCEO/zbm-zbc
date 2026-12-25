@@ -78,6 +78,43 @@ paid time and whether anything was refunded or charged back — no amounts, line
 reaches no other route but the token-free `GET /health` (403 everywhere else, `tests/test_seo_route_allowlist.py`; ADR 0009 decision 2, ADR 0017
 W3-2 / W3-5).
 
+## The audit job (`audit_desk`): five routes
+
+- `POST /fin/v1/invoices`: one line for a SOW the client accepted, at the price Legal reads from it. Andre still issues it.
+- `POST /fin/v1/invoices/{id}/stripe-checkout`: the payment page, only for its own invoice, never once money was seen on it.
+- `POST /fin/v1/invoices/{id}/stripe-checkout/replace`: the link went to a wrong address: the old page is closed at Stripe
+  first, then a new one. `GET /fin/v1/audit-desk/drafts/{request_id}`: did this draft request make an invoice.
+- `POST /fin/v1/invoices/{id}/audit-status`, body `{}` (anything else: 422): a POST because it asks Stripe and books what
+  Finance had not heard of; repeat it freely, every answer is new. **Act only on `deliver_ok`**.
+  True only if exactly the price is here now and nothing is open, held, pending, unread or unclear, AND
+  Stripe, asked at that moment, says the same as the journal. `state` says why not: `none`, `on_its_way`, `here`, `part`, `extra`, `disputed`, `gone`, `unclear` (causes in `unclear`;
+  a break tells Andre). `stripe`: `ok`, `busy`, `failed`, `disagrees`, `not_needed`. 503 means nobody knows yet, never "no".
+  `why` names every reason of a no; a cause that lasts a day (Stripe not readable, a refund pending) opens a break.
+  A signed Stripe event is a claim: until an answer asked for after it agrees, there is no yes. After an hour the hourly
+  job opens a break with both words (`stripe_event_unread`); the no stays until Stripe agrees, or Andre ends it through
+  `POST /fin/v1/breaks/{id}/resolution` with a `reason`. An event that names no payment holds every yes that long.
+  `settled` / `settled_after`: no money can move any more without somebody here acting (days and sources in
+  `src/svc_audit_desk.py`).
+
+Whose payment it is, the page says on which it was made (Stripe is asked if Finance does not know it yet), never the payment's
+metadata. If the two name different invoices, both read `unclear`, nobody gets a page, and Andre refunds it. A payment made on
+no page of ours counts for no invoice of the desk; for other callers' invoices it stays as it was. A receipt counts only
+within its own company, whatever its memo says.
+
+What is here is computed only from the journal (`src/money_now.py`, `src/svc_money.py`), each movement under its own Stripe
+or bank identity. The same account decides for every caller whether an invoice is paid and whether a page may exist.
+One movement has one identity, Stripe's transaction or the bank's own reference, and is booked once whoever reports it first:
+event, status, bank feed, return or Andre; the second one adds what is missing (a fee, a confirmation). The same reference
+with another amount or payment books nothing and opens a break. Two wires of one amount on one day have two references and
+stay two; without the bank's own reference nobody can tell them apart, so Andre must use that one.
+`POST /fin/v1/receipts/{id}/movements` (Andre only) books ONE movement Finance is missing: a Stripe one only if Stripe shows
+it now, a bank one under the hash of the bank's reference. Known already: 200 with `already_booked`. A bank line that counts
+for no invoice yet (the client paid a difference back) is given to this payment; a payment whose page and metadata disagree
+goes to the page's invoice. Money in by hand is shown as `by_hand` and has a break until the bank feed brings the same line.
+
+It never approves, voids or refunds (403). `src/svc_audit_desk.py`, `tests/test_audit_desk_*.py`. Not deployed: no token for
+this caller is set anywhere.
+
 ## Gateway callers: one route each (ADR 0023)
 
 `rail_gateway` (the internet-facing `stripe-gateway`'s caller) reaches exactly `POST /fin/v1/stripe/events`;
@@ -134,7 +171,9 @@ L3 compares 1060 (less payouts in transit) with Stripe's balance.
 Settings (all required when on; refuses to start otherwise):
 - `FIN_STRIPE_SECRET_KEY_FILE`: absolute path to a file, mode 600, holding a `sk_test_`/`rk_test_` key (or
   `sk_live_`/`rk_live_` with `FIN_STRIPE_LIVE=1`; a restricted `rk_` key needs write on Checkout Sessions and read on
-  PaymentIntents, Charges, Disputes, Payouts and Balance). Interim until the vault exists.
+  Checkout Sessions, PaymentIntents, Charges, Refunds, Disputes, Balance transactions, Payouts and Balance). Finance asks
+  once for each kind at the start and every hour; a refusal (401, 403) is a break at once and `key_refused` in `/health`:
+  until it is put right no paid client gets a yes. Interim until the vault exists.
 - `FIN_STRIPE_WEBHOOK_SECRET_FILE`: the endpoint's `whsec_` secret, same file rules.
 - `FIN_STRIPE_SUCCESS_URL`, `FIN_STRIPE_CANCEL_URL`: https pages Stripe sends the client back to.
 - `FIN_STRIPE_LIVE`: `1` only for live keys.

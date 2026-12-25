@@ -881,10 +881,40 @@ class ComplianceService:
             deferred.append(("injection", {"op": op_id, "rules": rules}, [eid]))
         return [eid]
 
+    def audit_desk_activation(self, principal: str, request_id: str, client_id: str, facts: dict) -> dict:
+        """The activation gate for the audit job, lane client. The newest OFAC search Andre recorded for this client is
+        the one judged; without one the ruling refuses (HR-14), as for every caller."""
+        if "sanctions_attestation_id" in facts:
+            raise Invalid("sanctions_attestation_id is Compliance's own record here, never the caller's")
+        with self.lock:
+            mine = [a for a in self.attestations.values() if a["subject_id"] == client_id and a["lane"] == "client"]
+            newest = max(mine, key=lambda a: (parse_iso(a["searched_at"]), parse_iso(a["recorded_at"])), default=None)
+            filled = {"sanctions_attestation_id": newest["attestation_id"]} if newest else None
+            known = "cmp-rul-" + _b32(f"{principal}|{request_id}") in self.rulings
+            last = self.latest_activation.get(("client", client_id))
+            by = self.rulings.get(last) or {}
+            if known and last is not None and (by.get("principal"), by.get("request_id")) != \
+                    (principal, request_id):
+                # an old request asked again after a newer one was judged: its facts are old, so it is not judged (and can
+                # never replace the newer ruling); the answer is the decision as it is now
+                self._idem_entry(principal, request_id, "audit-desk/activations",
+                                 {"gate": "activation", "subject_id": client_id, "lane": "client", "subject_kind": None,
+                                  "facts": facts, "caller_context": None}, any_age=True)          # another body: 409
+                view, superseded = self.ruling_view(by), True
+            else:
+                view, superseded = self.gate(principal, "activation", request_id, client_id, facts, lane="client",
+                                             route="audit-desk/activations", filled=filled, any_age=True), False
+            now = self.activation_status(client_id, "client")
+            return {**view, "allowed": bool(view["allowed"]) and now["decision"] == "ALLOW", "superseded": superseded}
+
     def gate(self, principal: str, gate: str, request_id: str, subject_id: str, facts: Any, *,
              lane: Optional[str] = None, subject_kind: Optional[str] = None, caller_context: Any = None,
-             route: str = "") -> dict:
+             route: str = "", filled: Optional[dict] = None, any_age: bool = False) -> dict:
         """Evaluate, record on the ledger, commit, answer (spec C.2).
+
+        ``filled``: facts Compliance adds from its own records (judged and hashed like the others, but not part of the
+        caller's request, so a repeat stays the same request when they change). ``any_age``: a repeat is accepted after
+        the 15 minutes too; it is judged afresh like every repeat.
 
         Idempotent replay (AEGIS N14-15b): a retry with the same request_id and body is RE-EVALUATED;
         the stored ruling is returned only when the new evaluation has the same outcome (allowed, unmet,
@@ -894,7 +924,8 @@ class ComplianceService:
         with self.lock:
             body = {"gate": gate, "subject_id": subject_id, "lane": lane, "subject_kind": subject_kind, "facts": facts,
                     "caller_context": caller_context}
-            key, h, ent = self._idem_entry(principal, request_id, route or gate, body)
+            key, h, ent = self._idem_entry(principal, request_id, route or gate, body, any_age)
+            facts = {**facts, **filled} if filled else facts
             if not isinstance(subject_id, str) or not ID_RE.fullmatch(subject_id):
                 raise Invalid("subject_id must be 1-128 characters of [A-Za-z0-9._:-]")
             now = self._now()
@@ -940,14 +971,17 @@ class ComplianceService:
             outcome = {"gate": gate, "allowed": allowed, "lane": lane, "subject_kind": subject_kind,
                        "unmet": [[u["obligation_id"], u["code"]] for u in unmet], "register_version": self.version_number,
                        "facts_sha256": facts_sha}
-            outcome_sha = _sha(outcome)
+            outcome_sha = id_sha = _sha(outcome)
             if ent is not None and ent.get("outcome_sha256") == outcome_sha:
                 return ent["response"]                  # inputs still current: the stored answer
-            ruling_id = base_id if ent is None else "cmp-rul-" + _b32(f"{principal}|{request_id}|{outcome_sha}")
+            if any_age and ent is not None:
+                # the same request judged differently again (yes, no, yes): a new ruling each time, never an earlier one
+                id_sha = _sha({**outcome, "after": self.latest_activation.get((lane, subject_id))})
+            ruling_id = base_id if ent is None else "cmp-rul-" + _b32(f"{principal}|{request_id}|{id_sha}")
             if ruling_id in self.rulings:
                 if self.rulings[ruling_id].get("outcome_sha256") == outcome_sha:
                     return self._idem_store_ruling(key, h, self.rulings[ruling_id], ent)
-                ruling_id = "cmp-rul-" + _b32(f"{principal}|{request_id}|{outcome_sha}")
+                ruling_id = "cmp-rul-" + _b32(f"{principal}|{request_id}|{id_sha}")
                 if ruling_id in self.rulings:
                     return self._idem_store_ruling(key, h, self.rulings[ruling_id], ent)
             hold_events = []
@@ -976,7 +1010,7 @@ class ComplianceService:
                 # the ledger already holds a DIFFERENT ruling under the request's first id (an earlier attempt
                 # was recorded but never committed here, and the state has moved since): issue under the
                 # outcome-derived id instead of refusing forever (AEGIS N14-15b)
-                ruling_id = "cmp-rul-" + _b32(f"{principal}|{request_id}|{outcome_sha}")
+                ruling_id = "cmp-rul-" + _b32(f"{principal}|{request_id}|{id_sha}")
                 events.append(self._record(ruling_id, GATE_EVENT[gate], actor, subject_id,
                                            {"ruling_id": ruling_id, **outcome}, summary, raw=True))
             for kind, rec, eids in deferred:
@@ -1013,7 +1047,8 @@ class ComplianceService:
             self._commit("ruling", record, events)   # _apply also refreshes the idempotency entry
             return self.idem[key]["response"]
 
-    def _idem_entry(self, principal: str, request_id: str, route: str, body: Any) -> tuple[tuple, str, Optional[dict]]:
+    def _idem_entry(self, principal: str, request_id: str, route: str, body: Any,
+                    any_age: bool = False) -> tuple[tuple, str, Optional[dict]]:
         """Like ``_idem_check`` but returns the stored ENTRY (gates re-evaluate before answering from it)."""
         if not isinstance(request_id, str) or not ID_RE.fullmatch(request_id):
             raise Invalid("request_id must be 1-128 characters of [A-Za-z0-9._:-]")
@@ -1024,7 +1059,7 @@ class ComplianceService:
         if ent is not None:
             if ent["h"] != h:
                 raise Conflict("request_id already used with a different body")
-            if self._now() - ent["at"] > IDEMPOTENCY_WINDOW:
+            if not any_age and self._now() - ent["at"] > IDEMPOTENCY_WINDOW:
                 raise Conflict("request_id reused (first used more than 15 minutes ago)")
         return key, h, ent
 

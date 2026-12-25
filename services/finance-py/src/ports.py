@@ -222,6 +222,16 @@ class LegalAnswer:
     acceptance_via: Optional[str] = None
 
 
+@dataclass(frozen=True)
+class SowPrice:
+    """What Legal says about ONE accepted SOW, named by its full reference (document, version, hash, acceptance)."""
+    available: bool
+    accepted: bool = False                      # this client accepted exactly this document
+    in_force: bool = False
+    price: Optional[str] = None                 # the SOW's own price in USD; None = Legal cannot read one
+    sow_number: Optional[str] = None            # the order it was accepted for (the acceptance link's number)
+
+
 class LegalPort(Protocol):
     """``current``: the version is approved and in force at Legal, carries ``doc_sha256``, and belongs to ``entity``.
     ``acceptance_matches``: the acceptance is for exactly that document, version and hash, its evidence is sufficient,
@@ -230,12 +240,17 @@ class LegalPort(Protocol):
     def document_status(self, doc_id: str, version: str, doc_sha256: str, acceptance_id: str,
                         party_ref: Optional[str] = None, entity: Optional[str] = None) -> LegalAnswer: ...
 
+    def sow_price(self, client_id: str, doc_id: str, version: str, doc_sha256: str, acceptance_id: str) -> SowPrice: ...
+
 
 class NotBuiltLegal37:
     REASON = f"Legal (37) is not wired to Finance (FIN_LEGAL_URL unset): {NOT_BUILT}"
 
     def document_status(self, doc_id, version, doc_sha256, acceptance_id, party_ref=None, entity=None):
         return LegalAnswer(False, reason=self.REASON)
+
+    def sow_price(self, client_id, doc_id, version, doc_sha256, acceptance_id):
+        return SowPrice(False)
 
 
 # --- Rails (Stripe Connect, Trolley) -----------------------------------------------------------------------------
@@ -503,6 +518,7 @@ class StripePayment:
     failure_amount: Optional[str] = None        # signed (negative)
     failure_fee: Optional[str] = None           # signed
     amount_refunded: Optional[str] = None       # the charge's amount_refunded (>= 0; sweep X-6), None = not read
+    disputed: Optional[bool] = None             # the charge's own flag; None = no charge read
     livemode: bool = False
     reason: str = ""
 
@@ -517,6 +533,23 @@ class StripeDispute:
     amount: Optional[str] = None
     txns: tuple = ()                            # dicts: txn_id, amount (signed), fee (signed)
     livemode: bool = False
+    reason: str = ""
+
+
+@dataclass(frozen=True)
+class StripeRefunds:
+    """Every refund of one payment, oldest first. Each item: refund_id, status, amount, txn_id (the money that left) and
+    failure_txn_id (the money that came back when the refund failed), either None while Stripe has none."""
+    available: bool
+    items: tuple = ()
+    reason: str = ""
+
+
+@dataclass(frozen=True)
+class StripeDisputes:
+    """The ids of every dispute of one payment."""
+    available: bool
+    ids: tuple = ()
     reason: str = ""
 
 
@@ -543,9 +576,15 @@ class StripeIncomingPort(Protocol):
 
     def expire_session(self, session_id: str) -> StripeSession: ...
 
+    def page_of(self, payment_intent: str) -> StripeSession: ...      # the Checkout page a payment was made on, if any
+
     def payment(self, payment_intent: str) -> StripePayment: ...
 
     def dispute(self, dispute_id: str) -> StripeDispute: ...
+
+    def refunds(self, payment_intent: str) -> StripeRefunds: ...
+
+    def disputes(self, payment_intent: str) -> StripeDisputes: ...
 
     def payout(self, payout_id: str) -> StripePayout: ...
 
@@ -567,11 +606,20 @@ class NotWiredStripeIncoming:
     def expire_session(self, session_id):
         return StripeSession(False, reason=self.REASON)
 
+    def page_of(self, payment_intent):
+        return StripeSession(False, reason=self.REASON)
+
     def payment(self, payment_intent):
         return StripePayment(False, reason=self.REASON)
 
     def dispute(self, dispute_id):
         return StripeDispute(False, reason=self.REASON)
+
+    def refunds(self, payment_intent):
+        return StripeRefunds(False, reason=self.REASON)
+
+    def disputes(self, payment_intent):
+        return StripeDisputes(False, reason=self.REASON)
 
     def payout(self, payout_id):
         return StripePayout(False, reason=self.REASON)

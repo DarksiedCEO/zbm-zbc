@@ -144,6 +144,7 @@ Every POST body carries a `request_id` (idempotency: identical retry within
 | `POST /compliance/v1/sanctions/attestations` | Andre only | ADR 0024: record his OFAC search for a client (HR-14); a hit opens a permanent hold |
 | `GET /compliance/v1/sanctions/status` | finance_31, onboarding | ADR 0024: a payee's latest screen and its freshness |
 | `GET /compliance/v1/clients/{client_id}/activation` | `finance_31`, `seo_02`, `revenue_recovery`, `onboarding`, Andre | ADR 0024: the client's current activation decision (reasons: Finance and Andre only) |
+| `POST /compliance/v1/audit-desk/activations`; `GET /compliance/v1/audit-desk/clients/{client_id}/activation` | `audit_desk` (reaches nothing else) | the activation gate for the audit job, lane `client`; Compliance adds the newest recorded OFAC search itself; a refusal gives no reason |
 | `GET /compliance/v1/readiness` | any caller | ADR 0024: expired rules and the gates they affect |
 | `POST /compliance/v1/accessibility/checks` | creative_production | run the checker for an exact content hash |
 | `POST /compliance/v1/jurisdictions/resolve` | any caller | resolver answer (recorded) |

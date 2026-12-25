@@ -23,7 +23,9 @@ from store import LOCK_NAME, DataDirBusy, DataDirLock, StoreCorrupt
 # invoice before the run (ADR 0017 W3-2). seo_02, rail_gateway (the stripe-gateway: POST /fin/v1/stripe/events only)
 # and payout_rail_gateway (payout-rail webhooks only) reach ONLY their own routes (api.NAMED_ROUTES, ADR 0023).
 CALLER_NAMES = ("compliance_38", "clipper_network", "verification_integrity", "creative_production", "onboarding",
-                "legal_37", "scheduler", "rail_gateway", "bank_feed", "seo_02", "payout_rail_gateway", "ops_cron", "ops_alerts")
+                "legal_37", "scheduler", "rail_gateway", "bank_feed", "seo_02", "payout_rail_gateway", "ops_cron", "ops_alerts",
+                # the audit job (rr-audit-path DESIGN section 5): its own invoices only, never an approval
+                "audit_desk")
 TOKEN_MIN = 32
 # AEGIS night review M-2: a Railway variable reference that was not resolved reaches the service as its literal text.
 # "${{FIN_ONBOARDING_CALLER_TOKEN}}" is exactly 32 printable characters and is public in the repo (.railway/railway.ts),

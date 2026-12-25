@@ -19,7 +19,7 @@ from pathlib import Path
 
 SRC = Path(__file__).resolve().parents[1] / "src"
 SERVICE_MODULES = ("service.py", "svc_books.py", "svc_media.py", "svc_payables.py", "svc_payees.py", "svc_payouts.py",
-                   "svc_recon.py", "svc_stripe.py", "svc_alerts.py")
+                   "svc_recon.py", "svc_stripe.py", "svc_alerts.py", "svc_audit_desk.py", "svc_money.py")
 TARGET = "_activation"
 
 MONEY_OUT = {
@@ -43,8 +43,11 @@ MONEY_IN_GATED = {
     ("POST", "/fin/v1/bank/events"): "applies a wire or ACH to an invoice (RTM-01)",
     ("POST", "/fin/v1/receipts/{receipt_id}/apply"): "Andre applies unapplied money to an invoice (RTM-01)",
     ("POST", "/fin/v1/stripe/events"): "applies a Stripe payment",
+    ("POST", "/fin/v1/invoices/{invoice_id}/audit-status"): "asks Stripe; books a payment Finance had not heard of",
+    ("POST", "/fin/v1/receipts/{receipt_id}/movements"): "Andre books or applies one movement of a client's money",
     ("POST", "/fin/v1/invoices/{invoice_id}/decision"): "Andre issues an invoice",
     ("POST", "/fin/v1/invoices/{invoice_id}/stripe-checkout"): "opens a payment page",
+    ("POST", "/fin/v1/invoices/{invoice_id}/stripe-checkout/replace"): "closes a payment page and opens a new one",
 }
 NOT_CLIENT_MONEY = {
     ("POST", "/fin/v1/ops/observations/run"): "reads local breaks; private observation sidecar only, no financial Op or ledger posting",
@@ -127,10 +130,17 @@ BEHAVIOUR = {
         f"{_R11}::test_r11_1_an_unheld_receipt_whose_source_client_is_refused_now_is_not_applied_elsewhere"],
     ("POST", "/fin/v1/stripe/events"): [
         "test_compliance_gate_adr0024.py::test_a_payment_from_a_client_refused_at_booking_is_booked_and_held"],
+    ("POST", "/fin/v1/invoices/{invoice_id}/audit-status"): [
+        "test_audit_desk_status.py::test_a_refused_clients_payment_the_status_itself_finds_is_booked_and_held"],
+    ("POST", "/fin/v1/receipts/{receipt_id}/movements"): [
+        "test_one_register.py::test_money_compliance_does_not_allow_is_not_given_to_a_payment",
+        "test_one_register.py::test_money_in_by_hand_from_a_client_compliance_refuses_is_held"],
     ("POST", "/fin/v1/invoices/{invoice_id}/decision"): [
         "test_compliance_gate_adr0024.py::test_a_refused_or_lapsed_activation_refuses_the_invoice"],
     ("POST", "/fin/v1/invoices/{invoice_id}/stripe-checkout"): [
         "test_compliance_gate_adr0024.py::test_no_stripe_page_without_a_current_allow"],
+    ("POST", "/fin/v1/invoices/{invoice_id}/stripe-checkout/replace"): [
+        "test_audit_desk_replace.py::test_no_new_page_for_a_client_compliance_refuses_and_the_old_one_is_closed"],
 }
 # the jobs route dispatches by name: these jobs move or commit client money and must each reach Compliance
 JOBS_MONEY_OUT = ("job_accrual", "job_rail_sync", "job_stripe_sessions")

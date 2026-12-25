@@ -244,6 +244,8 @@ class ReconMixin:
                                resolution=None)
                     if b.get("kind") == "founder_alert":     # AEGIS r12 R12-1: no client named outside Andre's token
                         row["subject"] = "compliance"
+                elif not full and b.get("leg") == "stripe_event_unread":
+                    row = {k: row[k] for k in self.SHARED_BREAK_FIELDS if k in row}
                 elif not full and b.get("leg") == "stripe_unknown_session":
                     row = {k: row[k] for k in self.SHARED_BREAK_FIELDS if k in row}
                     row.update(amount_unassessed=True, resolution=None)
@@ -281,6 +283,14 @@ class ReconMixin:
                         or body["explanation_code"] != "unknown":
                     raise Invalid("unknown Checkout review needs external evidence and explanation unknown only")
                 status = "resolved"
+            elif b.get("leg") == "stripe_event_unread":
+                # K3: the event and Stripe's answer do not agree. Andre looked at Stripe and ends it with a reason; the
+                # event counts as handled from then on, and whatever Stripe shows at the next question is what counts
+                if body.get("entry_id") or body.get("clears_by") or body["explanation_code"] != "unknown" \
+                        or len((body.get("reason") or "").strip()) < 10:
+                    raise Invalid("ending an unconfirmed Stripe event needs a reason (10 characters or more) and "
+                                  "explanation unknown only")
+                status = "resolved"
             elif body.get("entry_id"):
                 e = self.entries_by_id.get(body["entry_id"])
                 if e is None or e["posted_at"] < b["opened_at"]:
@@ -305,15 +315,22 @@ class ReconMixin:
             new = {**b, "status": status, "explanation_code": body["explanation_code"],
                    "clears_by": body["clears_by"].isoformat() if body.get("clears_by") else None,
                    "resolution": {"entry_id": body.get("entry_id"), "evidence": [dict(x) for x in body.get("evidence") or []],
-                                  "approved_by": "andre", "at": iso(now)}}
+                                  "approved_by": "andre", "at": iso(now),
+                                  **({"reason": body["reason"]} if body.get("reason") else {})}}
             op = Op(self, f"brkr|{request_id}", "andre", break_id)
             op.put("breaks", break_id, new)
+            ended = b.get("event_id") if b.get("leg") == "stripe_event_unread" else None
+            if ended:
+                op.put("stripe_events", ended, {"event_id": ended, "type": (self._marks().get(ended) or {}).get("type"),
+                                                "status": "ended_by_andre", "at": iso(now)})
             op.record(derived_id("brkr", break_id, request_id), "break_resolved_by_andre", "andre", break_id,
                       {"break_id": break_id, "status": status, "explanation_code": body["explanation_code"],
                        "entry_id": body.get("entry_id")}, f"Andre {status} a reconciliation break")
             resp = {"break": new, "ledger_event_ids": op.events, "request_id": request_id}
             self._idem_add(op, key, h, resp)
             self._commit(op)
+            if ended:
+                self._drop_marks([ended])
             return resp
 
     # ================================================================== controls
