@@ -207,11 +207,21 @@ def test_a_forgotten_catalog_cursor_begins_that_list_again_and_keeps_the_orders(
     d = desk(tmp_path, sales(30), catalog=big_catalog(), granted=CATALOG_SCOPES,
              switches={"catalog_reads_enabled": True, "sync_deadline_s": 10.0})
     d.register(catalog_reads=True)
-    assert d.step() is None and d.service._shelf.get("acme").parts["products"].cursor
-    refusals = [d.shopify._error(None, 100)]
-    d.shopify.before = lambda s, q, v: refusals.pop() if refusals and v.get("after") else None
-    got = d.read()
-    assert not refusals and got["catalog"]["products_read"] == 400
+    assert d.step() is None
+    forgotten, refused = d.service._shelf.get("acme").parts["products"].cursor, []
+
+    def refuse(shop, query, v):
+        if refused or v.get("after") != forgotten:
+            return None                          # the list, read again, comes past the same place with a new cursor
+        refused.append(1)
+        return shop._error(None, 100)
+    d.shopify.before = refuse
+    read = d.service._shelf.get("acme")
+    got = d.step() or d.read()
+    assert forgotten and refused and any("forget" in read._load(raw) for raw in read._records)
+    ids = [n["legacyResourceId"] for p in read.pages("products") for n in p["nodes"]]
+    assert len(ids) == len(set(ids)) == 400
+    assert got["catalog"]["products_read"] == 400
     assert len(d.shopify.given) == 30
 
 
@@ -383,6 +393,10 @@ def test_a_harmed_file_counts_up_to_its_last_good_page_and_never_beyond(tmp_path
     d.restart()
     again = d.service.status("acme").get("read_open", {"orders_read": 0})["orders_read"]
     assert again < kept and (again > 0) is (harm in ("cut", "changed"))
+    d.step()                                                      # what is kept from now on outlives a restart too
+    more = d.service._shelf.get("acme")
+    if more is not None:
+        assert len(FileShelf(str(folder), key).get("acme").ids) == len(more.ids) > again
     assert d.read()["orders_read"] == 200                       # and it goes on, or begins again
 
 
