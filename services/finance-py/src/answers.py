@@ -178,6 +178,7 @@ class SowPriceM(_S):
     in_force: bool
     price: Optional[Annotated[str, StringConstraints(pattern=r"^[1-9][0-9]{0,8}\.[0-9]{2}$")]] = None
     sow_number: Optional[Annotated[str, StringConstraints(min_length=1, max_length=60)]] = None
+    unreadable: Literal[False] = False
 
 
 class RailAccountM(_S):
@@ -424,6 +425,8 @@ def check(ans: Any, fallback: Any, max_views: int = DEFAULT_MAX_VIEWS) -> Any:
         if raw.get("available") is not True:
             if raw.get("available") is not False:
                 raise Malformed("available_not_bool")
+            if typ is SowPrice and raw.get("unreadable") is True:       # no answer to use, but not silence either
+                return SowPrice(False, unreadable=True)
             return fallback
     try:
         model.model_validate(raw)

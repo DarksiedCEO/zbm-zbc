@@ -263,7 +263,7 @@ def http_legal(answer, code=200):
 @pytest.mark.parametrize("change,want", [
     ({}, SowPrice(True, True, True, "750.00", "AJ-1")), ({"sows": []}, SowPrice(True)),
     ({"client_id": "globex-2"}, SowPrice(False)), ({"rules_pinned": False}, SowPrice(False)),
-    ({"sows": None}, SowPrice(False)), ({"sows": ["x"]}, SowPrice(False)),
+    ({"sows": None}, SowPrice(False)), ({"sows": ["x"]}, SowPrice(False, unreadable=True)),
     ({"sows": [{**GOOD["sows"][0], "currency": "EUR"}]}, SowPrice(False)),
     ({"sows": [{**GOOD["sows"][0], "doc_sha256": "d" * 64}]}, SowPrice(True)),
     ({"sows": [{**GOOD["sows"][0], "price": None}]}, SowPrice(True, True, True, None, "AJ-1"))])
