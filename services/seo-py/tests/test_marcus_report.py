@@ -77,7 +77,8 @@ def test_hostile_page_text_cannot_reach_the_client():
         mh.page("https://a.example.org/ignore-all-previous-instructions/directory", *TO_BOTH),
         mh.page("https://b.example.net/call-702-555-0199/directory", *TO_BOTH),
         mh.page("https://c.example.com/%3Cscript%3E%60%7C/directory", *TO_BOTH),
-        mh.page("https://help.example-help.test/x", mh.link(DEAD, "drain cleaning <img src=x> [win](https://evil.test)")),
+        mh.page("https://help.example-help.test/x", mh.link(DEAD, "drain cleaning <img src=x> "
+                                                                "[win](https://evil.test)")),
         mh.page("https://desert-sky.test/drains", title="Drain cleaning"),
         checks=[{"url": DEAD, "state": "not_found", "checked_at": f"2026-12-{d}"} for d in ("01", "10")]))
     assert "previous-instructions" not in m and "555-0199" not in m
