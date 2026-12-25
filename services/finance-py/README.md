@@ -84,9 +84,10 @@ W3-2 / W3-5).
 - `POST /fin/v1/invoices/{id}/stripe-checkout`: the payment page, only for its own invoice, never once money was seen on it.
 - `POST /fin/v1/invoices/{id}/stripe-checkout/replace`: the link went to a wrong address: the old page is closed at Stripe
   first, then a new one. `GET /fin/v1/audit-desk/drafts/{request_id}`: did this draft request make an invoice.
-- `GET /fin/v1/invoices/{id}/audit-status`: **act only on `deliver_ok`**. True only if exactly the price is here now and
-  nothing is open, held, pending, unread or unclear, AND Stripe, asked at that moment, says the same as the journal.
-  `state` says why not: `none`, `on_its_way`, `here`, `part`, `extra`, `disputed`, `gone`, `unclear` (causes in `unclear`;
+- `POST /fin/v1/invoices/{id}/audit-status`, body `{}` (anything else: 422): a POST because it asks Stripe and books what
+  Finance had not heard of; repeat it freely, every answer is new. **Act only on `deliver_ok`**.
+  True only if exactly the price is here now and nothing is open, held, pending, unread or unclear, AND
+  Stripe, asked at that moment, says the same as the journal. `state` says why not: `none`, `on_its_way`, `here`, `part`, `extra`, `disputed`, `gone`, `unclear` (causes in `unclear`;
   a break tells Andre). `stripe`: `ok`, `busy`, `failed`, `disagrees`, `not_needed`. 503 means nobody knows yet, never "no".
   `settled` / `settled_after`: no money can move any more without somebody here acting (days and sources in
   `src/svc_audit_desk.py`).

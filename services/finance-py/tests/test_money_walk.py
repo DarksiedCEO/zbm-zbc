@@ -249,7 +249,7 @@ class Walk:
         odd = self.r.random() < 0.15
         if odd:
             self.sim.fail_next = [self.r.choice((404, 429, 500))] * self.r.randint(1, 4)
-        r = self.hr.get(f"/fin/v1/invoices/{self.iid}/audit-status", caller="audit_desk")
+        r = self.hr.post(f"/fin/v1/invoices/{self.iid}/audit-status", {}, caller="audit_desk")
         self.sim.fail_next = []
         assert r.status_code in (200, 503), r.text
         if r.status_code == 200:

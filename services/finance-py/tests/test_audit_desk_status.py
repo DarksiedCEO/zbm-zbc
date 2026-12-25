@@ -35,7 +35,7 @@ def desk_draft(hr, price=PRICE, client="acme-1"):
 
 
 def status(hr, iid, code=200):
-    return hr.ok(hr.get(f"/fin/v1/invoices/{iid}/audit-status", caller="audit_desk"), code)
+    return hr.ok(hr.post(f"/fin/v1/invoices/{iid}/audit-status", {}, caller="audit_desk"), code)
 
 
 def view(hr, iid, *names):
@@ -404,12 +404,62 @@ def test_a_declined_card_leaves_the_open_page_open(st):
 def test_only_the_desk_and_only_its_own_invoices(st):
     iid, _, _ = paid(st)
     for who in ("onboarding", "seo_02", "scheduler", "finance", "rail_gateway"):
-        assert st.get(f"/fin/v1/invoices/{iid}/audit-status", caller=who).status_code == 403, who
-    assert st.client.get(f"/fin/v1/invoices/{iid}/audit-status",
-                         headers=st.headers(andre=ANDRE_TOKEN)).status_code == 403
+        assert st.post(f"/fin/v1/invoices/{iid}/audit-status", {}, caller=who).status_code == 403, who
+    assert st.client.post(f"/fin/v1/invoices/{iid}/audit-status", json={},
+                          headers=st.headers(andre=ANDRE_TOKEN)).status_code == 403
     st.svc.db["invoices"][iid]["drafted_by"] = "onboarding"
     status(st, iid, 404)
     status(st, "no-such-invoice", 404)
+
+
+def test_the_old_get_answers_405_and_no_data_to_anybody(st):
+    iid, _, _ = paid(st)
+    before = len(st.svc.entries), len(st.sim.requests)
+    for who in ("audit_desk", "onboarding", "scheduler", None):
+        for path in (f"/fin/v1/invoices/{iid}/audit-status", "/fin/v1/invoices/no-such-invoice/audit-status"):
+            r = st.client.get(path, headers=st.headers(who))
+            assert r.status_code == 405 and r.json() == {"detail": "Method Not Allowed"}, (who, path, r.text)
+            assert r.headers["allow"] == "POST"
+    # the other narrow callers, and any other spelling, keep the allowlist's 403
+    assert st.get(f"/fin/v1/invoices/{iid}/audit-status", caller="seo_02").status_code == 403
+    for tail in ("audit-status%3F", "audit%2Dstatus", "audit-status/x"):
+        assert st.get(f"/fin/v1/invoices/{iid}/{tail}", caller="audit_desk").status_code == 403, tail
+    assert (len(st.svc.entries), len(st.sim.requests)) == before
+
+
+@pytest.mark.parametrize("sent_body", [b"", b"null", b"[]", b'""', b'{"request_id": "aj-1"}', b'{"deliver_ok": true}'])
+def test_the_ask_carries_an_empty_object_and_nothing_else(st, sent_body):
+    iid, _, _ = paid(st)
+    before = len(st.sim.requests)
+    r = st.client.post(f"/fin/v1/invoices/{iid}/audit-status", content=sent_body,
+                       headers={**st.headers("audit_desk"), "Content-Type": "application/json"})
+    assert r.status_code == 422 and len(st.sim.requests) == before, r.text
+
+
+def test_the_same_ask_again_is_a_new_question(st):
+    """No event tells Finance of the refund: only asking Stripe again can turn the yes into a no."""
+    iid, _, pi = paid(st)
+    assert status(st, iid)["deliver_ok"] is True
+    st.sim.refund(pi)
+    entries = len(st.svc.entries)
+    assert view(st, iid, "deliver_ok", "state", "refunded") == (False, "gone", PRICE)
+    booked = len(st.svc.entries)
+    assert booked == entries + 1
+    status(st, iid)
+    assert len(st.svc.entries) == booked, "the same movement twice"
+
+
+def test_a_refused_clients_payment_the_status_itself_finds_is_booked_and_held(st):
+    """Stripe's events never came; the page is over, so the status reads it, and Compliance is asked first."""
+    inv = issue(st, desk_draft(st))
+    iid, cs = inv["invoice_id"], page(st, inv)
+    st.sim.pay(cs["session_id"], method="card")
+    st.f["compliance"].activations = {"acme-1": {"allowed": False, "reasons": ["hold open: sanctions_match"]}}
+    st.clock.advance(hours=25)
+    s = status(st, iid)
+    assert (s["money_seen"], s["here"], s["held"], s["deliver_ok"]) == (True, PRICE, True, False)
+    assert st.svc.db["invoices"][iid]["held_compliance"]["reason"].startswith("no current Compliance activation")
+    assert not [c for c in st.svc.db["client_receipts"].values() if c["invoice_id"] == iid]
 
 
 def test_everything_survives_a_restart(tmp_path, keys):  # noqa: F811
@@ -442,7 +492,7 @@ def test_everything_survives_a_restart(tmp_path, keys):  # noqa: F811
     b.svc.close()
 
 
-ROUTES = {("GET", "/fin/v1/invoices/{invoice_id}/audit-status"), ("POST", "/fin/v1/invoices"),
+ROUTES = {("POST", "/fin/v1/invoices/{invoice_id}/audit-status"), ("POST", "/fin/v1/invoices"),
           ("POST", "/fin/v1/invoices/{invoice_id}/stripe-checkout"),
           ("POST", "/fin/v1/invoices/{invoice_id}/stripe-checkout/replace"), ("GET", "/fin/v1/audit-desk/drafts/{request_id}")}
 

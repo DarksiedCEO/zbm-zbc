@@ -145,8 +145,8 @@ def test_two_requests_at_once_make_one_invoice(st):
 def test_other_callers_draft_as_before(st):
     r = st.post("/fin/v1/invoices", body(line={"description": "Audit"}, due_days=0), caller="onboarding")
     assert r.status_code == 201 and not hasattr(st.f["legal"], "price_asked")
-    assert st.get(f"/fin/v1/invoices/{r.json()['invoice']['invoice_id']}/audit-status",
-                  caller="audit_desk").status_code == 404
+    assert st.post(f"/fin/v1/invoices/{r.json()['invoice']['invoice_id']}/audit-status", {},
+                   caller="audit_desk").status_code == 404
 
 
 # --------------------------------------------------------------------------------------------- the payment page

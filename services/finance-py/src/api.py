@@ -258,7 +258,8 @@ PAYOUT_RAIL_EVENTS_ROUTE = re.compile(r"/fin/v1/rails/(?:%s)/events" % "|".join(
 # anything but 403.
 #   - seo_02 (AEGIS SEO Wave 3 M2): the narrow invoice status read.
 #   - audit_desk (the audit job): drafts the invoice of an accepted SOW, makes or replaces its payment page,
-#     reads its status and whether a draft request made an invoice (its own invoices only). It never approves, voids or refunds.
+#     asks for its status (a POST: it asks Stripe and books what Stripe says) and reads whether a draft request made an
+#     invoice (its own invoices only). It never approves, voids or refunds.
 #   - rail_gateway (ADR 0023, AEGIS A1 M1): the internet-facing stripe-gateway's caller; Stripe webhooks only. It
 #     used to reach every ``caller()`` route (invoices, treasury, breaks, audit export, payables) and the dispute
 #     opener.
@@ -269,7 +270,7 @@ NAMED_ROUTES: dict[str, tuple[tuple[str, re.Pattern], ...]] = {
     "seo_02": (("GET", SEO_STATUS_ROUTE),),
     "rail_gateway": (("POST", STRIPE_EVENTS_ROUTE),),
     "payout_rail_gateway": (("POST", PAYOUT_RAIL_EVENTS_ROUTE),),
-    "audit_desk": (("GET", AUDIT_STATUS_ROUTE), ("POST", re.compile(r"/fin/v1/invoices")),
+    "audit_desk": (("POST", AUDIT_STATUS_ROUTE), ("POST", re.compile(r"/fin/v1/invoices")),
                    ("POST", re.compile(r"/fin/v1/invoices/[A-Za-z0-9._:-]{1,128}/stripe-checkout(/replace)?")),
                    ("GET", re.compile(r"/fin/v1/audit-desk/drafts/[A-Za-z0-9._:-]{1,128}"))),
     "ops_cron": (("POST", re.compile(r"/fin/v1/jobs/stripe-sessions/run")),),
@@ -424,6 +425,10 @@ def create_app(service: Service, settings: config_mod.Settings) -> FastAPI:
         # percent-encoding at all in a narrow caller's path: none of their routes needs one.
         name = callers.identify(request.headers.get(CALLER_HEADER))
         raw_path = request.scope.get("raw_path") or b""
+        if name == "audit_desk" and request.method == "GET" and b"%" not in raw_path \
+                and AUDIT_STATUS_ROUTE.fullmatch(request.scope["path"]):
+            # the status was a GET until 2026-12-24: its one caller gets the router's own answer, not "not yours"
+            return JSONResponse(status_code=405, headers={"Allow": "POST"}, content={"detail": "Method Not Allowed"})
         if name in NAMED_ONLY and (b"%" in raw_path or "?" in request.scope["path"] or "#" in request.scope["path"]
                                    or not named_route_allowed(name, request.method, request.scope["path"])):
             return JSONResponse(status_code=403, content={"detail": "this caller reaches only the routes that "
@@ -561,10 +566,12 @@ def create_app(service: Service, settings: config_mod.Settings) -> FastAPI:
         nothing more (no lines, amounts, descriptions, template variables or legal references)."""
         return svc.invoice_status(_id(invoice_id))
 
-    @app.get("/fin/v1/invoices/{invoice_id}/audit-status", dependencies=auth)
-    def invoice_audit_status(invoice_id: str, _: str = Depends(caller("audit_desk"))) -> dict:
+    @app.post("/fin/v1/invoices/{invoice_id}/audit-status", dependencies=auth)
+    def invoice_audit_status(invoice_id: str, _: str = Depends(caller("audit_desk")),
+                             _req: m.AuditStatusAsk = Depends(body(m.AuditStatusAsk))) -> dict:
         """What the audit job needs before it goes on: money taken back, an open dispute, a hold, the payment page and
-        the status, all from one moment, for an invoice this caller drafted (any other: 404)."""
+        the status, all from one moment, for an invoice this caller drafted (any other: 404). A POST because it writes:
+        it asks Stripe and books a movement Finance had not heard of. No answer is ever kept or given twice."""
         return svc.audit_status(_id(invoice_id))
 
     @app.get("/fin/v1/audit-desk/drafts/{request_id}", dependencies=auth)

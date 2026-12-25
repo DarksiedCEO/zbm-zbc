@@ -106,7 +106,7 @@ CALLER_ROUTES = [
     ("POST", "/fin/v1/stripe/events", {"rail_gateway"}),
     ("POST", "/fin/v1/invoices/fin-inv-X/stripe-checkout", {"onboarding", "audit_desk"}),
     ("GET", "/fin/v1/invoices/fin-inv-X/stripe-checkout", {"onboarding"}),
-    ("GET", "/fin/v1/invoices/fin-inv-X/audit-status", {"audit_desk"}),
+    ("POST", "/fin/v1/invoices/fin-inv-X/audit-status", {"audit_desk"}),
     ("POST", "/fin/v1/invoices/fin-inv-X/stripe-checkout/replace", {"audit_desk"}),
     ("GET", "/fin/v1/audit-desk/drafts/aj-1", {"audit_desk"}),
 ]

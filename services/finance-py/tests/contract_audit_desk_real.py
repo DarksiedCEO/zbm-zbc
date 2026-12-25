@@ -242,7 +242,7 @@ def main() -> int:
     out["second_link_billed"] = [draft({k: x[k] for k in ref}, "750.00")[0] for x in sows]
 
     def look():
-        _, st = job("fin", "GET", f"/fin/v1/invoices/{iid}/audit-status")
+        _, st = job("fin", "POST", f"/fin/v1/invoices/{iid}/audit-status", {})
         return [st[k] for k in ("status", "state", "deliver_ok", "stripe", "dispute", "past_dispute", "page")]
 
     def pay_page():
@@ -264,7 +264,7 @@ def main() -> int:
     event("charge.dispute.closed", {"id": du, "object": "dispute", "payment_intent": pi})
     out["lost"] = look()
     out["page_after_loss"] = pay_page()[0]
-    out["status_fields"] = sorted(job("fin", "GET", f"/fin/v1/invoices/{iid}/audit-status")[1])
+    out["status_fields"] = sorted(job("fin", "POST", f"/fin/v1/invoices/{iid}/audit-status", {})[1])
     with COMP:
         CG.attest(cx, "acme-1", result="potential_match")
     out["after_a_hit"] = clearance(msa=msa)

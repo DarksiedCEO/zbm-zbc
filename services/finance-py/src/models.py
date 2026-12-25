@@ -211,6 +211,11 @@ class RunRequest(Strict):
     request_id: Id
 
 
+class AuditStatusAsk(Strict):
+    """``{}`` and nothing else. No request id on purpose: under one, a repeated ask would be owed the first answer, and
+    an old ``deliver_ok`` must never be given again. Repeating is safe: each movement has its own identity."""
+
+
 # --- rules ----------------------------------------------------------------------------------------------------------
 
 class RuleProposalRequest(Strict):
