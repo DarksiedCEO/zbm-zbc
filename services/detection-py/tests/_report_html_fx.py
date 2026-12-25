@@ -93,7 +93,7 @@ def make_scan(work: Path, monkey, *, orders: list[dict] | None = None, catalog: 
     c = conn(CLIENT, SHOP, write_secret(work, "fake.token", TOKEN))
     c["catalog_reads"] = catalog_reads
     if max_orders:
-        c["budget"] = {"max_orders": max_orders}
+        c["budget"] = {"max_orders": max_orders, "max_cost_points": 1_000_000}
     service = StoreService(connections_file=write_connections(work, [c]), ledger=MemoryLedger(),
                            transport=fake.transport, monotonic=Clock().monotonic, sleep=Clock().sleep,
                            now=lambda: AT, compliance=AllowCompliance(), catalog_reads_enabled=catalog_reads,

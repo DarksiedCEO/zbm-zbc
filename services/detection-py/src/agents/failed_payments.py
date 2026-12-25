@@ -383,6 +383,15 @@ def close_account(account: OpenAccount, payments: list[OrderPaymentState], findi
                   as_of: datetime, rules: FailedPaymentRules = DEFAULT_RULES) -> Account:
     """The check's account, closed. ``found`` counts ORDERS (every unpaid one that is old enough and that no later paid
     order may have settled), ``listed`` the findings, each of which can stand for several of them."""
+    left, settled, named = left_out(payments, as_of=as_of, rules=rules)
+    return account.close(left, found=len(payments) - sum(left.values()), listed=len(findings), rules=named,
+                         paid_later=settled)
+
+
+def left_out(payments: list[OrderPaymentState], *, as_of: datetime, rules: FailedPaymentRules = DEFAULT_RULES,
+             ) -> tuple[Counter, list[str], dict[str, int]]:
+    """(orders that are no finding, by word; those a later paid order may have settled, by id; the rules the words
+    name). Every other order is found."""
     window = intent_window(rules)
     left: Counter = Counter()
     settled = [p.order_id for p in payments if _completed(p, window)]
@@ -394,9 +403,25 @@ def close_account(account: OpenAccount, payments: list[OrderPaymentState], findi
             left["too_new_approved" if p.financial_status == PaymentState.AUTHORIZED else "too_new_waiting"] += 1
     ages = {"approved_min_days": rules.authorized_min_age_days,
             "waiting_min_days": max(rules.pending_min_age_days, rules.reorder_window_days)}
-    named = {RULE_OF[w]: ages[RULE_OF[w]] for w in left if w in RULE_OF}
-    return account.close(left, found=len(payments) - sum(left.values()), listed=len(findings), rules=named,
-                         paid_later=settled)
+    return left, settled, {RULE_OF[w]: ages[RULE_OF[w]] for w in left if w in RULE_OF}
+
+
+def first_ones(payments: list[OrderPaymentState], *, as_of: datetime, most: int, most_records: int,
+               rules: FailedPaymentRules = DEFAULT_RULES) -> list[OrderPaymentState]:
+    """The records of the first findings, whole purchases only: ``detect`` says of them alone what it says of them among
+    all. First the approvals that can still be captured, the oldest first (they lapse first, and "may be the same cart
+    as" names an earlier one); then the rest, the newest first."""
+    window = intent_window(rules)
+    picks = [p for intent in _intents(payments) if (p := _pick(intent, as_of, rules, window)) is not None]
+    can_be_captured = sorted((p for p in picks if p.capturable), key=lambda p: _order_key(p.members[0]))
+    others = sorted((p for p in picks if not p.capturable), key=lambda p: _order_key(p.rep), reverse=True)
+    wanted: set[str] = set()
+    for pick in (can_be_captured + others)[:most]:
+        ids = {m.order_id for m in pick.members}
+        if len(wanted) + len(ids) > most_records:
+            break
+        wanted |= ids
+    return [p for p in payments if p.order_id in wanted]
 
 
 def detect(payments: list[OrderPaymentState], *, client_id: str, as_of: datetime,

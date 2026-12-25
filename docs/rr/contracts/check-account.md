@@ -9,10 +9,15 @@ had looked at, because findings travel and the work behind them did not.
 
 - `read = looked_at + everything left out`. An account that breaks this cannot be built, by anyone.
 - `found` counts in the unit of the question (unpaid orders, not groups); `listed` is the number of findings.
-- `paid_later`: the ids of the orders left out under that word, all of them, so the page can name each.
-- `kept_back: [{word, n}]` (stacked codes only, word `under_two_codes`): orders the reader looked at itself and did not hand
+- `paid_later`: the ids of the orders left out under that word, all of them (but see `not_listed`), so the page can name each.
+- `kept_back: [{word, n}]` (stacked codes only, words `under_two_codes`, `nothing_beyond_one_code`): orders the reader looked at itself and did not hand
   over, because they cannot be a finding. They are part of `looked_at`, not of `left_out`. The check demands
-  `looked_at = handed over + kept back`, exactly. The page counts them as judged.
+  `looked_at = handed over + kept back + not listed`, exactly. The page counts them as judged.
+- `not_listed: {found, with_amount, estimated_usd, paid_later}` (stacked codes and unpaid orders, a read of over 1,000
+  orders only): what the reader found with the check's own code and does not hand over, because the list is bounded
+  (`store-read.md`). `found` is part of `looked_at`, and the check adds it to its own `found`; the report adds
+  `estimated_usd` to the check's total. `paid_later` is a number: the ids are in the coverage note, `orders_paid_later`,
+  and the report refuses a scan where they are not all there.
 - `cut_by`: the read ended before the end of the store. How much lies beyond is unknown.
 
 | step | who | what |

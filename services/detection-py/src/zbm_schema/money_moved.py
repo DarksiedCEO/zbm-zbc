@@ -18,7 +18,7 @@ from __future__ import annotations
 import re
 from collections import Counter
 from decimal import Decimal
-from typing import Iterable
+from typing import Callable, Iterable
 
 # The money moved in full and none went back. "completed" is the word of sources that are not Shopify for a finished
 # order (zbm_schema.Order.status); Shopify never sends it.
@@ -34,6 +34,10 @@ NO_FIGURE: dict[str, str] = {
     "pending": "the payment has not arrived, so no money has moved",
     "expired": "the payment approval ran out before it was captured, so no money has moved",
     "voided": "the payment approval was cancelled, so no money has moved",
+    "paid_with_stored_value": "paid in part or in full with a gift card or store credit, and the store read does not "
+                              "say how much of it was money",
+    "payment_method_not_read": "Shopify did not tell us how the order was paid, so it can be a gift card or store "
+                               "credit and not money",
     "unknown": "the store gives no payment state, so it is not known that money moved",
 }
 REFUND_NOT_BOUNDED = "money went back on this order, and this check does not see how much the customer paid in the end"
@@ -64,10 +68,15 @@ def capped(figure: Decimal, paid: Decimal) -> Decimal:
     return max(Decimal("0.00"), min(figure, paid))
 
 
-def orders_without_figure(nodes: Iterable) -> dict[str, int]:
+def _shopify_state(node) -> object:
+    return node.displayFinancialStatus
+
+
+def orders_without_figure(nodes: Iterable, state: Callable[[object], object] = _shopify_state) -> dict[str, int]:
     """{payment state: orders} over one read's order nodes, for the states without a figure in any check (a refunded
     order can have one in the checks that see the refund). Test and cancelled orders
-    are in no check, so they are not counted; an order read twice counts once, by its first copy."""
+    are in no check, so they are not counted; an order read twice counts once, by its first copy. ``state``: the word
+    the checks get for an order's payment, where that says more than Shopify's own."""
     seen: set[str] = set()
     states: Counter = Counter()
     for n in nodes:
@@ -75,6 +84,6 @@ def orders_without_figure(nodes: Iterable) -> dict[str, int]:
             continue
         seen.add(n.legacyResourceId)
         if not n.test and n.cancelledAt is None and \
-                no_figure_reason(n.displayFinancialStatus, refund_bounded=True) is not None:
-            states[state_word(n.displayFinancialStatus)] += 1
+                no_figure_reason(state(n), refund_bounded=True) is not None:
+            states[state_word(state(n))] += 1
     return dict(sorted(states.items()))

@@ -103,11 +103,13 @@ from typing import Callable, Optional
 import httpx
 
 from zbm_schema import Order
+from zbm_schema.account import NAMES_FIELD
 from zbm_schema.money_moved import orders_without_figure
 from zbm_schema.revenue import resolve_timezone, timezone_well_formed
 from zbm_schema.shipping_fee import ShippingFeeRules
 
 from . import accounts as check_accounts
+from . import hand_over
 from . import order_view
 from . import orders_query as oq
 from . import shopify_models as m
@@ -142,7 +144,7 @@ from .shipping_fee import AGENT_ID as SHIPPING_FEE_AGENT_ID
 from .shipping_fee import coverage_entry as shipping_fee_coverage
 from .shipping_fee import translate_shipping_fee
 from .shopify_client import ShopifySession
-from .translate import agent_coverage, translate
+from .translate import agent_coverage, payment_state, translate
 
 # orchestrator-go caps a detection-py response at 8 MiB (ADR 0001 "Request limits"); the snapshot stays under 7.
 MAX_SNAPSHOT_BYTES = 7 * 1024 * 1024
@@ -151,7 +153,7 @@ DATA_SOURCE = "shopify"
 DEFAULT_MAX_CONCURRENT_SYNCS = 2
 # orchestrator-go takes at most this many records of one kind in a snapshot (MaxSnapshotOrders), a check this many in
 # one request (api.MAX_BATCH_ITEMS).
-MAX_HANDED_OVER = 1000
+MAX_HANDED_OVER = hand_over.MAX_RECORDS
 # After these a read that kept pages is still good: the next sync goes on with it. After any other word it is kept only
 # if this step brought pages (one bad answer after an hour of reading), so nothing that never works is tried for ever.
 GOES_ON = frozenset({"STORE_DEADLINE_EXCEEDED", "STORE_UNAVAILABLE", "STORE_THROTTLED", "STORE_READS_DISABLED",
@@ -163,8 +165,9 @@ ENDS = frozenset({"STORE_REGISTRATION_CHANGED", "STORE_SHOP_MISMATCH", "STORE_SN
 # yet with a real one: rounded up.
 POINTS_PER_ORDER, SECONDS_PER_ORDER, USUAL_RATE = 40, 0.25, 100.0
 MEASURES_PER_DAY = 24
+STEP_PAUSE_S = 120.0                    # between two steps: what the audit job waits
 MEASURE_S = 30.0                        # for one count; the audit job stops listening after 60
-NEVER_READABLE = frozenset({"STORE_CURRENCY_UNSUPPORTED", "STORE_SHOP_MISMATCH"})
+NEVER_READABLE = frozenset({"STORE_CURRENCY_UNSUPPORTED", "STORE_SHOP_MISMATCH", "STORE_QUERY_TOO_COSTLY"})
 TOO_MANY_WHY = ("not checked: this check has to see all orders at once and takes at most "
                 f"{MAX_HANDED_OVER:,} of them, and this read holds more")
 CATALOG_AGENT_ID = "broken-store-flows-v1"
@@ -277,18 +280,6 @@ def _progress(read: OpenRead) -> dict[str, int | None]:
 
 def _known_zone(name: Optional[str]) -> bool:
     return name is not None and timezone_well_formed(name) and resolve_timezone(name) is not None
-
-
-def _handed_over(orders: list[Order], accounts: Optional[dict]) -> list[Order]:
-    """The orders in the snapshot. One scan request takes MAX_HANDED_OVER; a larger read hands over only the orders
-    that can hold codes used together, and its account says how many it kept back (docs/rr/contracts/
-    check-account.md, ``kept_back``). A read that is still too large is refused whole: nothing is cut off in silence."""
-    if len(orders) <= MAX_HANDED_OVER:
-        return orders
-    handed = [o for o in orders if len(o.discounts) > 1]
-    if not accounts or len(handed) > MAX_HANDED_OVER:
-        raise StoreError("STORE_SNAPSHOT_TOO_LARGE")
-    return handed
 
 
 def _strict_bools(**switches) -> None:
@@ -416,7 +407,8 @@ class StoreService:
             with self._state:
                 self._snapshots.pop(client_id, None)       # deregistered: its data goes too
             self._shelf.drop(client_id)
-            raise StoreError("NOT_CONNECTED")
+            raise StoreError("NOT_CONNECTED",
+                             because="CLIENT_NOT_REGISTERED" if self.configured else "CONNECTIONS_NOT_CONFIGURED")
         return conn
 
     def status(self, client_id: str) -> dict:
@@ -424,7 +416,7 @@ class StoreService:
         try:
             conn = self._connection(client_id)
         except StoreError as e:
-            return {**out, "connected": False, "reason": e.code}
+            return {**out, "connected": False, "reason": e.code, **({"because": e.because} if e.because else {})}
         with self._state:
             snap = self._current(client_id, conn)
         # gremlin off_bytes (Lane M): the key exists only when the revenue switch is on, so a switch-OFF status is
@@ -545,24 +537,48 @@ class StoreService:
 
     def measure(self, client_id: str) -> dict:
         """How many orders the window holds and whether one read can take them all. ``readable``: "yes"; "no", with the
-        limit in the way; "unknown" with the reason, which is never a yes. No order is read. Every rule before the
-        first call to the store is the sync's: kill switch, registration, Compliance, ledger first."""
+        limit in the way; "unknown" with the reason, which is never a yes. When the size fits, one order and one record
+        of each other list are asked for exactly as the read will ask, and dropped: what Shopify refuses then, it
+        refuses before anybody has paid. Every rule before the first call to the store is the sync's: kill switch,
+        registration, Compliance, ledger first."""
         said = {"client_id": client_id, "orders_in_window": None, "exact": False, "limit": None, "readable": "unknown",
                 "reason": None, "read_seconds": None, "steps": None}
         try:
-            conn, count, exact, rate = self._count(client_id)
+            return {**said, **self._measured(client_id)}
         except StoreError as e:
             return {**said, "readable": "no" if e.code in NEVER_READABLE else "unknown", "reason": e.code}
+
+    def _sized(self, conn: Connection, count: int, exact: bool, rate: Optional[float]) -> dict:
+        """What the number of orders alone says."""
         limit = conn.budget.max_orders
         seconds = math.ceil(max(count * POINTS_PER_ORDER / (rate or USUAL_RATE), count * SECONDS_PER_ORDER))
+        steps = max(1, math.ceil(seconds / self._deadline))
         why = ("MORE_ORDERS_THAN_LIMIT" if count > limit
                else "MORE_POINTS_THAN_LIMIT" if count * POINTS_PER_ORDER > conn.budget.max_cost_points
+               # a read older than half of the snapshot's life begins again (_open_read), so this one would never end
+               else "MORE_TIME_THAN_LIMIT"
+               if seconds + (steps - 1) * STEP_PAUSE_S > conn.budget.snapshot_max_age_hours * 1800
                else None if exact else "COUNT_NOT_EXACT")
-        return {**said, "orders_in_window": count, "exact": exact, "limit": limit, "reason": why,
+        return {"orders_in_window": count, "exact": exact, "limit": limit, "reason": why,
                 "readable": "yes" if why is None else "unknown" if why == "COUNT_NOT_EXACT" else "no",
-                "read_seconds": seconds, "steps": max(1, math.ceil(seconds / self._deadline))}
+                "read_seconds": seconds, "steps": steps}
 
-    def _count(self, client_id: str) -> tuple[Connection, int, bool, Optional[float]]:
+    def _try_one_of_each(self, session: ShopifySession, conn: Connection, now: datetime) -> Optional[str]:
+        """The read's own queries, one record each. The word for what would spoil every report of this store, or None;
+        any other trouble raises, as in the read."""
+        most = conn.budget.max_cost_points
+        audit = self._payments_enabled or self._reads_catalog(conn)
+        read = session.read_orders(now=now, lookback_days=conn.budget.lookback_days, max_orders=1, max_cost_points=most,
+                                   shipping_fee=self._ship_fee_on(conn),
+                                   **({"audit_fields": True} if audit else {}),
+                                   **({"with_customer": self._customer_matching} if self._customer_matching else {}))
+        if self._reads_catalog(conn):
+            session.read_catalog(max_products=1, max_collections=1, max_menus=1, max_cost_points=most)
+        return "PAYMENT_METHODS_REFUSED" if oq.ORDER_GATEWAYS in read.fields_refused else None
+
+    def _measured(self, client_id: str) -> dict:
+        if not self.configured:
+            raise StoreError("CONNECTIONS_NOT_CONFIGURED")
         if self.killed():
             raise StoreError("STORE_READS_DISABLED")
         conn = self._connection(client_id)
@@ -590,15 +606,17 @@ class StoreService:
             failure = None
             try:
                 self._sign_in(session, conn, secrets_held)
-                got = session.count_window(now=now, lookback_days=conn.budget.lookback_days,
-                                           limit=conn.budget.max_orders + 1)
+                said = self._sized(conn, *session.count_window(now=now, lookback_days=conn.budget.lookback_days,
+                                                               limit=conn.budget.max_orders + 1))
+                if said["readable"] == "yes" and (why := self._try_one_of_each(session, conn, now)):
+                    said |= {"readable": "no", "reason": why}
             except StoreError as e:
                 failure = e.code
             except Exception:  # noqa: BLE001 - as in a sync: anything else is a malformed answer
                 failure = "STORE_RESPONSE_INVALID"
             if failure is not None:
                 raise StoreError(failure)      # new, outside the except block: nothing of the answer in it
-            return conn, *got
+            return said
         finally:
             self._sync_slots.release()
 
@@ -767,7 +785,9 @@ class StoreService:
         # copy where copies differ, and an order whose copies do not say which is later left out (for payments kept as a
         # possible payer only). main's translate is unchanged; what the view took away is added to its counts.
         view = order_view.build(read.orders)
-        orders, counts = translate(list(view.orders), **({"gift_cards": True} if audit else {}))
+        methods_refused = oq.ORDER_GATEWAYS in read.fields_refused
+        orders, counts = translate(list(view.orders),
+                                   **({"gift_cards": True, "methods_refused": methods_refused} if audit else {}))
         accounts = {}
         counts["orders_read"] = len(read.orders)
         counts["orders_excluded"] = view.disclose({"left_out": counts["orders_excluded"]})["left_out"]
@@ -894,8 +914,9 @@ class StoreService:
         coverage = {"data_source": DATA_SOURCE, "shop": conn.shop, "api_version": m.API_VERSION,
                     "taken_at": now.isoformat(), "window": window, "counts": counts, "agents": agents,
                     "customer_data": customer_data}
-        handed = _handed_over(orders, accounts)
-        without_figure = orders_without_figure(order_view.build(read.orders).orders)
+        methods_refused = oq.ORDER_GATEWAYS in read.fields_refused
+        without_figure = orders_without_figure(order_view.build(read.orders).orders, **(
+            {"state": lambda n: payment_state(n, methods_refused)} if accounts else {}))
         if without_figure:                  # absent when every order may have a figure (the note is then main's)
             coverage["orders_without_figure"] = without_figure
         if zone := next((z for z in (read.shop_timezone, conn.store_timezone) if accounts and _known_zone(z)), None):
@@ -903,11 +924,6 @@ class StoreService:
         if read.fields_refused:             # the audit's fields Shopify did not give (orders_query.AUDIT_GROUPS)
             coverage["order_fields_refused"] = list(read.fields_refused)
         hashed_extra: dict = {}
-        if accounts:                        # docs/rr/contracts/check-account.md: opened here, closed by each check
-            hashed_extra["accounts"] = {k: [a.model_dump(mode="json") for a in v] for k, v in accounts.items()}
-            if len(handed) < len(orders):   # the check adds up: what it is handed and this are all we looked at
-                hashed_extra["accounts"][check_accounts.STACKED][0]["kept_back"] = [
-                    {"word": "under_two_codes", "n": len(orders) - len(handed)}]
         if catalog is not None:
             complete = catalog.products_complete and catalog.collections_complete and catalog.menus_complete
             agents[CATALOG_AGENT_ID] = {"covered": complete, "why": _catalog_why(catalog, catalog_counts)}
@@ -951,12 +967,10 @@ class StoreService:
                    else PAYMENTS_COVERAGE_WHY_CUSTOMER)
             coverage["agents"][PAYMENTS_AGENT_ID] = {"covered": True, "why": why}
             coverage["payments"] = payment_counts
-            hashed_extra["payments"] = [r.model_dump(mode="json") for r in payment_records]
-            if len(payment_records) > MAX_HANDED_OVER:       # it groups orders by item: no part of them can be cut off
-                raise StoreError("STORE_SNAPSHOT_TOO_LARGE")
-        order_json = [o.model_dump(mode="json") for o in handed]
+        records_of = {} if payments is None else {check_accounts.UNPAID: payments[0]}
+        order_json, snapshot_id, body = self._fitting(conn, now, orders, records_of, accounts or {}, coverage,
+                                                      hashed_extra)
         refund_counts = None
-        snapshot_id, body = self._encode(conn, coverage, order_json, hashed_extra)
         if refunds is not None:
             records, refund_counts = refunds
             conflict = refund_counts["left_out"].get(order_view.CONFLICT_REASON, 0)
@@ -979,6 +993,40 @@ class StoreService:
                         credential=conn.credential, approval_ref=conn.approval.approval_ref,
                         catalog_reads=conn.catalog_reads, refund_counts=refund_counts,
                         shipping_fee_rules=rules_key)
+
+    def _fitting(self, conn: Connection, now: datetime, orders: list[Order], records_of: dict, accounts: dict,
+                 coverage: dict, extra: dict) -> tuple[list, str, bytes]:
+        """(the orders handed over, snapshot id, body), with ``extra`` completed. Without accounts (main's switches) the
+        records go whole, and too many are refused. With them a large read hands over the records of its first findings
+        and the account tells the whole (hand_over.py); should even those not fit the size limit, half as many."""
+        stacked_id, unpaid_id = check_accounts.STACKED, check_accounts.UNPAID
+        unpaid = records_of.get(unpaid_id)
+        if not accounts and max(len(orders), len(unpaid or ())) > MAX_HANDED_OVER:
+            raise StoreError("STORE_SNAPSHOT_TOO_LARGE")
+        opened, handed = dict(accounts), orders
+        most = hand_over.MAX_LISTED if any(hand_over.is_large(a.read) for q in (stacked_id, unpaid_id)
+                                           for a in opened.get(q, ())) else None
+        while True:
+            if most is not None:
+                handed, account = hand_over.stacked(orders, accounts[stacked_id][0], most=most,
+                                                    client_id=conn.client_id)
+                opened[stacked_id] = [account]
+                if records_of:
+                    unpaid, account, names = hand_over.unpaid(records_of[unpaid_id], accounts[unpaid_id][0], most=most,
+                                                              as_of=now)
+                    opened[unpaid_id] = [account]
+                    coverage.pop(NAMES_FIELD, None)
+                    if names:
+                        coverage[NAMES_FIELD] = names
+            if opened:
+                extra["accounts"] = {k: [a.model_dump(mode="json") for a in v] for k, v in opened.items()}
+            if unpaid is not None:
+                extra["payments"] = [r.model_dump(mode="json") for r in unpaid]
+            order_json = [o.model_dump(mode="json") for o in handed]
+            snapshot_id, body = self._encode(conn, coverage, order_json, extra)
+            if len(body) <= MAX_SNAPSHOT_BYTES or not opened or most == 1:
+                return order_json, snapshot_id, body
+            most = hand_over.MAX_LISTED if most is None else most // 2
 
     def _drop_refunds(self, conn: Connection, coverage: dict, order_json: list, refund_counts: dict,
                       off_id: str, off_body: bytes, hashed_extra: Optional[dict] = None) -> tuple[str, bytes, dict]:
