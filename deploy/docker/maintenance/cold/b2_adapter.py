@@ -7,13 +7,14 @@ import fcntl,hashlib,json,os,re,stat
 from pathlib import Path
 from bounded_process import Budget,run_fixed
 from member_limits import limits
-from capacity_policy import spool_bytes,output_bytes
+from capacity_policy import spool_bytes,output_bytes,archive_bytes
 class Refused(RuntimeError):pass
 MEMBERS=('ledger','finance','legal','compliance','seo')
 BINARY=Path('/opt/zbm-maintenance/bin/restic')
 BINARY_SHA='20d4142678d0d95ec11a4759def1b73fd9190abc9ca19e4b62d067c0b387e639'
 BASE='s3:https://s3.us-west-004.backblazeb2.com/zbm-zbc-backups-20261101/restic/sets/'
 MIB=1048576
+ARCHIVE='store.tar' # the one file of a backup in the form of store_archive
 
 def operational_command(repo,args):
  """Operational backups never access preservation or perform remote retention.
@@ -59,7 +60,13 @@ def files_shape(files,limit,total):
   size+=meta['bytes']
  if size>total:raise Refused('FILE_BYTES')
 
-def local_inventory(root,total=2*MIB):
+def is_archive(files):return type(files)is dict and set(files)=={ARCHIVE}
+def manifest_shape(files,member):
+ # Every manifest that is not of one archive is of the form before it: one entry per file of the store, and it keeps its bounds.
+ if is_archive(files):files_shape(files,1,archive_bytes(member))
+ else:files_shape(files,32,limits(member)['source'])
+
+def local_inventory(root,total=2*MIB,entries=64):
  out={};count=0;size=0
  for base,dirs,files in os.walk(root,followlinks=False):
   for name in dirs+files:
@@ -67,7 +74,7 @@ def local_inventory(root,total=2*MIB):
    if count>4096 or not (stat.S_ISDIR(st.st_mode) or stat.S_ISREG(st.st_mode)):raise Refused('LOCAL_ENTRIES')
    if stat.S_ISREG(st.st_mode):
     size+=st.st_size
-    if size>total or len(out)>=64:raise Refused('LOCAL_BYTES')
+    if size>total or len(out)>=entries:raise Refused('LOCAL_BYTES')
     h=hashlib.sha256()
     with p.open('rb') as f:
      left=st.st_size
@@ -103,7 +110,7 @@ class Adapter:
   manifest=seal['manifest']
   if not isinstance(manifest,dict) or set(manifest)!={'member','set_id','files'} or manifest['member']!=self.member or manifest['set_id']!=self.run:raise Refused('MANIFEST_CONTEXT')
   self.profile=limits(self.member)
-  files_shape(manifest['files'],32,self.profile['source']);files_shape(seal['repository_files'],64,self.profile['repository'])
+  manifest_shape(manifest['files'],self.member);files_shape(seal['repository_files'],64,self.profile['repository'])
   if 'manifest.json' in manifest['files']:raise Refused('MANIFEST_ALIAS')
   for value in (key_id,key,password):
    if not isinstance(value,str) or not 1<=len(value)<=4096 or any(c in value for c in ('\x00','\n','\r')):raise Refused('CREDENTIAL_SHAPE')
@@ -123,7 +130,7 @@ class Adapter:
  def command(self,*args):
   operational_command(self.remote,args)
   spool_guard(self.root)
-  out=run_fixed([str(BINARY),'--no-cache','-r',self.remote,*args],env=self.env,cwd=self.root,budget=self.budget,output_limit=self.profile['source'] if args and args[0]=='dump' else MIB)
+  out=run_fixed([str(BINARY),'--no-cache','-r',self.remote,*args],env=self.env,cwd=self.root,budget=self.budget,output_limit=archive_bytes(self.member) if args and args[0]=='dump' else MIB)
   spool_guard(self.root)
   return out
  def verify(self,snapshot):

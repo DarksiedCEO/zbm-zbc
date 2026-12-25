@@ -1,6 +1,6 @@
 """How full the five stores are, once a day, and an alert in time (Gate 5, N24).
 
-Read-only for the owners: it asks what the coordinator asks before every backup (/status, inspect capacity). It keeps no client out and stops no
+Read-only for the owners (/status, inspect size): sizes only, answered also by an owner whose store is over its limits. It keeps no client out and stops no
 backup: its state and its outbox are files of its own, bounded, and every failure of it ends here. The limits it warns of are the backup's own:
 source bytes, number of source files, free space. At a limit the services stay open and there is no new backup of any store.
 """
@@ -26,7 +26,7 @@ REPEAT = {'EARLY': 7 * DAY, 'URGENT': DAY, 'FULL': DAY}  # until it is seen or o
 MEASUREMENT_LATE = 36 * 3600  # a store without a measurement for so long is an alert of its own
 MAIL_FAILED = 3600  # a mail that no provider took is written again after this
 
-SOURCE_FILES = 32  # cold_capture.source_inventory
+SOURCE_FILES = capacity_policy.SOURCE_FILES
 BACKUP_RESERVE = 2 * 1048576  # quota_capture.RESERVE
 KEPT = 60  # measurements of one store
 LEVELS = ('NONE', 'EARLY', 'URGENT', 'FULL')
@@ -114,8 +114,8 @@ class Watch:
 
     # ---- measuring
     def _ask(self, member):
-        answer = self.owners[member].call('/status', {'member': member, 'boot': 'discover', 'inspect': 'capacity'})
-        got = answer.get('capacity') if type(answer) is dict else None
+        answer = self.owners[member].call('/status', {'member': member, 'boot': 'discover', 'inspect': 'size'})
+        got = answer.get('size') if type(answer) is dict else None
         if type(got) is not dict or any(type(got.get(k)) is not int or got[k] < 0 for k in FIELDS):
             raise Refused('capacity answer')
         return {k: got[k] for k in FIELDS}

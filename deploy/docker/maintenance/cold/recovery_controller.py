@@ -74,8 +74,9 @@ def execute(value,*,restore,coordinator_factory,provider_factory,deliveries,cloc
  try:
   co.front.close();co.discover()
   for m in MEMBERS:
-   p=co.clients[m].call('/status',{'action':'recovery-source','member':m,'boot':co.doc['boots'][m],'set_id':run})
-   if p!={'member':m,'boot':co.doc['boots'][m],'set_id':run,'manifest_sha256':data['data']['members'][m]['manifest_sha256']}:raise Refused('restored source mount mismatch')
+   r=data['data']['members'][m];form={'form':r['form']} if 'form' in r else {} # a backup of the form before store_archive names none
+   p=co.clients[m].call('/status',{'action':'recovery-source','member':m,'boot':co.doc['boots'][m],'set_id':run,**form})
+   if p!={'member':m,'boot':co.doc['boots'][m],'set_id':run,'manifest_sha256':r['manifest_sha256']}:raise Refused('restored source mount mismatch')
   for m in MEMBERS:co.clients[m].call('/relay-bind',{'member':m,'boot':co.doc['boots'][m],'boots':co.doc['boots']})
   for m in START:co.command(m,'start')
   for m in MEMBERS:co.command(m,'verify')

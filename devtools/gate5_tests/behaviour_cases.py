@@ -324,7 +324,7 @@ def capacity(code):
     return told(sr.verify_facts, "capacity", bad, None, {}, step="capacity", ctx=types.SimpleNamespace(chain=[], m={"kind": "admission"}), now=now)
 
 
-HOLDS = {"HALF_OF_THE_BYTE_LIMIT_REACHED": {"source_bytes": 262144}, "HALF_OF_THE_FILE_LIMIT_REACHED": {"source_files": 16},
+HOLDS = {"HALF_OF_THE_BYTE_LIMIT_REACHED": {"source_bytes": 262144}, "HALF_OF_THE_FILE_LIMIT_REACHED": {"source_files": 256},
          "NOT_ENOUGH_FREE_SPACE_FOR_A_BACKUP": {"available_bytes": 1}, "GROWTH_IS_NOT_MEASURED_HERE": {"one_client_growth_bytes": 7}, "nothing": {}}
 
 

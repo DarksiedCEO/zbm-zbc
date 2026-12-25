@@ -2197,7 +2197,7 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                         'ENTRY_TRIES': 3,
                         'BY_HAND': 'WRITER_IS_STARTED_BY_THE_SITTING_RUNNER_ONLY'},
  'capacity_report': {'MEMBERS': {'set': ['compliance', 'finance', 'ledger', 'legal', 'seo']},
-                     'SOURCE_FILES': 32,
+                     'SOURCE_FILES': 512,
                      'BACKUP_RESERVE': 2097152,
                      'MOST_BYTES': 9223372036854775807,
                      'TODAY_ONLY': 'TODAY_BELOW_THE_LIMITS_GROWTH_NOT_MEASURED',
@@ -2208,7 +2208,7 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                             'limit. Leave the step open, call the coordinator; a higher limit needs Andre and '
                                             'new images'],
                                            ['HALF_OF_THE_FILE_LIMIT_REACHED',
-                                            'the daily backup refuses this store with more than 32 files. Delete nothing. '
+                                            'the daily backup refuses this store with more than 512 files. Delete nothing. '
                                             'Leave the step open, call the coordinator'],
                                            ['NOT_ENOUGH_FREE_SPACE_FOR_A_BACKUP',
                                             'enlarge the volume of this service in Railway (Andre approves its cost), measure '

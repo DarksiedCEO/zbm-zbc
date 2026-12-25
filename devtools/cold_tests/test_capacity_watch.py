@@ -1,6 +1,5 @@
 """N24: the daily look at the five stores, its alerts, and that it never touches a backup or a client. Synthetic numbers and senders only."""
 import _runtime_path  # noqa: F401
-import ast
 import json
 import re
 import sys
@@ -29,7 +28,7 @@ class Owner:
         self.asked.append((path, body))
         if not self.up:
             raise Refused('control outcome unavailable')
-        return {'member': self.member, 'capacity': {'source_bytes': self.size, 'source_files': self.files, 'available_bytes': self.free, 'available_inodes': 9}}
+        return {'member': self.member, 'size': {'source_bytes': self.size, 'source_files': self.files, 'available_bytes': self.free}}
 
 
 class Base(unittest.TestCase):
@@ -65,7 +64,7 @@ class Measuring(Base):
     def test_once_a_day_each_owner_read_only(self):
         self.go(3 * DAY)
         for o in self.owners.values():
-            self.assertEqual(o.asked, [('/status', {'member': o.member, 'boot': 'discover', 'inspect': 'capacity'})] * 3)
+            self.assertEqual(o.asked, [('/status', {'member': o.member, 'boot': 'discover', 'inspect': 'size'})] * 3)
         self.assertEqual(self.sent, [])  # an empty company that does not grow is no news
 
     def test_an_owner_that_does_not_answer_is_asked_again_every_ten_minutes(self):
@@ -105,7 +104,7 @@ class Alerts(Base):
         self.assertEqual((self.phases()[1:], self.watch.state['alerts']), ([], {}))
 
     def test_half_is_early_eighty_percent_is_urgent_above_the_limit_is_full(self):
-        for files, level in ((15, 'NONE'), (16, 'EARLY'), (25, 'EARLY'), (26, 'URGENT'), (32, 'URGENT'), (33, 'FULL')):
+        for files, level in ((255, 'NONE'), (256, 'EARLY'), (409, 'EARLY'), (410, 'URGENT'), (512, 'URGENT'), (513, 'FULL')):
             x = c.nearest(c.judged('legal', [{'at': START, 'source_bytes': 1, 'source_files': files, 'available_bytes': 2 ** 32}]))
             self.assertEqual((x['level'], x['days_left']), (level, None), files)
 
@@ -136,9 +135,9 @@ class Alerts(Base):
 
     def test_early_repeats_weekly_urgent_daily_until_seen_and_worse_is_told_again(self):
         legal = self.owners['legal']
-        legal.files = 16
+        legal.files = 256
         self.go(DAY + 3600)
-        self.assertEqual(self.phases(), ['storage.EARLY.legal.files-16-of-32.days-left-not-known'])
+        self.assertEqual(self.phases(), ['storage.EARLY.legal.files-256-of-512.days-left-not-known'])
         self.go(6 * DAY - 7200)
         self.assertEqual(len(self.phases()), 1)
         self.go(DAY)
@@ -146,7 +145,7 @@ class Alerts(Base):
         self.assertEqual(self.watch.seen(), {'seen': ['storage:legal']})
         self.go(30 * DAY, 3600)
         self.assertEqual(len(self.phases()), 2)
-        legal.files = 27
+        legal.files = 432
         self.go(3 * DAY + 3600)
         self.assertEqual([p.split('.')[1] for p in self.phases()[2:]], ['URGENT'] * len(self.phases()[2:]))
         self.assertIn(len(self.phases()[2:]), (3, 4))
@@ -154,26 +153,26 @@ class Alerts(Base):
         n = len(self.sent)
         self.go(5 * DAY, 3600)
         self.assertEqual(len(self.sent), n)
-        legal.files = 33
+        legal.files = 513
         self.go(DAY + 3600)
         self.assertEqual(self.phases()[-1].split('.')[1], 'FULL')
 
     def test_worse_is_told_at_once_not_at_the_next_repeat(self):
-        self.owners['legal'].files = 16
+        self.owners['legal'].files = 256
         self.go(DAY)
-        self.owners['legal'].files = 27
+        self.owners['legal'].files = 432
         self.go(1200)
         self.assertEqual([p.split('.')[1] for p in self.phases()], ['EARLY', 'URGENT'])
 
     def test_seen_covers_what_is_less_bad_and_not_a_new_rise(self):
-        for files, mails in ((27, 1), (20, 1), (27, 2)):
+        for files, mails in ((432, 1), (320, 1), (432, 2)):
             self.owners['legal'].files = files
             self.go(DAY)
             self.assertEqual(len(self.phases()), mails, files)
             self.watch.seen()
 
     def test_a_newer_word_replaces_one_that_waits(self):
-        self.owners['legal'].files = 33
+        self.owners['legal'].files = 513
         self.watch.dispatch = lambda now: None
         self.go(5 * DAY, 3600)
         self.assertEqual([m['key'] for m in self.watch.state['mails']], ['storage:legal'])
@@ -181,18 +180,18 @@ class Alerts(Base):
 
     def test_over_and_back_again_is_told_again(self):
         legal = self.owners['legal']
-        legal.files = 16
+        legal.files = 256
         self.go(DAY)
         self.watch.seen()
         legal.files = 6
         self.go(2 * DAY)
         self.assertEqual(self.watch.state['alerts'], {})
-        legal.files = 16
+        legal.files = 256
         self.go(2 * DAY)
         self.assertGreaterEqual(len(self.phases()), 2)
 
     def test_a_mail_nobody_took_is_tried_three_times_and_written_again_an_hour_later(self):
-        self.owners['legal'].files, self.outcome = 33, 'failed'
+        self.owners['legal'].files, self.outcome = 513, 'failed'
         self.go(3000)
         self.assertEqual(len(self.phases()), 3)
         self.outcome = 'accepted'
@@ -200,7 +199,7 @@ class Alerts(Base):
         self.assertEqual(len(self.phases()), 4)
 
     def test_a_restart_does_not_send_a_mail_twice(self):
-        self.owners['legal'].files = 33
+        self.owners['legal'].files = 513
         self.go(1200)
         n = len(self.sent)
         self.watch = self.start()
@@ -210,7 +209,7 @@ class Alerts(Base):
     def test_the_outbox_stays_small_when_no_mail_goes_out_for_weeks(self):
         def everything():
             for o in self.owners.values():
-                o.files = 40
+                o.files = 640
         self.outcome = 'failed'
         self.go(25 * DAY, DAY // 2, everything)
         self.assertLessEqual(len(self.watch.state['mails']), 10)
@@ -254,7 +253,7 @@ class NeverInTheWay(Base):
         control = Control(Path(self.tmp.name, 'monitor.sqlite'), 'a' * 64, first_due=2000000000, cadence=DAY, grace=900)
         self.addCleanup(control.close)
         control.capacity = self.watch
-        self.owners['legal'].files = 40
+        self.owners['legal'].files = 640
         self.go(70 * DAY, DAY // 2)
         self.assertGreater(len(self.sent), 64)
         with control.store() as s:
@@ -297,9 +296,8 @@ class NeverInTheWay(Base):
                 configuration(env, a)
 
     def test_the_file_limit_and_the_reserve_are_the_backups(self):
-        cold = _runtime_path.RUNTIME
-        limits = [n.comparators[0].value for n in ast.walk(ast.parse((cold / 'cold_capture.py').read_text())) if isinstance(n, ast.Compare) and ast.unparse(n.left) == 'len(files)']
-        self.assertEqual((limits, c.SOURCE_FILES), ([32], 32))
+        import capacity_policy
+        self.assertEqual((capacity_policy.SOURCE_FILES, c.SOURCE_FILES), (512, 512))
         approved = json.loads((_runtime_path.REPOSITORY / 'deploy/gate5/capacity_profile.json').read_text())
         self.assertEqual(c.APPROVED, approved['policy']['sources'])
         self.assertEqual({m: c.limits_of(m) for m in MEMBERS}, approved['capture_limits'])

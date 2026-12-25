@@ -39,7 +39,9 @@ class Capacity(unittest.TestCase):
    with f.open('ab') as out:out.write(b'x')
    with self.assertRaises(ValueError):cold_capture.source_inventory(d,'finance')
    f.unlink()
-   for n in range(33):(Path(d)/str(n)).write_bytes(b'x')
+   for n in range(512):(Path(d)/str(n)).write_bytes(b'x')
+   self.assertEqual(len(cold_capture.source_inventory(d,'finance')),512) # N24: one archive carries them
+   (Path(d)/'512').write_bytes(b'x')
    with self.assertRaises(ValueError):cold_capture.source_inventory(d,'finance')
  def test_stage_retained_and_repository_bounds(self):
   self.load()

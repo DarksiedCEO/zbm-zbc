@@ -24,7 +24,7 @@ def run_fixed(argv, *, env, cwd, budget, output_limit=1024*1024):
     """
     if budget.failed or budget.commands_left<=0 or time.monotonic()>=budget.deadline:
         budget.failed=True;raise TransferRefused('BUDGET_EXHAUSTED')
-    if not (0<output_limit<=8*1024*1024):
+    if not (0<output_limit<=9*1024*1024):
         budget.failed=True;raise TransferRefused('INVALID_OUTPUT_LIMIT')
     budget.commands_left-=1
     p=None;sel=selectors.DefaultSelector();out=bytearray();total=0

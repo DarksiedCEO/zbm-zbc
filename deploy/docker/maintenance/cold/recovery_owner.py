@@ -6,6 +6,7 @@ New source proof is available only before native startup, against owned source.
 import base64,hashlib,json,re,threading,http.client,socket,time
 from owner_wire import Refused,canonical
 from metadata_retirement import read
+from store_archive import FORM,entry
 CAP=4*1048576
 
 def install(o):
@@ -44,9 +45,11 @@ def install(o):
    if body['action']=='recovery-source':
     if path!='/status':raise Refused('source read path')
     closed(False)
-    if set(body)!={'member','boot','action','set_id'} or not re.fullmatch('cold-[0-9a-f]{32}',str(body['set_id'])):raise Refused('source context')
+    if set(body) not in ({'member','boot','action','set_id'},{'member','boot','action','set_id','form'}) or body.get('form',FORM)!=FORM or not re.fullmatch('cold-[0-9a-f]{32}',str(body['set_id'])):raise Refused('source context')
     from cold_capture import source_inventory
-    manifest={'member':o.member,'set_id':body['set_id'],'files':source_inventory(o.source,o.member)}
+    files=source_inventory(o.source,o.member)
+    if 'form' in body:files=entry(o.member,o.source,files) # the archive built again from the restored files: the same bytes, or another store
+    manifest={'member':o.member,'set_id':body['set_id'],'files':files}
     return {'member':o.member,'boot':o.boot,'set_id':body['set_id'],'manifest_sha256':hashlib.sha256(canonical(manifest)).hexdigest()}
    closed()
    if body['action']=='recovery-bind':

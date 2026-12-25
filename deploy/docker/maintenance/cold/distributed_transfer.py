@@ -12,7 +12,7 @@ def preflight_catalog(seals,run):
   if not isinstance(s,dict) or set(s)!={'member','set_id','snapshot','manifest','repository_files'} or s['member']!=m or s['set_id']!=run or not b.hexid(s['snapshot']):raise b.Refused('SEAL_CONTEXT')
   manifest=s['manifest']
   if not isinstance(manifest,dict) or set(manifest)!={'member','set_id','files'} or manifest['member']!=m or manifest['set_id']!=run:raise b.Refused('MANIFEST_CONTEXT')
-  profile=b.limits(m);b.files_shape(manifest['files'],32,profile['source']);b.files_shape(s['repository_files'],64,profile['repository']);count+=len(manifest['files'])
+  profile=b.limits(m);b.manifest_shape(manifest['files'],m);b.files_shape(s['repository_files'],64,profile['repository']);count+=len(manifest['files'])
  if 20+count>64:raise b.Refused('COMPLETE_VERIFICATION_COMMAND_BOUND')
  if len(b.canonical(seals))>24576:raise b.Refused('SEAL_CONTEXT_BOUND')
  return count

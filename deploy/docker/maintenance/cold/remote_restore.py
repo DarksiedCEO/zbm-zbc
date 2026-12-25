@@ -4,7 +4,7 @@ from pathlib import Path
 import b2_adapter as b
 from b2_catalog import CATBASE
 from member_limits import limits
-from capacity_policy import output_bytes
+from capacity_policy import output_bytes,archive_bytes
 from bounded_process import Budget,run_fixed
 
 def validate_catalog(loc,cat):
@@ -19,9 +19,15 @@ def validate_catalog(loc,cat):
 
 def validate_manifest(value,receipt):
  if type(value)is not dict or set(value)!={'member','set_id','files'} or value['member']!=receipt['member'] or value['set_id']!=receipt['set_id'] or b.digest(value)!=receipt['manifest_sha256']:raise b.Refused('MANIFEST_BINDING')
- b.files_shape(value['files'],32,limits(receipt['member'])['source'])
+ b.manifest_shape(value['files'],receipt['member'])
  if 'manifest.json' in value['files']:raise b.Refused('MANIFEST_ALIAS')
  return value
+
+def store_of(member,manifest,data):
+ # (files, contents) of the store behind a verified backup: out of its archive, or, for the form before it, as they came.
+ if not b.is_archive(manifest['files']):return manifest['files'],data
+ from store_archive import opened
+ return opened(member,data[b.ARCHIVE])
 
 def tree(raw,expected):
  rows=raw.splitlines()
@@ -49,7 +55,7 @@ def restore(password,token,locator,expected=None,*,_b2_credentials=None):
  def command(member,*args):
   if member not in (*b.MEMBERS,'catalog') or args[0] not in ('check','ls','dump'):raise b.Refused('READ_ONLY_COMMAND')
   repo=(CATBASE+locator['set_id']) if member=='catalog' else b.BASE+locator['set_id']+'/'+member
-  cap=limits(member)['source'] if member!='catalog' else b.MIB
+  cap=archive_bytes(member) if member!='catalog' else b.MIB
   return run_fixed([str(b.BINARY),'--no-cache','--no-lock','-r',repo,*args],env=env,cwd=scratch,budget=budget,output_limit=cap)
  command('catalog','check','--read-data');tree(command('catalog','ls','--json',locator['snapshot']),{'/catalog.json'})
  cat=b.decode(command('catalog','dump',locator['snapshot'],'/catalog.json'));run=validate_catalog(locator,cat)
@@ -66,6 +72,8 @@ def restore(password,token,locator,expected=None,*,_b2_credentials=None):
    raw=command(m,'dump',cat['members'][m]['snapshot'],'/'+name)
    if len(raw)!=meta['bytes'] or hashlib.sha256(raw).hexdigest()!=meta['sha256']:raise b.Refused('CONTENT_MISMATCH')
    data[m][name]=raw
+ stores={}
+ for m in b.MEMBERS:stores[m],data[m]=store_of(m,manifests[m],data[m])
  # Advisory free-space/inode refusal before writes; exclusive empty mounts still
  # required. This is not a quota or a guarantee against concurrent consumption.
  needs={}
@@ -86,7 +94,7 @@ def restore(password,token,locator,expected=None,*,_b2_credentials=None):
    fd=os.open(p,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
    with os.fdopen(fd,'wb') as f:f.write(raw);f.flush();os.fsync(f.fileno())
   from cold_capture import source_inventory
-  if source_inventory(target,m)!=manifests[m]['files']:raise b.Refused('RESTORED_BYTES')
+  if source_inventory(target,m)!=stores[m]:raise b.Refused('RESTORED_BYTES')
   # Sync directory entries before ownership handoff.
   for directory in [target,*[p for p in target.rglob('*') if p.is_dir()]]:
    fd=os.open(directory,os.O_RDONLY);os.fsync(fd);os.close(fd)
@@ -95,7 +103,7 @@ def restore(password,token,locator,expected=None,*,_b2_credentials=None):
   # Materialize while root owns all directories, then deepest-first UID handoff.
   paths=sorted([target,*target.rglob('*')],key=lambda p:len(p.parts),reverse=True)
   for p in paths:os.chown(p,10001,10001)
- return {'schema':'local-remote-restore-v1','set_id':run,'catalog_snapshot':locator['snapshot'],'catalog_sha256':locator['catalog_sha256'],'members':{m:{'snapshot':cat['members'][m]['snapshot'],'manifest_sha256':b.digest(manifests[m])} for m in b.MEMBERS},'application_start':'NOT_PERFORMED'}
+ return {'schema':'local-remote-restore-v1','set_id':run,'catalog_snapshot':locator['snapshot'],'catalog_sha256':locator['catalog_sha256'],'members':{m:{'snapshot':cat['members'][m]['snapshot'],'manifest_sha256':b.digest(manifests[m]),**({'form':'store-archive-v1'} if b.is_archive(manifests[m]['files']) else {})} for m in b.MEMBERS},'application_start':'NOT_PERFORMED'}
 if __name__=='__main__':
  from packaged_restore import main
  raise SystemExit(main())

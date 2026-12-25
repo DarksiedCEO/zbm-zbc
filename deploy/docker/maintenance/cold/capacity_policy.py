@@ -7,6 +7,7 @@ import hashlib,json,threading
 MIB=1048576
 MEMBERS=('ledger','finance','legal','compliance','seo')
 SETTING='BACKUP_CAPACITY_POLICY'
+SOURCE_FILES=512 # files of one store; its backup is one archive (store_archive), so they cost no command
 _lock=threading.Lock();_loaded=None
 
 def parse(raw):
@@ -51,6 +52,9 @@ def derive_member(canonical_policy,member_name):
  if member_name not in MEMBERS:raise ValueError('fixed member profile')
  source=json.loads(parse(canonical_policy))['sources'][member_name]
  return {'source':source,'stage':source+MIB,'repository':max(2*MIB,2*source+2*MIB),'control_reserve':MIB}
+def archive_bytes(member_name):
+ # Headers and index of SOURCE_FILES files stay below this room; the manifest beside the archive has the rest of the stage.
+ return member(member_name)['stage']-65536
 def capture_bytes(member_name):
  if _loaded is None:return 8*MIB
  p=member(member_name);return max(8*MIB,2*(p['stage']+p['repository'])+p['control_reserve'])

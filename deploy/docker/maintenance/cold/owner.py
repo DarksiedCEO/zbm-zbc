@@ -260,6 +260,9 @@ class Owner:
      if not hasattr(self,'backup'):raise Refused('no retained capture')
      return {'member':self.member,'boot':self.boot,'run':self.journal.doc['run'],'files':engine.inventory(self.backup/'sealed')}
     if body.get('boot')not in ('discover',self.boot):raise Refused('boot binding')
+    if body.get('inspect')=='size':
+     from cold_capture import source_size
+     fs=os.statvfs(self.layout.backup);return {'member':self.member,'boot':self.boot,'size':{**source_size(self.source),'available_bytes':fs.f_bavail*fs.f_frsize}}
     if body.get('inspect')=='capacity':
      from incident_archive import checked_capacity
      checked_capacity(self.root,self.member,Client('observer','observer.railway.internal',27003,self.token))

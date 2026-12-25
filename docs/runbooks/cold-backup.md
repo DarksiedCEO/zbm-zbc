@@ -41,12 +41,22 @@ The persistent role continues owning ingress and coordination after recovery. St
 
 This is a recovery procedure, not an automatic rollout toggle. Missing catalog, incomplete member, unsupported payment-history interval or unavailable signed provider replay keeps admission closed. A synthetic local provider is not proof of live B2, Stripe or inbox operation.
 
+## The form of a backup
+
+A store is backed up as ONE archive, `store.tar`, beside `manifest.json`, which holds its SHA-256. It is plain ustar: first `index.json` with every file, its bytes and
+its SHA-256, then the files under `store/`. The form is fixed (`store_archive.py`), so the same store always gives the same bytes. In an emergency it
+opens by hand: `restic dump <snapshot> /store.tar | tar x`. The restore program checks the whole archive before it writes the first file. Backups of the
+form before it, with one entry per file, restore as before. A change of the form needs a new name for it, never a change of this one.
+
+The five stores of a set are of ONE moment and stay together. Legal, Finance and Compliance do not start on a ledger that is older or newer than they are, and
+SEO reports a broken log (`devtools/backup_proof.py moments`). So one store over its limit costs all five their new backup, and the alert below is the safeguard.
+
 ## How full the stores are (capacity watch)
 
 The observer asks the five owners once a day, read-only, for the bytes and the number of their source files and the free space of their volume
 (`capacity_watch.py`). It keeps no client out and stops no backup. Its state and its outbox are files of its own, so a full one never stands in the
 way of a backup. It mails through the same sender, to the same two addresses, with the subject `ZBM backup: DISK_PRESSURE`; the line `phase` says it all, for
-example `storage.EARLY.legal.files-16-of-32.days-left-40`:
+example `storage.EARLY.legal.files-256-of-512.days-left-40`:
 
 | Level | When | Mail |
 |---|---|---|

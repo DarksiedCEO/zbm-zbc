@@ -14,7 +14,7 @@ from pathlib import Path
 
 PROFILE = Path(__file__).with_name('capacity_profile.json')
 MEMBERS = {'ledger', 'legal', 'compliance', 'finance', 'seo'}
-SOURCE_FILES = 32  # deploy/docker/maintenance/cold/cold_capture.py: a store with more files gets no backup
+SOURCE_FILES = 512  # deploy/docker/maintenance/cold/capacity_policy.py: a store with more files gets no backup
 BACKUP_RESERVE = 2097152  # quota_capture.RESERVE: a backup leaves this much of the volume free
 MOST_BYTES = 2 ** 63 - 1
 TODAY_ONLY = 'TODAY_BELOW_THE_LIMITS_GROWTH_NOT_MEASURED'
@@ -23,7 +23,7 @@ TODAY_NOTE = ("today's bytes, files and free space of all five stores are below 
 WAYS_OUT = {
     'HALF_OF_THE_BYTE_LIMIT_REACHED': 'do not raise the limit yourself: the daily backup refuses this store at the limit. Leave the step open, call the '
                                       'coordinator; a higher limit needs Andre and new images',
-    'HALF_OF_THE_FILE_LIMIT_REACHED': 'the daily backup refuses this store with more than 32 files. Delete nothing. Leave the step open, call the coordinator',
+    'HALF_OF_THE_FILE_LIMIT_REACHED': 'the daily backup refuses this store with more than 512 files. Delete nothing. Leave the step open, call the coordinator',
     'NOT_ENOUGH_FREE_SPACE_FOR_A_BACKUP': 'enlarge the volume of this service in Railway (Andre approves its cost), measure all five stores again, close again',
     'GROWTH_IS_NOT_MEASURED_HERE': 'take one_client_growth_bytes out of the file: there is no client before opening, so nobody can have measured it; close again'}
 

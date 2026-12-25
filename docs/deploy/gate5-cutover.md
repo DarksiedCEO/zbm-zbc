@@ -94,7 +94,7 @@ says and no more. `HOLD` (exit 2) names every store and the reason, and `ways_ou
 | Reason | What it means | What you do |
 |---|---|---|
 | `HALF_OF_THE_BYTE_LIMIT_REACHED` | half of the approved source bytes are in use | leave the step open, call the coordinator; a higher limit needs Andre and new images |
-| `HALF_OF_THE_FILE_LIMIT_REACHED` | 16 or more files; the daily backup refuses a store with more than 32 | delete nothing, leave the step open, call the coordinator |
+| `HALF_OF_THE_FILE_LIMIT_REACHED` | 256 or more files; the daily backup refuses a store with more than 512 | delete nothing, leave the step open, call the coordinator |
 | `NOT_ENOUGH_FREE_SPACE_FOR_A_BACKUP` | less free space than one backup needs (stage + repository + control reserve of `capacity_profile.json`, and 2 MiB) | enlarge the volume (Andre approves its cost), measure all five again |
 | `GROWTH_IS_NOT_MEASURED_HERE` | the file has a growth in it | take it out |
 
@@ -113,12 +113,22 @@ production replace it.
 
 Run of 2026-12-24 (agreement 24 KiB, statement of work 8 KiB, both assumed):
 
-- **2 clients with a clear margin.** Legal writes five files for every client. At client 3 it has half of its 32 files; at client 6 the daily
-  backup refuses it. By bytes Legal is refused at client 8, SEO at 16, Finance at 33, the ledger at 87.
+- **3 clients with a clear margin**, with today's caps. Legal is at half of its bytes at client 4 and refused at client 8, SEO at 16, Finance at 33,
+  the ledger at 87. Files are no longer the limit: a store is backed up as one archive and may have 512 files, which Legal reaches at client 102.
 - **With no client at all** Compliance's own scheduler fills its store to the limit in about two months, and with the audit desk's hourly record
   the ledger in about 39 days.
 - "Refused" means: the services stay open and serve clients, and there is NO new backup of any of the five stores until it is resolved.
   Somebody must act at half of a limit.
+
+### Proof of the backup, off production
+
+```sh
+python3 -B devtools/backup_proof.py restore
+```
+
+Backs up five stores of the size of a year with 50 clients, deletes them, restores them with the restore program of the image and starts the real
+services on them. It uses larger caps than the approved ones, for itself only, and a local folder in place of B2. `moments` shows why one store
+cannot be backed up apart from the others: no service accepts a ledger of another moment.
 
 No client is kept out because growth was not measured. The limits of the backup stay; they are the coordinator's and Andre's to raise in time.
 

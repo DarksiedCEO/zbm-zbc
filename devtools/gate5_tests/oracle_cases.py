@@ -315,7 +315,7 @@ CASES = {
         ('capacity_report.WAYS_OUT', (), 'dict', 3),]),
     'capacity holds|HALF_OF_THE_BYTE_LIMIT_REACHED': ('refused:CAPACITY_HOLD:legal:HALF_OF_THE_BYTE_LIMIT_REACHED|[{"how": "do not raise the limit yourself: the daily backup refuses this store at the limit. Leave the step open, call the coordinator; a higher limit needs Andre and new images", "reason": "HALF_OF_THE_BYTE_LIMIT_REACHED", "store": "legal"}]', [
         ('capacity_report.WAYS_OUT', (), 'dict', 0),]),
-    'capacity holds|HALF_OF_THE_FILE_LIMIT_REACHED': ('refused:CAPACITY_HOLD:legal:HALF_OF_THE_FILE_LIMIT_REACHED|[{"how": "the daily backup refuses this store with more than 32 files. Delete nothing. Leave the step open, call the coordinator", "reason": "HALF_OF_THE_FILE_LIMIT_REACHED", "store": "legal"}]', [
+    'capacity holds|HALF_OF_THE_FILE_LIMIT_REACHED': ('refused:CAPACITY_HOLD:legal:HALF_OF_THE_FILE_LIMIT_REACHED|[{"how": "the daily backup refuses this store with more than 512 files. Delete nothing. Leave the step open, call the coordinator", "reason": "HALF_OF_THE_FILE_LIMIT_REACHED", "store": "legal"}]', [
         ('capacity_report.WAYS_OUT', (), 'dict', 1),]),
     'capacity holds|NOT_ENOUGH_FREE_SPACE_FOR_A_BACKUP': ('refused:CAPACITY_HOLD:legal:NOT_ENOUGH_FREE_SPACE_FOR_A_BACKUP|[{"how": "enlarge the volume of this service in Railway (Andre approves its cost), measure all five stores again, close again", "reason": "NOT_ENOUGH_FREE_SPACE_FOR_A_BACKUP", "store": "legal"}]', [
         ('capacity_report.WAYS_OUT', (), 'dict', 2),]),

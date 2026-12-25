@@ -25,10 +25,9 @@ def sizes(*rows):
 
 class TiedToTheCode(unittest.TestCase):
     def test_the_file_limit_is_the_one_of_the_backup(self):
-        tree = ast.parse((ROOT / 'deploy/docker/maintenance/cold/cold_capture.py').read_text())
-        limits = [n.comparators[0].value for n in ast.walk(tree) if isinstance(n, ast.Compare) and ast.unparse(n.left) == 'len(files)']
-        self.assertEqual(limits, [32])
-        self.assertEqual(c.FILE_LIMIT, 32)
+        tree = ast.parse((ROOT / 'deploy/docker/maintenance/cold/capacity_policy.py').read_text())
+        limits = [n.value.value for n in tree.body if isinstance(n, ast.Assign) and ast.unparse(n.targets[0]) == 'SOURCE_FILES']
+        self.assertEqual((limits, c.FILE_LIMIT), ([512], 512))
 
     def test_a_ledger_line_has_the_fields_of_the_rust_record_in_its_order(self):
         source = (ROOT / 'services/ledger-rust/src/lib.rs').read_text()
@@ -60,7 +59,7 @@ class WhenALimitIsReached(unittest.TestCase):
                          sizes((1000, 2), (2000, 2)), sizes((1000, 3), (3000, 3)), CAPS)
 
     def test_the_limit_is_the_client_before_half_of_the_nearest_limit(self):
-        r = self.summary(sizes((100, 6), (100, 11), (100, 16), (100, 21)))
+        r = self.summary(sizes((100, 96), (100, 176), (100, 256), (100, 336)))
         self.assertEqual(r['limit'], {'carried_with_margin': 2, 'act_store': 'legal', 'act_reason': 'files',
                                       'backup_refuses_at_client': 6, 'refuses_store': 'legal', 'refuses_reason': 'files'})
 
@@ -70,12 +69,12 @@ class WhenALimitIsReached(unittest.TestCase):
         r = c.summary(grows, dict.fromkeys(c.STORES, 'measured'), sizes((1000, 2), (2000, 2)), sizes((1000, 3), (3000, 3)), CAPS)
         self.assertEqual((r['limit']['act_store'], r['limit']['carried_with_margin'], r['limit']['refuses_store']), ('seo', 2, 'seo'))
 
-    def test_thirty_two_files_are_carried_and_thirty_three_are_not(self):
-        r = self.summary(sizes((1, 30), (1, 31), (1, 32), (1, 33)))
+    def test_the_last_file_under_the_limit_is_carried_and_the_next_is_not(self):
+        r = self.summary(sizes((1, 510), (1, 511), (1, 512), (1, 513)))
         self.assertEqual(r['stores']['legal']['reach']['files']['backup_refuses_at_client'], 3)
 
     def test_it_never_claims_production(self):
-        r = self.summary(sizes((100, 6), (100, 11), (100, 16), (100, 21)))
+        r = self.summary(sizes((100, 96), (100, 176), (100, 256), (100, 336)))
         self.assertEqual((r['kind'], r['production_measured']), ('REHEARSAL', False))
         text = c.shown(r)
         self.assertTrue(text.startswith('REHEARSAL with made-up clients'))
@@ -83,7 +82,7 @@ class WhenALimitIsReached(unittest.TestCase):
 
     def test_the_scheduler_alone_by_the_year(self):
         # one run writes 1000 bytes in Compliance and 2000 in the ledger; four runs a day
-        r = self.summary(sizes((100, 6), (100, 11), (100, 16), (100, 21)))['scheduler_alone']
+        r = self.summary(sizes((100, 96), (100, 176), (100, 256), (100, 336)))['scheduler_alone']
         self.assertEqual((r['compliance_store_bytes_per_year'], r['ledger_bytes_per_year']), (1460000, 2920000))
         self.assertEqual(r['days_until_backup_refuses'], {'compliance': 524, 'ledger': 262})
 
