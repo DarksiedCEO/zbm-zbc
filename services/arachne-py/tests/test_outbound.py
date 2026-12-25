@@ -69,11 +69,12 @@ def test_without_the_test_setting_a_name_that_points_at_loopback_is_refused(tmp_
     assert get(door, "http://shop.test/").state == "ROBOTS_REFUSED_ADDRESS" and site.seen == []
 
 
-def test_the_test_setting_takes_test_names_only():
+def test_the_test_setting_takes_test_names_only(monkeypatch):
     for name in ("shop.com", "localhost", "test", "127.0.0.1"):
         with pytest.raises(ValueError):
             Loopback({name: 8000})
-    with pytest.raises(OSError):
+    monkeypatch.setattr("arachne.outbound.system_resolver", lambda host, port: ["93.184.216.34"])
+    with pytest.raises(OSError, match="no names are looked up"):
         Loopback({"shop.test": 8000}).resolve("example.com", 80)
 
 
@@ -210,7 +211,8 @@ def test_retry_after_is_obeyed_in_both_forms(door, site):
                                         ("host", "shop.test")])
 def test_each_switch_stops_the_request_before_it_is_sent(door, site, scope, key):
     door.control.kill(scope, key)
-    assert get(door, "http://shop.test/").state == "KILLED" and site.seen == []
+    got = get(door, "http://shop.test/")
+    assert got.state == "KILLED" and site.seen == [] and got.sent == [], "nor is one counted that was not sent"
     door.control.lift(scope, key)
     assert get(door, "http://shop.test/").state == "OK"
 
@@ -279,6 +281,11 @@ def test_a_redirect_is_handed_back_not_followed(door, site):
     assert (got.state, got.status, got.headers["location"]) == ("OK", 302, "javascript:alert(1)")
 
 
+def test_the_target_of_a_redirect_is_not_asked_for(door, site):
+    site["/a"], site["/b"] = (301, {"Location": "/b"}, ""), "b"
+    assert get(door, "http://shop.test/a").redirect_to == "http://shop.test/b" and site.paths() == ["/a"]
+
+
 def test_a_body_nobody_reads_stays_on_the_server(door, site):
     site["/film"] = (200, {"Content-Type": "video/mp4"}, b"x" * 2_000_000)
     got = get(door, "http://shop.test/film")
@@ -304,6 +311,12 @@ def test_first_byte_and_last_byte_are_timed_apart(door, site):
     site["/a"] = slow_body
     got = get(door, "http://shop.test/a")
     assert got.ms - got.ttfb_ms >= 250
+
+
+def test_budget_for_robots_but_none_for_the_page(door, site):
+    for _ in range(2):
+        got = door.get(parse("http://shop.test/"), tenant="acme", crawl="c1", count=lambda p: p == "robots", wait_s=1)
+    assert got.state == "BUDGET" and [p for _, p, _, _ in site.seen] == ["/robots.txt"]
 
 
 def test_no_budget_no_request(door, site):

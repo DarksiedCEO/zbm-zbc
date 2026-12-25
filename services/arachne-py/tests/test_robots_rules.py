@@ -41,6 +41,10 @@ def test_crawl_delay_values(value, seconds):
     assert read(f"User-agent: a\nUser-agent: *\nCrawl-delay: {value}\n").delay == seconds
 
 
+def test_a_delay_is_for_every_name_above_it():
+    assert read("User-agent: *\nUser-agent: a\nCrawl-delay: 3\n").delay == 3
+
+
 def test_a_rule_made_to_hang_a_matcher_costs_nothing():
     began = time.process_time()
     assert read("User-agent: *\nDisallow: /" + "*a" * 900 + "b\n").allowed("/" + "a" * 2000)

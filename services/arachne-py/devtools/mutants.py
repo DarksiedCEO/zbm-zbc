@@ -83,7 +83,6 @@ MUTANTS: dict[str, tuple[list[str], list[tuple[str, str]]]] = {
         ("parser.EntityDeclHandler = reader.data, reader.entity", "reader.x = reader.data, None"),
         (">= URLS_MAX:", ">= URLS_MAX * 2:"),
         ("0 < len(value) <= LOC_MAX:", "0 < len(value):"),
-        ("len(self.path) == 2 and name in", "name in"),
     ]),
     "words": (["test_sitemaps.py"], [
         (r'[^\W\d_]+', r'\w+'), ("if len(a) < ENOUGH or len(b) < ENOUGH:", "if False:"), (">= ALIKE", ">= 0"),

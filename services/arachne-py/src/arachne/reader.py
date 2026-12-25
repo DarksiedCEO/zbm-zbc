@@ -113,7 +113,8 @@ class Reader:
         """How many records each export of this crawl has now: a file with fewer lines was cut."""
         def number(sql: str) -> int:
             return self.store.one(sql, crawl)[0]
-        links = number("SELECT coalesce(sum(links), 0) FROM url WHERE crawl=? AND kind='PAGE' AND extract_sha IS NOT NULL")
+        links = number("SELECT coalesce(sum(links), 0) FROM url WHERE crawl=? AND kind='PAGE'"
+                       " AND extract_sha IS NOT NULL")
         return {"pages": number("SELECT count(*) FROM url WHERE crawl=? AND kind<>'LOOK'"),
                 "links": None if self.store.crawl(crawl)["texts_dropped"] else links,
                 "changes": watcher.count(self.store, crawl),
