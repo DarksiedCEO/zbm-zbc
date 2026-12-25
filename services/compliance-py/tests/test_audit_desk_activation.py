@@ -190,6 +190,18 @@ def test_a_place_a_screening_and_a_hold_read_the_same():
     assert said[0] == said[1] and said[0][0] == ["andre_review"]
 
 
+def test_no_request_reads_a_yes_after_a_match_whichever_ruling_it_gets():
+    """Red team gap 7 (cs-allowed-now): the older request is handed the newer ruling, an ALLOW from before the match."""
+    h = harness()
+    attest(h, "acme-1")
+    assert ask(h, request_id="r1")["allowed"] is True and ask(h, request_id="r2")["allowed"] is True
+    assert attest(h, "acme-1", result="potential_match").status_code == 200
+    old = ask(h, request_id="r1")
+    assert old["superseded"] is True and h.svc.rulings[old["ruling_id"]]["allowed"] is True
+    assert old["allowed"] is False and read(h)["decision"] == "REFUSE"
+    assert ask(h, request_id="r2")["allowed"] is False and ask(h, request_id="r3")["allowed"] is False
+
+
 def test_an_old_request_whose_newer_yes_was_closed_since_still_names_a_kind():
     h = harness()
     attest(h, "acme-1")
