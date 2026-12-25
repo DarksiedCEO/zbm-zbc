@@ -11,8 +11,9 @@ invoice and the payment, and a store that grew, or a right that went, would make
 An answer counts for ten minutes, whatever it was: who presses again and again does not use up the store's questions of
 the day. A question and its answer are one record, because the question changes nothing anywhere.
 
-``refused_there`` is the worker's part: Andre hears of it, and no more payment mails go out after a clear no. The order
-does not close by itself: its invoice is issued, and only Andre can take that back. The next press measures anew."""
+``refused_there`` is the worker's part: Andre hears of it, and no more payment mails go out after a clear no. The next
+press measures anew. The order ends on day 14 or when Andre stops it; its invoice is issued, and only he can take that
+back."""
 
 from __future__ import annotations
 
@@ -77,6 +78,12 @@ def refused_there(look: Worker, j: Job) -> bool:
     return False
 
 
+def is_final(j: Job) -> bool:
+    """His last press found that the store itself cannot be audited: then no page of this invoice stays open."""
+    last = _asked_here(j)[-1:]
+    return bool(last) and _word(last[0]) == STORE_NO
+
+
 def why(j: Job) -> str | None:
     """Which no it was."""
     last = _asked_here(j)[-1:]
@@ -95,4 +102,4 @@ def _word(c: Call) -> str | None:
     return STORE_RIGHT if c.code in CLIENTS_PART else NOT_NOW
 
 
-__all__ = ["NOT_NOW", "STORE_NO", "STORE_RIGHT", "refused_there", "store_says", "why"]
+__all__ = ["NOT_NOW", "STORE_NO", "STORE_RIGHT", "is_final", "refused_there", "store_says", "why"]

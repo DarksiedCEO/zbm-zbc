@@ -16,7 +16,6 @@ import secrets
 from datetime import datetime, timedelta
 from typing import Any, Callable, Iterator
 
-import at_the_button
 import our_rules
 import pay_link
 import report_page
@@ -809,8 +808,6 @@ class Worker:
             return None
         if s["status"] != "issued":
             raise No("INVOICE_NOT_ISSUED")
-        if at_the_button.refused_there(self, j):
-            return None
         pay_link.step(self, j, s)
         return None
 

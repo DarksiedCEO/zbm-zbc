@@ -33,6 +33,7 @@ const audit = withoutPlatformBackups(service("audit", {
     AUDIT_DETECTION_KEY_ID: preserve(),
     AUDIT_DETECTION_KEY: preserve(),
     AUDIT_ORCHESTRATOR_URL: preserve(), // its public https address: its guard refuses callers without the edge
+    // on the orchestrator itself: ORCHESTRATOR_DRY_RUN=1, or no store audit gets an invoice (DRY_RUN_OFF)
     AUDIT_ORCHESTRATOR_TOKEN: preserve(),
     AUDIT_MAIL_URL: preserve(),
     AUDIT_MAIL_KEY: preserve(),

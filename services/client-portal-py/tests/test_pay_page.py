@@ -129,6 +129,16 @@ def test_received_on_its_way_and_ended():
     assert pages == {(404, P.ENDED.html().encode())} and len(job.asked) == asked  # a forged link asks nobody
 
 
+def test_a_store_that_was_refused_at_the_button_gets_no_payment_page_and_a_true_word():
+    app, job, _ = rig()
+    for answer, title, does in (("store_no", "We cannot audit your store", "reply to the email"),
+                                ("store_right", "We cannot read your store at the moment", "use the link in our email")):
+        job.start = (200, {"answer": answer})
+        r = press(app)
+        assert r.status == 200 and f"<h1>{title}</h1>" in r.text and does in " ".join(r.text.split())
+        assert "this attempt has not charged you" in " ".join(r.text.split()) and "<form" not in r.text
+
+
 def test_the_neutral_page_claims_nothing_and_asks_nobody():
     app, job, _ = rig()
     r = call(app, "GET", "/pay/back")
@@ -139,7 +149,7 @@ def test_the_neutral_page_claims_nothing_and_asks_nobody():
 
 def every_page(app, job):
     out = [get(app), call(app, "GET", "/pay/back"), press(app, headers={"sec-fetch-site": "cross-site"})]
-    for answer in ("received", "on_its_way", "part", "disputed"):
+    for answer in P.SAID:
         job.start = (200, {"answer": answer})
         out.append(press(app))
     job.start = job.look = (404, {"final": True})
@@ -160,7 +170,7 @@ def test_every_page_is_strict_readable_and_names_nobody():
 
     app, job, _ = rig()
     pages = every_page(app, job)
-    assert [r.status for r in pages] == [200, 200, 403, 200, 200, 200, 200, 404, 503]
+    assert [r.status for r in pages] == [200, 200, 403, *[200] * len(P.SAID), 404, 503]
     for r in pages:
         h, look = r.headers, Look()
         look.feed(r.text)

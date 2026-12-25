@@ -20,6 +20,7 @@ from datetime import timedelta
 from typing import TYPE_CHECKING, Any, Literal
 
 import states as st
+from at_the_button import is_final, refused_there, store_says
 from book import Job, PayLink
 from clock import ClockUnsure
 from errors import BrokenLog, LookAgain, Unavailable
@@ -42,7 +43,9 @@ AFTER_PAYMENT = (st.AUDIT, st.DOCUMENT, st.RELEASE, st.DELIVERY, st.DELIVERED)
 # what the portal is told. "not_now" is never "ended": the link may still be good
 PAGE, RECEIVED, ON_ITS_WAY, PART, DISPUTED = "page", "received", "on_its_way", "part", "disputed"
 ENDED, UNKNOWN, NOT_NOW, LIVE = "ended", "unknown", "not_now", "live"
-Word = Literal["page", "received", "on_its_way", "part", "disputed", "ended", "unknown", "not_now", "live"]
+Word = Literal[
+    "page", "received", "on_its_way", "part", "disputed", "ended", "unknown", "not_now", "live", "store_no", "store_right"
+]
 MONEY: dict[str, Word] = {"here": RECEIVED, "extra": RECEIVED, "part": PART, "disputed": DISPUTED}  # Finance's state
 
 
@@ -72,6 +75,9 @@ def step(look: Worker, j: Job, s: dict) -> None:
     if last and last[0].answer is None and last[0].at and look.now() - last[0].at >= NO_PAGE_FOR:
         look._alert(j, "PAYMENT_PAGE_NOT_GIVEN")
     look._look_in = min(look._look_in, max((DEADLINE - look._age(j)) / timedelta(minutes=1), 1.0))
+    if refused_there(look, j):  # nobody asks him for money; a page whose closing got no answer at the press closes now
+        close_if_over(look, j, refused=is_final(j))
+        return
     if j.pay is None or j.pay.address != j.addresses:
         if j.pay and s["page"] == "open":  # it shows the client's name and price, and its link went to a wrong address
             look._alert(j, "ADDRESS_NEEDS_NEW_PAGE")
@@ -221,6 +227,14 @@ def _page(look: Worker, j: Job, s: dict) -> str:
     return url
 
 
+def _money_word(s: dict) -> Word | None:
+    """What a client with money on this invoice is told; None: there is none."""
+    whole = s["state"] in ("here", "extra")  # then a second payment may be on its way beside it
+    if not whole and (s["page"] == "being_paid" or s["state"] == "on_its_way"):
+        return ON_ITS_WAY
+    return MONEY.get(s["state"])
+
+
 # ---- the portal's part
 class PayLinks:
     def __init__(self, worker: Worker, fresh: Callable[[], Worker]):
@@ -272,7 +286,7 @@ class PayLinks:
                     word, url = self._press(self._fresh(), j, link)
                 except LookAgain:
                     continue
-                if word not in (ENDED, NOT_NOW) and j.state == st.PAYMENT:
+                if word != ENDED and j.state == st.PAYMENT:
                     self._worker.stir(j.id)  # money is on its way, or soon may be: looks are frequent for some hours
                 return word, url
         except No:
@@ -290,16 +304,17 @@ class PayLinks:
             return ENDED, None
         may = not look.killed(j.id) and self._allowed(look, j)
         s = look._status(j)
-        whole = s["state"] in ("here", "extra")  # then a second payment may be on its way beside it
-        if not whole and (s["page"] == "being_paid" or s["state"] == "on_its_way"):
-            return ON_ITS_WAY, None
-        if s["state"] in MONEY:
-            return MONEY[s["state"]], None
+        if (money := _money_word(s)) is not None:
+            return money, None
         if not j.pay_lives:  # cancelled, or money was seen once: also when it has gone back since
             return ENDED, None
         clean = s["state"] == "none" and s["dispute"] == "none" and not s["held"] and s["status"] == "issued"
         if not may or not clean or look._too_late(j):
             return NOT_NOW, None
+        said = store_says(look, j)
+        if said is not None:  # no page; one that is open from an earlier press goes when the store is refused
+            s = close_if_over(look, j, refused=is_final(j))
+            return _money_word(s) or said, None  # he may have paid on it in the last moment
         url = _page(look, j, s)
         look._fresh(j)
         if look.killed(j.id):  # set meanwhile: the worker closes the page
