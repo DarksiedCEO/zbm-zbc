@@ -168,8 +168,8 @@ def main() -> None:
     if faults := audit_ready.faults(os.environ, time.time()):
         for fault in faults:
             print(f"detection-py: REFUSING TO START: {fault}", file=sys.stderr, flush=True)
-        raise SystemExit(f"detection-py: REFUSING TO START: the audit job is let in here ({svc_identity.KEYS_ENV}), and "
-                         "a client who pays now would get no report. Mend the above, or take the job's key out")
+        raise SystemExit(f"detection-py: REFUSING TO START: the audit job is let in here ({svc_identity.KEYS_ENV}), "
+                         "and a client who pays now would get no report. Mend the above, or take the job's key out")
     # Fix wave 26b (scout C5-4): uvicorn re-raises the SIGTERM it captured after its graceful shutdown; with the
     # default disposition the process died of it and no atexit handler ran. Inside sigterm_exits() the stop is a
     # normal exit (status 143) and exit handlers run.

@@ -1,9 +1,10 @@
 """Before anybody pays: can this service do what a client's audit needs of it, as it is set up now?
 
 A setting that is only missed after the payment costs a client his money's worth. So the launcher (serve.py) asks
-``faults`` first and does not start with one, when the audit job is let in here at all: DETECTION_SVCID_KEYS holds a key
-for ``audit_desk``. Where it does not, no audit is sold and nothing is demanded. ``hints`` are about one client, or about
-something that is refused before the payment anyway: they are printed and stop nothing. No text here holds a secret.
+``faults`` first and does not start with one, when the audit job is let in here at all: DETECTION_SVCID_KEYS holds a
+key for ``audit_desk``. Where it does not, no audit is sold and nothing is demanded. ``hints`` are about one client, or
+about something that is refused before the payment anyway: they are printed and stop nothing. No text here holds a
+secret.
 
 A key can also run out while the service runs: ``POST /stores/measure`` and the paid read ask ``scan_can_ask`` each time.
 """
@@ -20,7 +21,7 @@ from store_connector.reasons import StoreError
 
 JOB, SCANNER = "audit_desk", "orchestrator"
 DEADLINE_ENV = "RR_STORE_SYNC_DEADLINE_SECONDS"
-MOST_DEADLINE_S = 200.0             # audit-py stops listening after 240 s (net_detection.SYNC_S) and asks for a new read
+MOST_DEADLINE_S = 200.0             # audit-py stops listening after 240 s (net_detection.SYNC_S) and asks anew
 SALE_TAKES_S = 24 * 3600.0          # from a yes to the scan of a client who pays the same day
 
 
@@ -58,8 +59,8 @@ def faults(env: Mapping[str, str], now: float) -> list[str]:
                    "a paid store would be read and then not be scanned")
     deadline = service.sync_deadline(env)
     if deadline > MOST_DEADLINE_S:
-        out.append(f"{DEADLINE_ENV} is {deadline:.0f}, the most for an audit is {MOST_DEADLINE_S:.0f}: the audit job stops "
-                   "listening before such a step ends, and begins the read again and again")
+        out.append(f"{DEADLINE_ENV} is {deadline:.0f}, the most for an audit is {MOST_DEADLINE_S:.0f}: the audit job "
+                   "stops listening before such a step ends, and begins the read again and again")
     return [x for x in out if x is not None]
 
 
