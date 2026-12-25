@@ -843,7 +843,8 @@ def test_addresses_and_cards_at_their_edges() -> None:
     long_code = Client(names=OWN.names, phones=OWN.phones, places=(Place("12 Ferry Street", "Port Dunwick", "CA", "00041-1234"),))
     assert says("12 Ferry Street, Port Dunwick, CA 00041", "Visit us", client=long_code) == []
     assert says("12 Ferry Street, Port Dunwick, CA 00042", "Visit us", client=long_code) == [("/x20",)]
-    assert says("12 Ferry Street, Suite 4, Port Dunwick, CA 00041", "Visit us") == [], "the business left its suite out"
+    left_out = crawl(with_nap(20, ["Visit us"], addresses=[("12 Ferry Street, Suite 4, Port Dunwick, CA 00041", "text")]))
+    assert state(left_out, "nap_mismatch") == State.NONE_FOUND, "the business gave its address without the suite: still its own"
     suite = Client(names=OWN.names, phones=OWN.phones, places=(Place("12 Ferry Street, Suite 4", "Port Dunwick", "CA", "00041"),))
     nine = with_nap(20, ["Visit us", "12 Ferry Street, Suite 9"], addresses=[("12 Ferry Street, Suite 9, Port Dunwick, CA 00041", "text")])
     assert only(crawl(nine, client=suite), "nap_mismatch") == [], "another suite may be a slip: said as not judged"
@@ -854,6 +855,36 @@ def test_addresses_and_cards_at_their_edges() -> None:
     card = with_nap(20, ["Harbor Lamp Company", "Open daily", "(213) 555-0177"], phones=other)
     assert only(crawl(card), "nap_mismatch") == [("/x20",)], "the name stands two blocks above the number"
     assert only(crawl(with_nap(20, ["Harbor Lamp Company", "Fax", "(213) 555-0177"], phones=other)), "nap_mismatch") == []
+
+
+def test_a_copy_with_a_few_other_words_is_still_a_copy() -> None:
+    text = words(200).split()
+    near, far = ([*text[:n], *words(200 - n, 9).split()] for n in (185, 150))
+    result = crawl(page("/one", 20, body=[" ".join(text)]), page("/near", 21, body=[" ".join(near)]), page("/far", 22, body=[" ".join(far)]))
+    assert only(result, "duplicate_page") == [("/one", "/near")]
+
+
+def test_when_a_fault_is_the_templates() -> None:
+    def groups(bad: int, all_of_them: int) -> list[int]:
+        pages = [page(f"/{i}", i, x={"titles": []} if i < bad else None) for i in range(all_of_them)]
+        return [len(f.pages) + 1 for f in alone(*pages).findings if f.rule == "title_missing"]
+    assert groups(5, 10) == [5] and groups(5, 11) == [1] * 5 and groups(4, 8) == [1] * 4
+
+
+def test_pages_taken_over_from_the_crawl_before() -> None:
+    for outcome in ("NOT_MODIFIED", "CARRIED"):
+        kept = page("/x", 20, x={"titles": []}, status=304, outcome=outcome)
+        assert only(crawl(kept), "title_missing") == [("/x",)]
+    assert only(crawl(page("/x", 20, x={"titles": []}, status=203)), "title_missing") == []
+
+
+def test_proof_is_cut_and_names_the_first_heading() -> None:
+    whole, long = "x" * 160, "x" * 161
+    says = [f.proof[-1] for t in (whole, long) for f in crawl(page("/x", 20, x={"titles": [t, "S"]})).findings if f.rule == "title_multiple"]
+    first = [f.proof[0] for t in (whole, long) for f in crawl(page("/x", 20, x={"titles": [t[3:], "S"]})).findings if f.rule == "title_multiple"]
+    assert says == ["2: S"] * 2 and [len(t) for t in first] == [160, 160] and not first[0].endswith("...")
+    looks = page("/x", 20, x={"titles": ["First"], "headings": [{"level": 1, "text": "Second", "alt": ""}]}, soft_404=True)
+    assert [f.proof[0] for f in crawl(looks).findings if f.rule == "soft_404"] == ["it says: First"]
 
 
 # --- the promises to the service --------------------------------------------------------------------------------------
