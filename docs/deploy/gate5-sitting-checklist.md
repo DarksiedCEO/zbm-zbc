@@ -1803,7 +1803,8 @@ back, then deploy backup-trigger.
   second of that minute (`:59`); if a service was deployed in that same minute, deploy it once more.
 - **Several commits in one step.** One time is always enough: the time of the last commit; then every service has to be deployed after it. If you commit service by
   service and deploy each after its own commit, note the time of each and give `"committed_at": {"coordinator": "...", "observer": "..."}`: a time for every
-  staged service and no other (`COMMITTED_AT_SERVICES`). Each deployment is then compared with its own commit.
+  staged service and no other (`COMMITTED_AT_SERVICES`). Each deployment is then compared with its own commit. [Round 23] Not at compliance-commission and portal: their
+  files list no staged services, so they take one time only, and their screens offer nothing else.
 - **Nothing staged at secret-commit.** If the export at its begin shows no staged change, the names are live already: there is no commit, and `committed_at` is left out. The
   begin screen says so.
 - **Read everything after the last commit**: every `captured_at` in the file, the converged values, the live names and the start command of the commissioning too.

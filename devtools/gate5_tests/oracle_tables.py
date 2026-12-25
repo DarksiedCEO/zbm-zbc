@@ -1211,9 +1211,13 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                     'NOTE_THE_TIME': 'note the time now, before you approve the last commit of this step: the close file needs '
                                      'it. committed_at: the clock time just BEFORE you approved the last commit of this step, '
                                      'with the seconds and the time zone, such as 2026-12-24T14:05:30-08:00 or '
-                                     '2026-12-24T22:05:30Z. Deploy after the commit, not before it. If you commit service by '
-                                     'service, note the time of each: committed_at can also be {service: time} for every '
-                                     'staged service',
+                                     '2026-12-24T22:05:30Z. Deploy after the commit, not before it',
+                    'TIME_FOR_EACH_STEPS': {'tuple': ['closed-configuration', 'secret-commit', 'routing',
+                                                      'owner-activation:ledger', 'owner-activation:legal',
+                                                      'owner-activation:compliance', 'owner-activation:finance',
+                                                      'owner-activation:seo', 'control-activation']},
+                    'TIME_FOR_EACH': '. If you commit service by service, note the time of each: committed_at can also be '
+                                     '{service: time} for every staged service',
                     'NO_COMMIT_HERE': 'nothing is staged: the names the writer set are live already. There is no commit in '
                                       'this step: leave committed_at out of the close file; deploy the services after this '
                                       'begin. If you do commit something here: note the time just before, with the seconds, '
@@ -1520,6 +1524,8 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                'DEPLOYMENT_NOT_THE_ONE_SEEN_LAST:', 'DEPLOYMENT_OLDER_THAN_THE_ONE_SEEN_LAST:',
                                                'SERVICE_NOT_RUNNING:']},
                     'ONLY_WAIT': 'SERVICE_NOT_RUNNING_YET:',
+                    'OWN_COMMITS': '. If you committed service by service and deployed each after its own commit, say so in '
+                                   "this step's close file: committed_at = {service: time} for every staged service",
                     'STEP_CHANGES': {'dict': [['production-branch-repoint', {'tuple': ['phase', 'later', {'tuple': []}]}],
                                               ['closed-configuration', {'tuple': ['phase', 'all', {'tuple': []}]}],
                                               ['secret-commit', {'tuple': ['writer', 'repo-sourced', {'tuple': []}]}],

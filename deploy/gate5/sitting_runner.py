@@ -861,8 +861,13 @@ COMMITTED_HOW = (COMMITTED_AT + '. If you did not note it: look at the activity 
                  'a little before it and after this begin. If a service was deployed before the commit, it does not run the change: deploy it once more, then read back again')
 TYPED_INSTANT = re.compile(r'([0-9]{4}-[0-9]{2}-[0-9]{2})[Tt ]{1,2}([0-9]{1,2}:[0-9]{2})(:[0-9]{2}(?:[.,][0-9]{1,6})?)?[ ]?([Zz]|UTC|[+-][0-9]{2}:?[0-5][0-9])')
 
-NOTE_THE_TIME = ('note the time now, before you approve the last commit of this step: the close file needs it. ' + COMMITTED_AT + '. Deploy after the commit, not before it. If you commit '
-                 'service by service, note the time of each: committed_at can also be {service: time} for every staged service')
+NOTE_THE_TIME = ('note the time now, before you approve the last commit of this step: the close file needs it. ' + COMMITTED_AT + '. Deploy after the commit, not before it')
+# Round 23 (N26, rt-nemesis time_per_service): the steps whose close file has staged_services. Only there a time for each service says which commit is whose.
+TIME_FOR_EACH_STEPS = tuple(s for s in COMMITTED_STEPS if s not in ('compliance-commission', 'portal'))
+TIME_FOR_EACH = '. If you commit service by service, note the time of each: committed_at can also be {service: time} for every staged service'
+
+def note_the_time(step):
+    return NOTE_THE_TIME + (TIME_FOR_EACH if step in TIME_FOR_EACH_STEPS else '')
 
 NO_COMMIT_HERE = ('nothing is staged: the names the writer set are live already. There is no commit in this step: leave committed_at out of the close file; deploy the services after this '
                   'begin. If you do commit something here: note the time just before, with the seconds, and give it as committed_at')
@@ -3103,7 +3108,7 @@ def status(d):
             # Round 20: a step that is begun although its command could not say so (a terminal gone, no answer): its actions again.
             s = BY_NAME[opened]
             out['open_step'] = {'step': opened, 'actions': s['actions'], 'rollback': s['rollback'], 'next': next_of(opened, writer_word(chain, d)),
-                                **({'before_you_commit': NO_COMMIT_HERE if nothing_to_commit(types.SimpleNamespace(chain=chain), opened) else NOTE_THE_TIME} if opened in COMMITTED_STEPS else {})}
+                                **({'before_you_commit': NO_COMMIT_HERE if nothing_to_commit(types.SimpleNamespace(chain=chain), opened) else note_the_time(opened)} if opened in COMMITTED_STEPS else {})}
         # Round 12 (rt-inquisitor claim-falsified:1927): the run line only for a run whose every check READ as valid:
         # the registry VALID and, for an admission run, the sitting-1 binding VALID (never while either is BUSY).
         if (kind_of[0] and out['stopped'] is False and chain_ok == 'VALID' and registry == 'VALID' and sitting1 in (None, 'VALID')
@@ -3854,14 +3859,16 @@ def deployments_rule(run, step, rows, redeployed):
              'DEPLOYMENT_CREATED_AT_INVALID:' + name)
     ids_are_what_they_say([('deployment', n, r['deployment_id'], r['deployment_created_at']) for n, r in sorted(rows.items())], run)
     return ''.join(['; ' + x for x in for_each(sorted(rows), lambda n: deployment_rule(
-        run, step, n, rows[n]['deployment_id'], rows[n]['deployment_created_at'], rows[n]['captured_at'], None if redeployed is None else n in redeployed)) if x])
+        run, step, n, rows[n]['deployment_id'], rows[n]['deployment_created_at'], rows[n]['captured_at'], None if redeployed is None else n in redeployed), step) if x])
 
 DEPLOY_AGAIN = ('DEPLOYMENT_NOT_AFTER_THE_COMMIT:', 'DEPLOYMENT_NOT_AFTER_BEGIN:', 'NOT_DEPLOYED_SINCE:', 'NOT_DEPLOYED:', 'DEPLOYMENT_GONE:', 'READBACK_REPLAYED:', 'DEPLOYMENT_NOT_THE_ONE_SEEN_LAST:',
                 'DEPLOYMENT_OLDER_THAN_THE_ONE_SEEN_LAST:', 'SERVICE_NOT_RUNNING:')  # what one more deployment of the service clears
 ONLY_WAIT = 'SERVICE_NOT_RUNNING_YET:'
+OWN_COMMITS = ('. If you committed service by service and deployed each after its own commit, say so in this step\'s close file: committed_at = {service: time} for every staged service')
 
-def for_each(names, judge):
-    """[judge(name)]; what one more deployment of a service clears, or only waiting, is said of all services in one refusal (round 22, K31; round 23, N5: every such code)."""
+def for_each(names, judge, closing=None):
+    """[judge(name)]; closing: the step whose close file is judged, None where no step with a commit is open.
+    What one more deployment of a service clears, or only waiting, is said of all services in one refusal (round 22, K31; round 23, N5: every such code)."""
     said, first, again, wait = [], None, {}, []
     for n in names:
         try:
@@ -3881,8 +3888,7 @@ def for_each(names, judge):
         raise refused_with(first, [*([{'deploy_once_more': list(again), 'why': again, 'how': 'first see that your file shows what Railway shows now. Then deploy each of these once more, also one that '
                                        'Railway did not deploy because no value of it changed (no second commit is needed), and read back or export again. why: NOT_DEPLOYED and DEPLOYMENT_GONE: it runs '
                                        'none; SERVICE_NOT_RUNNING: it is down; READBACK_REPLAYED and DEPLOYMENT_NOT_THE_ONE_SEEN_LAST: an earlier step showed this deployment already; the others: it was '
-                                       'made too early. If you committed service by service and deployed each after its own commit, say so in this step\'s close file: committed_at = {service: time} for '
-                                       'every staged service'}] if again else []),
+                                       'made too early' + (OWN_COMMITS if closing in TIME_FOR_EACH_STEPS else '')}] if again else []),
                                    *([{'wait_for': wait, 'how': 'Railway is still starting these. Wait, then export again'}] if wait else [])])
     return said
 
@@ -4207,6 +4213,8 @@ def at_the_commit(run, step, kind, ev, now):
     given, begun = typed_commits(ev['committed_at']), chain_record(run.chain, step, 'UNKNOWN')
     need(begun is not None, 'READBACK_STEP_NOT_BEGUN')
     own = given if type(given) is dict else {}
+    if own and step not in TIME_FOR_EACH_STEPS:
+        raise refused_with('COMMITTED_AT_SERVICES', [{'how': 'this step takes one time, not one for each service: the time just before its last commit'}])
     if own and (type(ev.get('staged_services')) is not list or sorted(own) != sorted(ev['staged_services'])):
         staged = {x for x in ev['staged_services'] if type(x) is str} if type(ev.get('staged_services')) is list else set()
         raise refused_with('COMMITTED_AT_SERVICES', [{'staged_but_without_a_time': [credential_plan.outside(n) for n in sorted(staged - set(own))], 'a_time_but_not_in_staged_services': [
@@ -4367,7 +4375,7 @@ def _verify_kind(kind, ev, d, frozen, step, ctx, evidence_sha, now):
             need(compliance is None or freeze_plan.DEPLOYMENT_STATUSES[compliance['status']] not in ('running', 'asleep'),
                  'COMPLIANCE_RUNS_BEFORE_COMMISSIONING:WAIT_AND_EXPORT_AGAIN')  # round 21: here a plain refusal; one step later the guard ends the run for it
             # Round 23 (N14): every service of the phase, not only those the file lists as staged: the runner knows itself that all of them change (all variables again).
-            ran = for_each(must_run(step, expected_staged(step)), lambda n: '%s (%s)' % (n, made_after(ev['converged_export'], n, step, changed_at(run, step, n))['status']))
+            ran = for_each(must_run(step, expected_staged(step)), lambda n: '%s (%s)' % (n, made_after(ev['converged_export'], n, step, changed_at(run, step, n))['status']), step)
             converge_values(ev['converged_values'], frozen, due, begun['at'], now)
             return (note + '; converged: ' + proven + '; deployed after this step began, with the status Railway shows: ' + ', '.join(ran)
                     + '; the plan\'s non-secret values read back after the begin (converged_values); observer first due '
@@ -6166,7 +6174,7 @@ def begin_screen(name, kind, head, pre):
     return {'step': name, 'run_kind': kind, 'chain_head': head, 'actions': s['actions'] + ((ADMISSION_RUN_NOTE,) if kind == 'admission' else ()),
             'rollback': s['rollback'], 'pre_check': pre, 'forbidden_during_sitting': list(FORBIDDEN_DURING_SITTING),
             **({'starts_only_once': STARTS_ONLY_ONCE} if name in ONE_TIME_STEPS else {}),
-            **({'before_you_commit': NOTE_THE_TIME} if name in COMMITTED_STEPS else {}), **must_run_first(name),
+            **({'before_you_commit': note_the_time(name)} if name in COMMITTED_STEPS else {}), **must_run_first(name),
             **({'the_close_wants_a_new_deployment_of': sorted(expected_staged(name)), 'about_the_new_deployments': ALL_NEW} if name == 'closed-configuration' else {})}
 
 # Round 23 (N14, rt-revenant f1_old_deployments).
