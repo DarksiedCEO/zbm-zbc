@@ -1737,7 +1737,9 @@ yet is the run's own; then the keychain is the older one, and there are two ways
   directory: give `stop` there, also when that directory is gone.
 - **Before you restore the keychain, or the whole Mac, from a backup: stop, and look on Railway first** whether the credential writer or the one-shot of Compliance ran. Begin nothing before
   the coordinator answered. The runner refuses `ONE_TIME_LATCH_LOST:<step>` when a step that runs once per project was begun and the key store forgot it, and
-  `ONE_TIME_STEP_WAS_BEGUN_ITS_RECORD_IS_GONE:<step>` when its record is gone: there is no way around either. **Limit:** if the registry of used evidence AND the keychain are both put
+  `ONE_TIME_STEP_WAS_BEGUN_ITS_RECORD_IS_GONE:<step>` when its record is gone: there is no way around either. [Round 26] This is judged first, whatever
+  else is wrong with the registry. **Never put `.gate5-evidence-used` back on your own**: the runner asks for it only when the keychain is proven to know every claim in it; otherwise the keychain may be
+  the older one, and with all three put back a step that starts once would start twice. **Limit:** if the registry of used evidence AND the keychain are both put
   back and the record is gone, nothing on this Mac remembers the step; only Railway does.
 - **Limits that cannot be seen.** Somebody renames the leftover `.new-...` bytes into the place of the record before any command looked: the run goes on with that exact record (a one-time step
   stays begun and never starts again). The runner is killed in the instant between the record's file and the removal of its `.new-...` bytes, and that file is lost before the next command: it

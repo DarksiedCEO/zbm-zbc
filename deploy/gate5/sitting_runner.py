@@ -2395,7 +2395,7 @@ def evidence_unused(run, identities, name, holding=False):
     this run made for this very step (a transition that did not happen) is free for it. Returns the claims. holding: the caller holds RegistryLock."""
     used = {i for x in run.chain for i in record_identities(x)}
     need(not used & set(identities), 'EVIDENCE_ALREADY_USED')
-    claimed = registry_guard(lambda: registry_state(run.ks)[0] if holding else evidence_claims(run.ks))  # round 18: one registry load for all of them
+    claimed = registry_guard(lambda: registry_state(run.ks)[0] if holding else evidence_claims(run.ks), run.ks, run.m['target'], run)  # round 18: one registry load for all of them
     need(all(i not in claimed or (claimed[i]['run_id'], claimed[i]['step']) == (run.m['run_id'], name) for i in identities),
          'EVIDENCE_ALREADY_USED')
     return claimed
@@ -2631,7 +2631,7 @@ def _open_run(d, ks, frozen, plan_sha, code, create, stopping, known):
         # Round 6: `stop` must always be able to record a STOP, whatever state the shared registry is in.
         # Round 7: for every other command the shared registry is verified for EVERY run (not only runs with
         # evidence). Round 22: damage or a conflict refuses for as long as it lasts (registry_guard).
-        registry_guard(lambda: (onetime_not_lost(ks, m['target'], registry_check(ks)[0], run), repair_claims(run)))
+        registry_guard(lambda: (onetime_not_lost(ks, m['target'], registry_check(ks)[0], run), repair_claims(run)), ks, m['target'], run)
     return run
 
 def clear_leftovers(run):
@@ -2800,7 +2800,49 @@ REGISTRY_DAMAGE = ('EVIDENCE_REGISTRY', 'EVIDENCE_REGISTRY_BROKEN', 'EVIDENCE_RE
                        'NOT_A_REGULAR_FILE', 'TOO_LARGE', 'NOT_UTF8', 'MALFORMED', 'DUPLICATE_KEY', 'NON_FINITE_NUMBER', 'NOT_AN_OBJECT',
                        'TOO_MANY_VALUES', 'BAD_CHARACTER')))
 
-def registry_guard(fn):
+def claims_as_they_stand():
+    """({name: marker} of every claim that can be read, how many claims there are at least) of a registry that is refused: nothing in it is proven, but a claim of a one-time step in it is a
+    warning whatever else is wrong, and its size tells which of the two, the keychain or the registry, is the older one."""
+    found, highest, names = {}, 0, []
+    with contextlib.suppress(OSError):
+        names = [e for e in os.listdir(registry_dir()) if HEX64.fullmatch(e)]
+    for e in names:
+        with contextlib.suppress(Refused, OSError):
+            _, mk = strict_json(bounded_read(registry_dir() / e, RECORD_LIMIT, 'EVIDENCE_MARKER'), 'EVIDENCE_MARKER')
+            if set(mk) == MARKER_KEYS and is_int(mk['n']):
+                found[e], highest = mk, max(highest, mk['n'])
+    return found, max(highest, len(names))
+
+NOTHING_BACK = 'put nothing back and take nothing away, neither this directory nor the keychain nor the run directory. Contact the coordinator'
+
+def registry_told(e, ks, target=None, run=None):
+    """Round 26 (rt-revenant REV-1): the refusal of a registry that is not what the runner wrote, with what to do. A one-time step's own evidence comes first: a claim the keychain or the run does not
+    know says that the step was begun (onetime_not_lost), whatever is wrong with the registry. Then: which of the two is older. The directory is asked back only where the keychain is proven to be at
+    least as new as everything in it; an older copy of it then refuses again, for the keychain names the newest claim. In every other case nothing may be put back: following such an order gave a one-time
+    step its GO twice."""
+    code = str(e)
+    if code not in (*REGISTRY_DAMAGE, 'EVIDENCE_REGISTRY_CONFLICT'):
+        return e
+    claims, size = claims_as_they_stand()
+    anchor = None
+    try:
+        if target is not None:
+            onetime_not_lost(ks, target, claims, run)
+        anchor = re.fullmatch('([0-9]{1,9}):([0-9a-f]{64})', ks.get_registry(registry_id()) or '')
+    except Refused as first:
+        if str(first).startswith((LATCH_LOST, RECORD_GONE)):
+            return first
+    if code != 'EVIDENCE_REGISTRY_CONFLICT' and anchor is not None and size <= int(anchor.group(1)):
+        means = 'claims are missing in the record of used evidence, or damaged: the keychain knows %s of them. Nothing goes on while it lasts' % anchor.group(1)
+        how = ('put this one directory back as it was after the last command of any run, and give the same command again. An older copy is refused again. Put back nothing else, above all not the keychain. '
+               'If there is no such copy: contact the coordinator')
+    else:
+        means = ('the record of used evidence is whole, and it gives evidence of this run to another run or step' if code == 'EVIDENCE_REGISTRY_CONFLICT' else
+                 'the keychain does not know all the claims in the record of used evidence: the keychain is the older one (it was put back from a copy, or reset), or it is not proven which one is')
+        how = NOTHING_BACK
+    return refused_with(code, [{'directory': str(registry_dir()), 'what_it_means': means, 'how': how}])
+
+def registry_guard(fn, ks=None, target=None, run=None):
     """Run fn, a full read of the evidence registry. Round 22: a registry that is not what the runner wrote, or that gives this run's evidence to another
     one, refuses for as long as it lasts: no evidence is judged without it, and it ends no run."""
     try:
@@ -2811,11 +2853,10 @@ def registry_guard(fn):
         if str(e) == REGISTRY_FOREIGN:
             raise refused_with(REGISTRY_FOREIGN, [{'directory': str(registry_dir()), 'how': 'something is in it that the runner did not name. Move it out of there and keep it: if it is a directory, look '
                                                    'into it first: it may be the record of used evidence itself, moved into this place. Then contact the coordinator'}]) from None
-        if str(e) not in (*REGISTRY_DAMAGE, 'EVIDENCE_REGISTRY_CONFLICT'):
+        told = registry_told(e, ks or keystore(), target, run)
+        if told is e:
             raise
-        raise refused_with(str(e), [{'directory': str(registry_dir()), 'what_it_means': 'the record of used evidence is damaged, incomplete or an older copy, and '
-                                     'nothing goes on while it lasts', 'how': 'put the whole directory back as it was and give the same command again; if there is '
-                                     'no exact copy: contact the coordinator'}]) from None
+        raise told from None
 
 def record(d, name):
     """Latest status of a step from the verified chain ({'step', 'status'}), or None if never begun. For
@@ -3153,9 +3194,13 @@ def status(d):
                 repair = getattr(e, 'more', ())
             unknown.append('chain')
         try:  # round 6b/7: the shared evidence registry's health, read under RegistryLock (never mid-claim)
-            claims = registry_check(keystore(), create=False)[0]
-            if known is not None and known.run_id is not None and m is not None and chain_ok == 'VALID':
-                onetime_not_lost(keystore(), m['target'], claims, Run(d, m, m_sha, chain, known.key, keystore()))
+            loaded = Run(d, m, m_sha, chain, known.key, keystore()) if known is not None and known.run_id is not None and m is not None and chain_ok == 'VALID' else None
+            try:
+                claims = registry_check(keystore(), create=False)[0]
+            except Refused as e:
+                raise registry_told(e, keystore(), None if m is None else m['target'], loaded) from None
+            if loaded is not None:
+                onetime_not_lost(keystore(), m['target'], claims, loaded)
             registry = 'VALID'
         except (Refused, OSError) as e:
             if str(e) == 'EVIDENCE_REGISTRY_BUSY':
@@ -6223,7 +6268,7 @@ def take_onetime(run, name):
     holds this run's id, so this run can begin again. Another run's value refuses. Never released, never cleared: a run
     that stops between the latch and the record keeps every other run out."""
     if name in ONE_TIME_STEPS:
-        onetime_not_lost(run.ks, run.m['target'], registry_guard(lambda: evidence_claims(run.ks)), run)
+        onetime_not_lost(run.ks, run.m['target'], registry_guard(lambda: evidence_claims(run.ks), run.ks, run.m['target'], run), run)
         need(latch_onetime(run, name) == run.m['run_id'], 'ONE_TIME_STEP_ALREADY_STARTED')
 
 def repair_onetime(run, best_effort=False):

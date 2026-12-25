@@ -511,8 +511,8 @@ HOW=(
   'keychain and call the coordinator','KEYSTORE_KEY_INVALID'),
  ('there is no macOS keychain here. A run is begun and led on the founder\'s Mac only','KEYSTORE_UNAVAILABLE'),
  ('another run is writing down its evidence just now. Wait a moment and give the same command again','EVIDENCE_REGISTRY_BUSY'),
- ('the runner\'s own record of used evidence is damaged, incomplete or an older copy. Nothing goes on while it lasts. Put the whole directory .gate5-evidence-used back as it was; if there is no exact '
-  'copy, call the coordinator','''EVIDENCE_REGISTRY EVIDENCE_REGISTRY_MISSING EVIDENCE_REGISTRY_BROKEN EVIDENCE_REGISTRY_CONFLICT EVIDENCE_REGISTRY_UNANCHORED EVIDENCE_REGISTRY_ANCHOR_INVALID
+ ('the runner\'s own record of used evidence (.gate5-evidence-used) and the keychain do not fit together, and nothing goes on while it lasts. One of them may be an older copy: put neither of them back, take nothing '
+  'away, and call the coordinator','''EVIDENCE_REGISTRY EVIDENCE_REGISTRY_MISSING EVIDENCE_REGISTRY_BROKEN EVIDENCE_REGISTRY_CONFLICT EVIDENCE_REGISTRY_UNANCHORED EVIDENCE_REGISTRY_ANCHOR_INVALID
   EVIDENCE_REGISTRY_ENTRY EVIDENCE_MARKER_MALFORMED'''),
  ('the disk gave no answer when the runner looked at its own record of used evidence (.gate5-evidence-used). That says nothing about the record: move nothing there and exchange nothing. Give the same command '
   'again. If it stays so, look whether the disk is connected and has room, then give the same command again','EVIDENCE_REGISTRY_UNREADABLE'),

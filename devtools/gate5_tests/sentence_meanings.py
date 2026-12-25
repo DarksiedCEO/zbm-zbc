@@ -139,7 +139,7 @@ MEANS = [
     ("something that is no key of a run", "KEYSTORE_KEY_INVALID"),
     ("there is no macOS keychain here", "KEYSTORE_UNAVAILABLE"),
     ("another run is writing down its evidence just now", "EVIDENCE_REGISTRY_BUSY"),
-    ("own record of used evidence is damaged, incomplete", """
+    ("put neither of them back, take nothing away, and call the coordinator", """
         EVIDENCE_REGISTRY EVIDENCE_REGISTRY_MISSING EVIDENCE_REGISTRY_BROKEN EVIDENCE_REGISTRY_CONFLICT EVIDENCE_REGISTRY_UNANCHORED EVIDENCE_REGISTRY_ANCHOR_INVALID EVIDENCE_REGISTRY_ENTRY
         EVIDENCE_MARKER_MALFORMED"""),
     ("the disk gave no answer when the runner looked at its own record", "EVIDENCE_REGISTRY_UNREADABLE"),
