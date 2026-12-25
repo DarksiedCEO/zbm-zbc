@@ -11,6 +11,7 @@ from .order_view import CONFLICT_REASON, DUPLICATE_REASON, OrderView
 from .payments import CHECKED_STATES
 
 STACKED, UNPAID, FLOWS = "discount-misuse-v1", "failed-payments-v1", "broken-store-flows-v1"
+AUDIT_CHECKS = (STACKED, UNPAID, FLOWS)         # what the client buys: rr_report.FIRST_REPORT_AGENTS (a test compares)
 
 # main's translate counts orders under its own reasons; each is one word of the list. A reason that is missing here
 # fails the sync (KeyError): a new one must get its sentence first.

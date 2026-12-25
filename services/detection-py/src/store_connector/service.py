@@ -537,12 +537,13 @@ class StoreService:
 
     def measure(self, client_id: str) -> dict:
         """How many orders the window holds and whether one read can take them all. ``readable``: "yes"; "no", with the
-        limit in the way; "unknown" with the reason, which is never a yes. When the size fits, one order and one record
+        limit in the way, or because a check that the audit needs is off here (``checks`` names those that are on);
+        "unknown" with the reason, which is never a yes. When the size fits, one order and one record
         of each other list are asked for exactly as the read will ask, and dropped: what Shopify refuses then, it
         refuses before anybody has paid. Every rule before the first call to the store is the sync's: kill switch,
         registration, Compliance, ledger first."""
         said = {"client_id": client_id, "orders_in_window": None, "exact": False, "limit": None, "readable": "unknown",
-                "reason": None, "read_seconds": None, "steps": None}
+                "reason": None, "read_seconds": None, "steps": None, "checks": []}
         try:
             return {**said, **self._measured(client_id)}
         except StoreError as e:
@@ -576,12 +577,21 @@ class StoreService:
             session.read_catalog(max_products=1, max_collections=1, max_menus=1, max_cost_points=most)
         return "PAYMENT_METHODS_REFUSED" if oq.ORDER_GATEWAYS in read.fields_refused else None
 
+    def audit_checks(self, conn: Connection) -> list[str]:
+        """The checks of the client's audit that a read of this store feeds now. Without the payment and the catalog
+        checks the report would be refused or lack what was sold (rr_report.scan_accounts)."""
+        return [check_accounts.STACKED, *([check_accounts.UNPAID] if self._payments_enabled else ()),
+                *([check_accounts.FLOWS] if self._reads_catalog(conn) else ())]
+
     def _measured(self, client_id: str) -> dict:
         if not self.configured:
             raise StoreError("CONNECTIONS_NOT_CONFIGURED")
         if self.killed():
             raise StoreError("STORE_READS_DISABLED")
         conn = self._connection(client_id)
+        checks = self.audit_checks(conn)
+        if set(checks) != set(check_accounts.AUDIT_CHECKS):
+            return {"readable": "no", "reason": "AUDIT_CHECKS_OFF", "checks": checks}
         self._require_activation(conn.client_id)
         now = self._now()
         day = (conn.client_id, now.date().isoformat())
@@ -616,7 +626,7 @@ class StoreService:
                 failure = "STORE_RESPONSE_INVALID"
             if failure is not None:
                 raise StoreError(failure)      # new, outside the except block: nothing of the answer in it
-            return said
+            return said | {"checks": checks}
         finally:
             self._sync_slots.release()
 
@@ -643,10 +653,14 @@ class StoreService:
 
     # ---- the sync --------------------------------------------------------------------------------------------
 
-    def sync(self, client_id: str) -> dict:
+    def sync(self, client_id: str, *, for_audit: bool = False) -> dict:
+        """One step of a read. ``for_audit``: a client has paid for its report, so a read without all of the audit's
+        checks is refused before it costs anything (AUDIT_CHECKS_OFF); once they are on again it goes on."""
         if self.killed():
             raise StoreError("STORE_READS_DISABLED")
         conn = self._connection(client_id)
+        if for_audit and set(self.audit_checks(conn)) != set(check_accounts.AUDIT_CHECKS):
+            raise StoreError("AUDIT_CHECKS_OFF")
         self._require_activation(conn.client_id)
         with self._state:
             lock = self._client_locks.setdefault(conn.client_id, threading.Lock())

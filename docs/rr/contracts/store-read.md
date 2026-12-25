@@ -65,14 +65,22 @@ If Shopify does not say how orders were paid (`paymentGatewayNames` refused), ev
 ## Before anybody pays
 
 `POST /stores/measure {client_id}` -> 200 `{client_id, orders_in_window, exact, limit, readable: yes | no | unknown,
-reason, read_seconds, steps}`. One small count; when the size fits, one order and one record of each other
+reason, read_seconds, steps, checks}`. One small count; when the size fits, one order and one record of each other
 list are asked for with the read's own queries, and dropped. So what Shopify refuses to this credential, it refuses here.
 The rules before the call are the sync's (kill switch,
 registration, Compliance's ALLOW, ledger first), 24 a day for a client. **`unknown` is never a yes**; its reason is one of
-the sync's words, or `COUNT_NOT_EXACT`. `no`: `MORE_ORDERS_THAN_LIMIT`, `MORE_POINTS_THAN_LIMIT`,
+the sync's words, or `COUNT_NOT_EXACT`. `no`: `AUDIT_CHECKS_OFF` (next paragraph),
+`MORE_ORDERS_THAN_LIMIT`, `MORE_POINTS_THAN_LIMIT`,
 `MORE_TIME_THAN_LIMIT` (the read would be older than half of `snapshot_max_age_hours` before its end, and begin again),
 `PAYMENT_METHODS_REFUSED` (the missing right: to read `Order.paymentGatewayNames`, how an order was paid; without it no
 amount can be given), `STORE_QUERY_TOO_COSTLY`, `STORE_CURRENCY_UNSUPPORTED`, `STORE_SHOP_MISMATCH`. Time and points are estimates from the made-up store.
+
+**A yes means a report.** The report needs `discount-misuse-v1`, `failed-payments-v1` and `broken-store-flows-v1`. The last
+two are off by default: `RR_STORE_PAYMENT_CHECKS_ENABLED=1`, and `RR_STORE_CATALOG_READS_ENABLED=1` with
+`"catalog_reads": true` in the client's connection. While one of them is off, the store is not asked and the answer is `no`
+with `AUDIT_CHECKS_OFF`: our setup, not the client's store. `checks` names those that are on; a yes always has all three.
+Should one go off after the yes, `/stores/sync` answers the caller `audit_desk` 503 `AUDIT_CHECKS_OFF` and reads nothing,
+until it is on again; other callers read as before. Tests: `tests/test_every_yes_ends_in_a_report.py`.
 
 ## Whose matter "not connected" is
 

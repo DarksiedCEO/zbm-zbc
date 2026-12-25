@@ -10,7 +10,20 @@ from fastapi.testclient import TestClient
 import api
 from _metered_shopify import sales
 from conftest import TEST_SERVICE_TOKEN
-from test_long_reads import BIG, desk
+from test_long_reads import BIG
+from test_long_reads import desk as orders_only
+
+RIGHTS = ("read_orders", "read_products", "read_online_store_navigation")
+CHECKS = ["discount-misuse-v1", "failed-payments-v1", "broken-store-flows-v1"]
+
+
+def desk(tmp_path, orders, *, budget=None, switches=None, **shop):
+    """A store connected as an audit needs it: with the catalog, and every check of the audit switched on."""
+    d = orders_only(tmp_path, orders, budget=budget, switches={"catalog_reads_enabled": True, **(switches or {})},
+                    **{"granted": RIGHTS, **shop})
+    d.register(catalog_reads=True)
+    d.restart()
+    return d
 
 
 @pytest.mark.parametrize(("n", "budget", "readable", "reason"), [
@@ -86,10 +99,7 @@ def test_a_shop_with_no_order_at_all_is_asked_too(tmp_path):
 
 
 def test_the_other_lists_of_the_read_are_tried_too(tmp_path):
-    d = desk(tmp_path, sales(10), granted=("read_orders", "read_products", "read_online_store_navigation"),
-             switches={"catalog_reads_enabled": True})
-    d.register(catalog_reads=True)
-    d.restart()
+    d = desk(tmp_path, sales(10))
     assert d.service.measure("acme")["readable"] == "yes"
     for word in ("products(", "collections(", "menus("):
         d.shopify.before = refuse(word)
@@ -147,7 +157,7 @@ def test_the_route_answers_200_whatever_the_store_says_and_needs_the_token(tmp_p
     r = http.post("/stores/measure", json={"client_id": "acme"})
     assert r.status_code == 200 and r.json() == {
         "client_id": "acme", "orders_in_window": 100, "exact": True, "limit": 1_000, "readable": "yes", "reason": None,
-        "read_seconds": 40, "steps": 2}
+        "read_seconds": 40, "steps": 2, "checks": CHECKS}
     r = http.post("/stores/measure", json={"client_id": "nobody"})
     assert r.status_code == 200 and (r.json()["readable"], r.json()["reason"]) == ("unknown", "NOT_CONNECTED")
     assert http.post("/stores/measure", json={"client_id": "not an id"}).status_code == 422

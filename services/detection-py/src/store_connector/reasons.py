@@ -12,6 +12,7 @@ REASONS: dict[str, tuple[int, str]] = {
     "NOT_CONNECTED": (409, "no store connection is registered for this client"),
     # only measure() answers with this one; elsewhere it is the ``because`` of NOT_CONNECTED (BECAUSE below)
     "CONNECTIONS_NOT_CONFIGURED": (503, "this service has no file of store connections; that is ours to mend"),
+    "AUDIT_CHECKS_OFF": (503, "a check that the client's audit needs is switched off here; that is ours to mend"),
     "STORE_READS_DISABLED": (503, "store reads are switched off (kill switch)"),
     "STORE_CONFIG_INVALID": (503, "the store connections file is missing, unreadable or invalid"),
     "STORE_CREDENTIAL_UNREADABLE": (503, "the registered credential file cannot be read safely"),
@@ -51,7 +52,8 @@ REASONS: dict[str, tuple[int, str]] = {
 # Whose matter a NOT_CONNECTED is: ours, for every client at once, or that this one client has no registration.
 BECAUSE = frozenset({"CONNECTIONS_NOT_CONFIGURED", "CLIENT_NOT_REGISTERED"})
 
-NO_OUTBOUND = frozenset({"NOT_CONNECTED", "CONNECTIONS_NOT_CONFIGURED", "STORE_READS_DISABLED", "STORE_CONFIG_INVALID",
+NO_OUTBOUND = frozenset({"NOT_CONNECTED", "CONNECTIONS_NOT_CONFIGURED", "AUDIT_CHECKS_OFF",
+                         "STORE_READS_DISABLED", "STORE_CONFIG_INVALID",
                          "STORE_CREDENTIAL_UNREADABLE", "STORE_BUDGET_EXHAUSTED", "STORE_SYNC_IN_PROGRESS",
                          "STORE_SYNC_CAPACITY", "LEDGER_UNAVAILABLE", "NOT_SYNCED", "SNAPSHOT_STALE",
                          "COMPLIANCE_NOT_ACTIVATED", "COMPLIANCE_UNAVAILABLE"})

@@ -192,7 +192,9 @@ class Metered(FakeShopify):
             except LookupError:
                 return self._error(None, asked)
         else:
-            data = json.loads(super().handle(request).content)["data"]
+            asked_for = " url" in query                       # a field is given only to a query that names it
+            data = json.loads(super().handle(request).content, object_hook=lambda o: {
+                k: x for k, x in o.items() if k != "url" or asked_for})["data"]
         self.requests = self.requests[:0]
         paid = min(self._paid(data), asked)
         self.left -= paid
