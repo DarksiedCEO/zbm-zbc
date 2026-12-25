@@ -99,13 +99,40 @@ def test_one_client_that_always_fails_does_not_starve_the_others(w):
     assert [desk.book.jobs[j].state for j in jobs] == ["CLEARANCE"] + ["ACCESS"] * 4
 
 
+def test_who_met_silence_goes_last_in_the_next_round(w):
+    desk, jobs = many(w, 5)
+    request = desk.near.compliance.request
+
+    def broken_for_one(rid, client, facts):
+        if client == "shop-0":
+            raise Silent()
+        return request(rid, client, facts)
+
+    desk.near.compliance.request = broken_for_one
+    w.allow.update({f"shop-{i}": True for i in range(5)})
+    desk.tick()
+    assert [desk.book.jobs[j].state for j in jobs] == ["CLEARANCE"] * 5
+    w.clock.advance(minutes=1)
+    desk.tick()
+    assert [desk.book.jobs[j].state for j in jobs] == ["CLEARANCE"] + ["ACCESS"] * 4
+
+
+def test_an_answer_about_one_client_that_cannot_be_read_keeps_nobody_else_waiting(w):
+    desk, jobs = many(w, 5)
+    read = desk.near.compliance.read
+    desk.near.compliance.read = lambda client: {} if client == "shop-0" else read(client)
+    w.allow.update({f"shop-{i}": True for i in range(5)})
+    desk.tick()
+    assert [desk.book.jobs[j].state for j in jobs] == ["CLEARANCE"] + ["ACCESS"] * 4
+
+
 def test_a_silent_ledger_is_asked_once_in_a_round(w):
     desk, jobs = many(w)
     w.always["ledger.record"] = "silent"
     w.clock.advance(hours=1)
     before = w.count["ledger.record"]
-    desk.tick()
-    assert w.count["ledger.record"] - before <= 2
+    assert desk.tick() == 0  # no job is looked at, and none of the other neighbours is asked
+    assert w.count["ledger.record"] - before == 1
 
 
 def test_only_a_standing_worker_asks_for_a_restart(w):

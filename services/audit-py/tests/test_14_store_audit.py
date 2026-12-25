@@ -257,3 +257,21 @@ def test_a_trouble_of_the_store_that_stays_holds_after_three_reads(tmp_path):
 
 def test_every_wait_has_a_way_out():
     assert {*WAIT, "SCAN_IN_PROGRESS"} <= set(WAITS)
+
+
+def test_audits_that_were_begun_and_interrupted_are_counted(tmp_path):
+    w = World(tmp_path / "d")
+    desk = w.desk()
+    job = desk.take(order(product="site_audit"))
+    w.walk(desk, job, to="AUDIT")
+    asked = []
+
+    def interrupted(request_id, client):
+        asked.append(request_id)
+        return {"client_id": client, "audit_id": "site-1", "status": "interrupted"}
+
+    desk.near.audits["site_audit"].seo.audit = interrupted
+    for _ in range(12):
+        desk.tick()
+        w.clock.advance(minutes=61)
+    assert desk.book.jobs[job].hold_detail == "TOO_MANY_TRIES" and len(set(asked)) == len(asked) == 3

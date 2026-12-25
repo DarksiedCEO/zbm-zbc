@@ -20,6 +20,7 @@ import httpx
 from ports import Silent
 
 MIB = 1024 * 1024
+DEFAULT_S = 10.0  # each ``ask`` sets its own limit; this one is for a request that forgets to
 
 
 @dataclass(frozen=True)
@@ -54,7 +55,9 @@ class Net:
         if not all(headers.values()):
             raise ValueError("a neighbour's token is empty")
         self._base, self._sign = base_url.rstrip("/"), sign
-        self._client = httpx.Client(headers=dict(headers), transport=transport, follow_redirects=False, trust_env=False)
+        self._client = httpx.Client(
+            headers=dict(headers), transport=transport, follow_redirects=False, trust_env=False, timeout=DEFAULT_S
+        )
 
     def close(self) -> None:
         self._client.close()

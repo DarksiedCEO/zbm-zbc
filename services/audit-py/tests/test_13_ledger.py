@@ -190,3 +190,16 @@ def test_the_limit_counts_for_the_whole_answer():
 def test_a_wrong_setting_refuses_the_start(url, headers):
     with pytest.raises(ValueError):
         Net(url, headers)
+
+
+def test_the_connection_has_a_time_limit_of_its_own_and_each_question_sets_its_own():
+    seen = []
+
+    def answer(req):
+        seen.append(req.extensions["timeout"])
+        return httpx.Response(200, json={})
+
+    net = Net("http://ledger.example", {}, httpx.MockTransport(answer))
+    assert net._client.timeout == httpx.Timeout(10.0)
+    net.ask("GET", "/x", limit=3.0)
+    assert set(seen[0].values()) == {3.0}
