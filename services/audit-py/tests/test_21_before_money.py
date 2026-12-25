@@ -5,6 +5,7 @@ import asyncio
 import importlib
 import json
 import sys
+import threading
 from pathlib import Path
 
 import before_money as B
@@ -77,7 +78,7 @@ def portal_py(monkeypatch):
 def world(portal_py):
     """``ask(portal settings, desk's address answers)``: the desk's check through a real portal and a real desk."""
 
-    def build(*, on=True, key=KEY, token=TOKEN, reach=True, between=None):
+    def build(*, on=True, key=KEY, token=TOKEN, reach=True, between=None, front=None):
         knock, links = Knock(), NoLinks()
         desk = through(PortalDesk(links, None, TOKEN, knock))
         if between:
@@ -98,7 +99,11 @@ def world(portal_py):
                 "pay": portal_py["pay"].PayClient(url, token, transport=desk),
             }
         app = portal_py["app"].PortalApp(portal_py["config"].load(env), None, **more)
-        return HttpPortal(ORIGIN, KEY, knock, transport=through(app)), links, knock
+        there = through(app)
+        if front:
+            shown = there
+            there = httpx.MockTransport(lambda req: front(req, shown))
+        return HttpPortal(ORIGIN, KEY, knock, transport=there), links, knock
 
     return build
 
@@ -305,3 +310,41 @@ def test_a_sandbox_says_so_itself(world):
     assert B.are_we_ready(near, "store_audit").faults == ["STRIPE_TEST_KEYS"]
     near.stripe_test = True
     assert B.are_we_ready(near, "store_audit") == ([], None)
+
+
+# ---- the page Stripe sends clients back to (red team, MUT-1)
+def only_the_way_back(status, times=99):
+    left = [times]
+
+    def front(req, portal):
+        if req.url.path == N.BACK and left[0]:
+            left[0] -= 1
+            return httpx.Response(status)
+        return portal.handle_request(req)
+
+    return front
+
+
+@pytest.mark.parametrize("status", [302, 403, 404, 429, 500, 503])
+def test_only_the_way_back_is_broken_and_that_is_a_fault(world, status):
+    portal, links, knock = world(front=only_the_way_back(status))
+    assert portal.wrong() == ["PORTAL_BACK_PAGE_BROKEN"] and "PORTAL_BACK_PAGE_BROKEN" in B.FAULTS
+    assert links.asked == 0 and knock._out == {}
+
+
+def test_a_way_back_without_an_answer_is_a_fault_but_not_while_we_cut_the_question_short(world):
+    def hangs(req, portal):
+        if req.url.path == N.BACK:
+            raise httpx.ReadTimeout("nothing came")
+        return portal.handle_request(req)
+
+    portal, *_ = world(front=hangs)
+    assert portal.wrong() == ["PORTAL_BACK_PAGE_BROKEN"]
+    portal._cut = threading.Event()
+    portal._cut.set()
+    with pytest.raises(Silent):
+        portal.wrong()
+
+
+def test_one_bad_answer_while_the_portal_starts_is_no_fault(world):
+    assert world(front=only_the_way_back(502, times=1))[0].wrong() == []

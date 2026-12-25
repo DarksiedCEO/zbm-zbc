@@ -91,6 +91,7 @@ WAITS = {
     "DETECTION_UNREADABLE": Way("scanner and detection of the same version are put in place", HOUR),
     "PORTAL_PAGES_OFF": Way("Andre has the portal's three report settings set (PORTAL_REPORT_*)", HOUR),
     "PORTAL_LINK_KEY_DIFFERS": Way("Andre has the portal's link key set as the desk has it", HOUR),
+    "PORTAL_BACK_PAGE_BROKEN": Way("the portal shows the page that Stripe sends clients back to", HOUR),
     "PORTAL_CANNOT_ASK_THE_DESK": Way("Andre has the desk's address and token set right at the portal", HOUR),
     "STRIPE_IS_OFF": Way("Andre has Stripe switched on at Finance", HOUR),
     "STRIPE_RETURN_ADDRESS_WRONG": Way("Andre has Finance's two return addresses set to the portal's page", HOUR),

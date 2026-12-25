@@ -195,3 +195,69 @@ def test_a_dripping_neighbour_of_one_client_does_not_hold_the_paid_order_of_anot
 def test_an_answer_in_time_is_an_answer_as_before():
     ok = httpx.MockTransport(lambda r: httpx.Response(200, json={"a": 1}))
     assert Net("http://x.example", {}, ok).ask("GET", "/", limit=5).object() == {"a": 1}
+
+
+# ---- every limit by its number (red team, MUT-2 and MUT-3): that it is the whole call's deadline is shown above
+class Asked(Exception):
+    pass
+
+
+def _finance(u):
+    return HttpFinance(u, "t" * 40, "c" * 40)
+
+
+def _detection(u):
+    return HttpDetection(u, "desk-a", "5a" * 32)
+
+
+LIMITS = [
+    ("net_legal.READ_S", 15, lambda u: HttpLegal(u, "t" * 40, "c" * 40).accepted("shop-1")),
+    ("net_compliance.ASK_S", 60, lambda u: HttpCompliance(u, "t" * 40, "c" * 40).request("r", "shop-1", {})),
+    ("net_compliance.READ_S", 15, lambda u: HttpCompliance(u, "t" * 40, "c" * 40).read("shop-1")),
+    ("net_finance.READ_S", 15, lambda u: _finance(u).setup()),
+    ("net_finance.READ_S", 15, lambda u: _finance(u).setup(20)),
+    ("net_finance.READ_S", 15, lambda u: _finance(u).find("r")),
+    ("net_finance.DRAFT_S", 60, lambda u: _finance(u).draft("r", {"client_id": "shop-1"})),
+    ("net_finance.PAGE_S", 60, lambda u: _finance(u).page("r", "inv-1")),
+    ("net_finance.REPLACE_S", 90, lambda u: _finance(u).replace("r", "inv-1")),
+    ("net_finance.STATUS_S", 60, lambda u: _finance(u).status("inv-1")),
+    ("net_finance.CLOSE_S", 60, lambda u: _finance(u).close_pages("r", "inv-1")),
+    ("net_detection.STATUS_S", 15, lambda u: _detection(u).status("shop-1")),
+    ("net_detection.SYNC_S", 240, lambda u: _detection(u).sync("shop-1")),
+    ("net_detection.MEASURE_S", 60, lambda u: _detection(u).measure("shop-1")),
+    ("", 7, lambda u: _detection(u).measure("shop-1", 7)),
+    ("net_detection.REPORT_S", 120, lambda u: _detection(u).report("shop-1", b"{}")),
+    ("net_orchestrator.SCAN_S", 90, lambda u: HttpOrchestrator(u, "t" * 40).scan("shop-1")),
+    ("net_orchestrator.DRY_RUN_S", 30, lambda u: HttpOrchestrator(u, "t" * 40).dry_run()),
+    ("", 7, lambda u: HttpOrchestrator(u, "t" * 40).dry_run(7)),
+    ("net_ledger.WRITE_S", 10, lambda u: HttpLedger(u, "t" * 40).time()),
+    ("net_ledger.WRITE_S", 10, lambda u: HttpLedger(u, "t" * 40).record("e", "log_anchor", "s", "0" * 64, "x")),
+    ("net_ledger.READ_S", 60, lambda u: HttpLedger(u, "t" * 40).entries()),
+    ("net_mail.SEND_S", 20, lambda u: _mail(u)),
+    ("net_portal.ASK_S", 20, lambda u: HttpPortal(u, b"k" * 40, Knock()).wrong()),
+]
+
+
+@pytest.mark.parametrize("name, seconds, ask", LIMITS, ids=[f"{n or 'given'}-{i}" for i, (n, _, _) in enumerate(LIMITS)])
+def test_each_question_has_its_own_limit(monkeypatch, name, seconds, ask):
+    asked = []
+
+    def stop(self, *a, limit, **k):
+        asked.append(limit)
+        raise Asked()
+
+    monkeypatch.setattr(Net, "ask", stop)
+    with pytest.raises(Asked):
+        ask("http://neighbour:8000")
+    assert asked == [pytest.approx(seconds, abs=0.1)]
+
+
+def test_no_limit_is_forgotten_in_that_table():
+    src = Path(net.__file__).parent
+    there = {
+        f"{p.stem}.{n}"
+        for p in src.glob("net_*.py")
+        for line in re.findall(r"^([A-Z_, ]+?) = ", p.read_text(), re.M)
+        for n in re.findall(r"\b[A-Z_]+_S\b", line)
+    }
+    assert there == {n for n, _, _ in LIMITS if n}
