@@ -33,6 +33,7 @@ Finished modules that need no fetcher, vendor, key or model are reached through 
 | `POST /checks/feed-pages` | `checks/feed_pages.py` | `feed_page_check` (C2) | the same | the same |
 | `POST /checks/structured-data` | `checks/structured_data.py` | `schema_markup.validate` (X3) | the same | the same |
 | `POST /checks/question-answers` | `checks/question_answers.py` | `ask_readiness` (L3), `nap` | the same | the same |
+| `POST /checks/profile-posts` | `checks/profile_posts.py` | `gbp_posts.draft_posts` (L2) | the same | the same |
 
 ## Per check
 
@@ -67,6 +68,10 @@ not plainly wrong counts as not judged.
 **question-answers.** The supplied sentences must already be tagged with their topic; nothing here extracts them, so the
 tags are the supplier's reading. Website pages must be on a registered site. It says nothing about what Google's AI
 will answer.
+
+**profile-posts.** Drafts only. The module's scheduler and publisher stay unreachable: there is no store that proves an
+approval, and no access to a Google Business Profile. The business's local time must be today's, so an ended offer
+cannot be drafted.
 
 ## Not proven
 

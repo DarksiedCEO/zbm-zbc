@@ -45,5 +45,8 @@
  {"file":"src/checks/ai_crawlers.py","old":"if v.notes:","new":"if False:","tests":"tests/test_checks_ai_crawlers.py"},
  {"file":"src/checks/question_answers.py","old":"if any(urlsplit(p[\"url\"]).hostname not in ctx.domains","new":"if False and any(urlsplit(p[\"url\"]).hostname not in ctx.domains","tests":"tests/test_checks_questions.py"},
  {"file":"src/checks/question_answers.py","old":"unread if v.verdict == \"needs_review\" else findings","new":"findings","tests":"tests/test_checks_questions.py"},
- {"file":"src/checks/question_answers.py","old":"if not all(_ID.fullmatch(i)","new":"if False and not all(_ID.fullmatch(i)","tests":"tests/test_checks_questions.py"}
+ {"file":"src/checks/question_answers.py","old":"if not all(_ID.fullmatch(i)","new":"if False and not all(_ID.fullmatch(i)","tests":"tests/test_checks_questions.py"},
+ {"file":"src/checks/profile_posts.py","old":".days) > 1:","new":".days) > 9999:","tests":"tests/test_checks_posts.py"},
+ {"file":"src/checks/profile_posts.py","old":"if body[\"domain\"] not in ctx.domains:","new":"if False:","tests":"tests/test_checks_posts.py"},
+ {"file":"src/checks/profile_posts.py","old":"any(\"id\" in item for item in body[\"items\"])","new":"False","tests":"tests/test_checks_posts.py"}
 ]

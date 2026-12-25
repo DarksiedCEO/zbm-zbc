@@ -76,4 +76,7 @@ SAMPLES = {
     "question-answers": lambda: supplied(
         timezone="America/Los_Angeles", questions=[{"question_id": "q", "topic": "parking"}],
         sources={k: {"status": "unavailable"} for k in ("gbp", "website", "faq_pack", "reviews")}),
+    "profile-posts": lambda: supplied(domain="acme.test", language="en", vertical="hvac", local_time="2026-10-09T10:00",
+                                      item_ids=["a"], items=[{"kind": "update", "regulated": "none",
+                                                              "details": "We are glad to serve our neighbors."}]),
 }

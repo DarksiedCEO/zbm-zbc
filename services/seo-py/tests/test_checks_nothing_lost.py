@@ -13,6 +13,7 @@ import citation_audit
 import duplicate_listings
 import feed_page_check
 import feed_validator
+import gbp_posts
 import redirect_planner
 import review_responder
 import schema_markup
@@ -77,6 +78,22 @@ REPORTS = {
             "question_id": SHOWN, "topic": SHOWN, "verdict": SHOWN, "reason": SHOWN, "cited": SHOWN, "fix": SHOWN},
         ask_readiness.Fix: {
             "action": SHOWN, "targets": SHOWN, "fact": SHOWN, "fact_from": SHOWN, "priority": SHOWN}},
+    "profile-posts": {
+        gbp_posts.DraftReport: {
+            "client_id": OURS, "run_refusal": "only without a pack, and one is required",
+            "results": SHOWN, "notice": SHOWN, "writes": "always empty", "network_calls": "always 0",
+            "model_calls": "always 0",
+            "live_posting": "always false"},
+        gbp_posts.ItemResult: {"item_id": SHOWN, "outcome": SHOWN, "reason": SHOWN, "draft": SHOWN},
+        gbp_posts.Draft: {
+            **dict.fromkeys(("kind", "language", "title", "summary", "start", "start_time", "end", "end_time", "cta",
+                             "coupon_code", "terms", "redeem_url", "window_start", "window_end",
+                             "approver_checks"), SHOWN),
+            "client_id": OURS, "item_id": "the finding's own reference",
+            "summary_parts": "the summary is shown whole", "facts": "every value shown is the client's own",
+            "approval_required": "the document asks for it every time",
+            "draft_sha256": "for an approval, and none can be given here yet",
+            "free_text_present": "every draft waits for a person anyway"}},
 }
 
 
