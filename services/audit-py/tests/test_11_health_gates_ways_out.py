@@ -157,6 +157,10 @@ def test_a14_a_site_job_does_not_hide_that_the_store_is_still_connected(w, site_
     if site_first:
         tap(desk, "stop", site, desk.book.jobs[site].n)
     w.connected["shop-1"] = True
+    run(w, desk, times=2)
+    if not site_first:
+        assert desk.book.jobs[site].open  # and still the store's own alert comes at once
+    assert "ACCESS_IS_TO_BE_REMOVED" in desk.book.jobs[store].alerts
     run(w, desk, minutes=DAY, times=100)
     j = desk.book.jobs[store]
     assert "ACCESS_IS_TO_BE_REMOVED" in j.alerts and not j.at_rest

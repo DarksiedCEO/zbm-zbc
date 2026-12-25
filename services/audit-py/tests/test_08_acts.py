@@ -137,3 +137,17 @@ def test_an_act_with_something_that_does_not_belong_to_it_is_refused(w):
     correct(desk, job, j.n, "right@example.com", "TYPING_ERROR")
     w.walk(desk, job)
     assert w.states_of(desk, job) == STRAIGHT
+
+
+def test_a28_a_stop_between_the_last_look_and_the_link_stops_the_link(w):
+    desk, job = at(w, "DELIVERY")
+    real = desk.worker._last_look
+
+    def last_look(j):
+        real(j)
+        desk.worker._last_look = real
+        tap(desk, "stop", job, j.n)
+
+    desk.worker._last_look = last_look
+    desk.tick()
+    assert desk.book.jobs[job].state == "REFUND_DUE" and w.live == []

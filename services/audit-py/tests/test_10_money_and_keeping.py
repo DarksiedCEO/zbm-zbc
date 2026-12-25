@@ -112,6 +112,7 @@ def test_settled_is_only_the_word_true(w, says):
         ({"says": {"deliver_ok": False}}, True, "NO_REFUND_NOW"),
         ({"says": {"state": "on_its_way", "deliver_ok": False}}, True, "NO_REFUND_NOW"),
         ({"refunded": "10.00", "taken_back": "part"}, True, "REFUND_IS_DUE"),
+        ({"refunded": "10.00", "taken_back": "part", "dispute": "open"}, True, "NO_REFUND_NOW"),
     ],
 )
 def test_a15_a_refund_is_advised_only_when_the_money_is_free(w, change, allow, told):
