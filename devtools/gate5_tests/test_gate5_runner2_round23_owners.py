@@ -171,7 +171,7 @@ class Matrix(Two):
         i = self.ids["A"]
         if word == "a latch":
             self.ks.set_stop(i)
-        elif word in ("a FAIL record", "a crash"):
+        elif word in ("a FAIL record", "a FAIL head", "a crash"):
             self.run, self.plan = self.a, self.a_plan
             real = os.link
             if word == "a crash":
@@ -186,13 +186,15 @@ class Matrix(Two):
                 rs.chain_begin(self.run, self.plan, "decisions")
                 self.assertIsNone(refused(self.call, "close", "decisions", "--result", "FAIL"))
                 self.ks.stops.clear()
+                if word == "a FAIL head":  # the key store's word alone
+                    max(self.a.glob("rec-*.json")).unlink()
             shutil.rmtree(self.root / ".gate5-stops", ignore_errors=True)
             (self.a / "STOP").unlink(missing_ok=True)
 
     def test_every_word_at_every_place_by_every_look(self):
         n, wrong = 0, []
         for (what, (move, place, owners)), word, how, quiet in itertools.product(
-                places(self).items(), ("the STOP file", "typed", "a FAIL record", "a latch", "a crash", "nothing"), ("status", "begin", "close", "stop", "sitting 1"), ("", "A", "B")):
+                places(self).items(), ("the STOP file", "typed", "a FAIL record", "a FAIL head", "a latch", "a crash", "nothing"), ("status", "begin", "close", "stop", "sitting 1"), ("", "A", "B")):
             if (word == "typed") != (how == "stop") and (word == "typed" or word == "nothing"):
                 continue  # a typed stop is the look `stop`
             if self.ONLY and what not in self.ONLY:
@@ -207,12 +209,13 @@ class Matrix(Two):
             with self.silent(quiet):
                 said, text = self.look(how, place)
             self.nothing_left()
+            latched = {x for x, i in self.ids.items() if self.ks.get_stop(i) == "STOP"}
             self.put_home()
             got = {x: self.ended(x) is True for x in "AB"}
             n += 1
             case = (what, word, how, "silent: " + quiet)
             by_word = set(owners) if word in ("the STOP file", "typed") or how == "stop" else set()
-            own = {"A"} if word in ("a FAIL record", "a latch", "a crash") else set()
+            own = {"A"} if word in ("a FAIL record", "a FAIL head", "a latch", "a crash") else set()
             # 1. nobody is ended that this was not meant for
             if any(got[x] for x in set("AB") - by_word - own):
                 wrong.append((*case, "ended: ", got))
@@ -221,14 +224,16 @@ class Matrix(Two):
                 wrong.append((*case, "named and not held", self.named(text), got))
             if said is EVERY and not all(got[x] for x in owners):
                 wrong.append((*case, "called stopped", got))
-            # 3. with a key store that answers, every owner is held by any look
-            if not quiet and not all(got[x] for x in by_word | own):
+            # 3. with a key store that answers, every owner is held by any look, and before anybody looks at its own place
+            if not quiet and not (all(got[x] for x in by_word | own) and by_word | (own & set(owners)) <= latched):
+                wrong.append((*case, "lost", got, latched))
+            if quiet and not by_word - set(quiet) <= latched:  # nor does the silence for one run keep the other from its latch
                 wrong.append((*case, "lost", got))
             # 4. whoever is not held although it was meant: the screen says so
             if said is not None and said != "refused" and not all(got[x] for x in by_word) and not any(w in text for w in ("could_not_be_asked", "not_stopped")):
                 wrong.append((*case, "not said", got, text[-300:]))
         self.assertEqual(wrong, [])
-        self.assertEqual(n, (len(self.ONLY) or 7) * 3 * (4 * 5 + 1 + 4) - (0 if self.ONLY else 9))
+        self.assertEqual(n, (len(self.ONLY) or 7) * 3 * (5 * 5 + 1 + 4) - (0 if self.ONLY else 9))
 
     def test_a_link_leads_to_the_place(self):
         """A link is refused by every command but `stop`, which stops the run it leads to."""
@@ -293,6 +298,18 @@ class NeverBegun(Matrix):
     test_a_link_leads_to_the_place = test_the_question_and_the_screens_name_the_runs = None
 
 
+class NothingTakesIt(Two):
+    def test_the_file_alone_holds_nobody_away_from_home(self):
+        """Neither the disk nor the key store takes the stop: at the place of another run the STOP file is a word for two that only one directory carries."""
+        self.swap()
+        (self.b / "STOP").touch()
+        with patch.object(sr, "_mark_stop", lambda *a: False), patch.object(self.ks, "set_stop", side_effect=sr.Refused("KEYSTORE_WRITE_FAILED")):
+            said, text = self.look("status", self.b)
+        st = json.loads(text)
+        self.assertEqual((said, set(st["not_stopped"]["runs"]), self.named(text)), (PART, {i[:8] for i in self.ids.values()}, set()))
+        self.assertIn("NOTHING_DURABLE_TREAT_RUN_AS_STOPPED", st["stop_held_by"])
+
+
 class Kills(Two):
     """C1: the process is killed before and after every write that holds a stop for two runs."""
 
@@ -354,6 +371,14 @@ class Kills(Two):
                 points[how, word, first] = n
         self.assertEqual({k: v > 6 for k, v in points.items()}, dict.fromkeys(points, True), points)
 
+
+    def test_a_typed_stop_goes_home_with_a_run_that_could_not_be_asked(self):
+        self.swap()
+        with self.silent("A"):
+            said, text = self.look("stop", self.b)
+        self.assertEqual((said, "could_not_be_asked" in text, (self.b / "STOP").exists()), (PART, True, True))
+        self.swap()
+        self.assertEqual((self.ended("A"), self.ended("B")), (True, True))
 
     def test_the_one_file_for_two_that_cannot_be_looked_at(self):
         """Killed right after it was written: nothing else holds the typed stop. While the disk gives no list of the markers, nobody is called not stopped."""
