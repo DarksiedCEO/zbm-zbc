@@ -1870,12 +1870,13 @@ class WholeSittingWiring(Base):
         binding = self.root / "binding.json"
         writer = self.writer_seam()
 
-        from runner2_support import closed_configuration_close, plan_export
+        from runner2_support import captured_at, closed_configuration_close, plan_export, recaptured
         binding.write_text(json.dumps(self.binding_obj()))
+        # Round 23 (N29): every file is made when its command is given. Files made before the first step carry times that a slow machine leaves behind.
         close_ev = {
-            "baseline": self.baseline,
-            "production-branch-repoint": repoint(self.frozen),
-            "merge": merge_evidence(readback()),
+            "baseline": lambda: recaptured(self.baseline, captured_at()),
+            "production-branch-repoint": lambda: repoint(self.frozen),
+            "merge": lambda: merge_evidence(readback()),
             # Round 12 (path A): ADOPT and CONVERGE read production exports taken after their begin.
             "new-resources": lambda: plan_export(self.frozen),
             "closed-configuration": lambda: closed_configuration_close(self.frozen, first_due()),
@@ -1884,29 +1885,29 @@ class WholeSittingWiring(Base):
                                       "staged_names": self.written_names(),
                                       "unrelated_staged_changes": 0, "readback_matches_frozen_plan": True, "captured_at": __import__("runner2_support").captured_at(),
                                       "services": readback(new=[s for s in FOUR if any(x.startswith(s + ".") for x in self.written_names())])},
-            "compliance-commission": commission(),
+            "compliance-commission": commission,
             "ledger-switch": lambda: {**staged("ledger-switch"),
                                       "compliance_names_captured_at": __import__("runner2_support").captured_at(), "compliance_variable_names": compliance_names(self.written_names())},
-            "routing": {**staged("routing"), "services": routing_rb()},
-            "owner-limits": staged("owner-limits"),
-            **{"owner-activation:" + o: {"staged_services": [o], "unrelated_staged_changes": 0,
-                                         "readback_matches_frozen_plan": True, "captured_at": __import__("runner2_support").captured_at(),
-                                         **owner_ok()}  # R10-Q2: seo too
+            "routing": lambda: {**staged("routing"), "services": routing_rb()},
+            "owner-limits": lambda: staged("owner-limits"),
+            **{"owner-activation:" + o: lambda o=o: {"staged_services": [o], "unrelated_staged_changes": 0,
+                                                     "readback_matches_frozen_plan": True, "captured_at": captured_at(),
+                                                     **owner_ok(),  # R10-Q2: seo too
+                                                     **({"seo_capabilities_by_env": ["audit", "fetch", "render", "ai_probe"]} if o == "seo" else {})}
                for o in K.sitting_runner.OWNER_ORDER},
-            "control-activation": {**staged("control-activation"), **control_ok()},
+            "control-activation": lambda: {**staged("control-activation"), **control_ok()},
             "crash-notification": lambda: __import__("runner2_support").crash_evidence(),
-            "schedule-activation": {"cron": "0 11 * * *", "trigger_launch_enabled": "1", "captured_at": __import__("runner2_support").captured_at(),
-                                    "first_due_utc_seconds": first_due()},
+            "schedule-activation": lambda: {"cron": "0 11 * * *", "trigger_launch_enabled": "1", "captured_at": captured_at(),
+                                            "first_due_utc_seconds": first_due()},
             # Round 10 (B3): measured after capacity's begin, so built at close time.
             "capacity": lambda: {"end_state_export": __import__("runner2_support").end_export(self.frozen, self.run),
                                  "measured_at": dt.datetime.now(dt.timezone.utc).isoformat(),
                                  "stores": {m: {"source_bytes": 1, "source_files": 1, "available_bytes": 2 ** 32}
                                             for m in K.capacity_report.MEMBERS}},
         }
-        close_ev["owner-activation:seo"]["seo_capabilities_by_env"] = ["audit", "fetch", "render", "ai_probe"]
         pre = {"secret-provision": lambda: __import__("runner2_support").inventory_export(self.frozen, self.binding_obj()),
-               "secret-commit": guard(),
-               "compliance-commission": commission_guard()}
+               "secret-commit": guard,
+               "compliance-commission": commission_guard}
         self.assertEqual(self.call("init"), 0)
         with patch.object(sr, "open_blockers", lambda n: []), patch.object(sr, "run_writer_process", side_effect=writer):
             # Round 10: a sitting run is every step but admission (admission is a separate admission run).
