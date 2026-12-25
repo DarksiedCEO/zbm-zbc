@@ -277,6 +277,7 @@ class FinanceWorld(World):
     def desk(self):
         out = super().desk()
         object.__setattr__(out.near, "finance", self.client)
+        object.__setattr__(out.near, "stripe_test", True)  # its Finance has Stripe's test keys
         return out
 
     def stop(self):
@@ -610,6 +611,25 @@ def test_the_kill_switch_set_back_gives_a_new_page_under_the_same_link(w):
         assert word == "page" and w.real.pages() == ["expired"] * n + ["open"]
     w.real.pay(url=url)
     assert released(w, desk, job).state == "DELIVERED" and len(pay_tokens(w)) == 1
+
+
+def test_a_client_who_is_turned_away_is_told_to_andre_whatever_page_he_had_before(w):
+    """Red team, BLK-3: he had a page and closed it; then Finance cannot get Legal's word."""
+    desk, job, _ = opened(w)
+    w.real.legal_answers(yes=False)
+    j = desk.book.jobs[job]
+    assert w.press(desk, job) == ("not_now", None)
+    desk.tick()
+    assert "PAYMENT_PAGE_NOT_GIVEN" not in j.alerts
+    for _ in range(4):
+        w.passes(desk)
+        w.press(desk, job)
+    assert "PAYMENT_PAGE_NOT_GIVEN" in j.alerts and "PAYMENT_PAGE_NOT_GIVEN" in desk.view(job)["waits_for"]
+    assert len([r for r in desk.log.records if r["kind"] == "turned_away"]) == 1  # one record for all of them
+    w.real.legal_answers(yes=True)
+    assert w.press(desk, job)[0] == "page"
+    desk.tick()
+    assert j.turned_away is None and "PAYMENT_PAGE_NOT_GIVEN" not in desk.view(job)["waits_for"]
 
 
 def test_when_stripe_reports_nothing_no_page_is_given_until_a_report_comes(w):

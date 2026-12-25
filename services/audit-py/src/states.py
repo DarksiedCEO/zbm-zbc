@@ -149,7 +149,7 @@ def _with_money(to: str, cannot: Outcome, reject: Outcome = _NOT_HERE) -> dict[s
 
 _TOO_EARLY = Stay("Compliance is not asked in this state")
 TABLE: dict[str, dict[str, Outcome]] = {
-    TAKEN: _before_money(CONTRACT, _NOT_HERE, _NO_DEADLINE, _TOO_EARLY),
+    TAKEN: _before_money(CONTRACT, Hold("ORDER_FILE_GONE"), _NO_DEADLINE, _TOO_EARLY),
     CONTRACT: _before_money(CLEARANCE, Hold("CONTRACT_DOES_NOT_FIT"), Move(CLOSING), _TOO_EARLY),
     CLEARANCE: _before_money(ACCESS, _NOT_ALLOWED, _NO_DEADLINE, _NOT_ALLOWED),
     ACCESS: _before_money(INVOICE, Hold("ACCESS_REFUSED"), Move(CLOSING), _NOT_ALLOWED),

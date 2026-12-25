@@ -27,8 +27,12 @@ from plain_words import STATES
 from ports import Neighbours, No, Silent
 from settings import Settings
 from tell_andre import Teller
+from stop_switch import THIS
+from stop_switch import UNREADABLE as STOP_UNREADABLE
 from store import DataDirLock, RecordLog
 from ways_out import act, way
+from without_ledger import OVER, WithoutLedger
+from worker import BACK as PROVIDER_IS_BACK
 from worker import BY_NAME, SOW_OF, Worker
 
 MAX_OPEN = 20
@@ -77,6 +81,8 @@ class AuditDesk:
         self.worker = worker()
         self.pay = PayLinks(self.worker, worker)
         self.teller = Teller(self.journal, self.book, near.mail, andre, self._stands)
+        self.without_ledger = WithoutLedger(near.mail, andre)
+        self._killed = killed
         self._one_worker = threading.Lock()
 
     def close(self) -> None:
@@ -115,6 +121,7 @@ class AuditDesk:
                 raise Refused("CLIENT_HAS_AN_OPEN_JOB")
             if len(open_) >= MAX_OPEN:
                 raise Refused("TOO_MANY_OPEN_JOBS")
+            self.worker._strange.pop(job, None)  # what the tidying saw of it before is not this intake
             try:
                 kept = self.near.files.put(job, "order", canonical({"nonce": secrets.token_hex(16), "body": clean}))
             except Silent:
@@ -372,16 +379,35 @@ class AuditDesk:
             if not self.journal.checked:
                 try:
                     self.journal.check()
-                except Unavailable:
+                except Unavailable as no:
+                    self.worker.no_record(no.reason)
+                    self._without_ledger()
                     return 0
             looks = self.worker.tick()
             self.teller.tick()
+            self._without_ledger()
             return looks
+
+    def _without_ledger(self) -> None:
+        """The one mail to Andre that needs no record, and the record of it when one can land again."""
+        now = self.journal.time.counted()
+        why = self.worker.nothing_lands()
+        due = self.without_ledger.tick(why, now, f"{self.journal.branch}:{len(self.log)}")
+        if why is None:
+            try:
+                if due:
+                    day = self.journal.time.now().date().isoformat()
+                    self.journal.commit("desk_alert", {**due, "day": day})
+                self.without_ledger.is_over()
+            except (Unavailable, ClockUnsure):
+                pass  # the next round
 
     def _stands(self, job: str | None, cause: str) -> tuple[str | None] | None:
         """Does the view still show this cause, and its detail? A job that was not looked at since the start: nobody
         knows, so no."""
         if job is None:  # of the desk, not of an order
+            if cause in OVER.values() or (cause == STOP_UNREADABLE and self._stop_trouble()):
+                return (None,)
             rules = our_rules.which(self.book, cause)
             return (rules,) if rules else None
         if job in self.book.lost.orders:
@@ -391,6 +417,8 @@ class AuditDesk:
         j = self.book.jobs[job]
         if j.at_rest or job not in self.worker.waits:
             return (self.worker.why_not(j),) if cause == "STORE_CANNOT_BE_READ" else None
+        if cause == PROVIDER_IS_BACK:  # it happened once, and stays true
+            return ((j.was_silent or "").upper() or None,)
         if cause == "PROVIDER_SILENT" and j.silent is not None:
             return (j.silent.upper(),)  # which service
         if cause == j.hold:
@@ -417,6 +445,7 @@ class AuditDesk:
             "stopped": j.stopped,
             "hold": j.hold,
             "hold_detail": j.hold_detail,
+            "stop_switch": self._stop_switch(j.id),
             "hold_number": j.hold_no if j.hold else None,
             "finding": j.finding,
             "next_act": j.acts + 1,
@@ -429,12 +458,21 @@ class AuditDesk:
             "left": left(j),
         }
 
+    def _stop_switch(self, job: str) -> str | None:
+        """Which emergency switch holds this order: its own, the one for every order, or one that nobody can read."""
+        holds = getattr(self._killed, "holds", None)
+        return holds(job) if holds else THIS if self._killed(job) else None
+
+    def _stop_trouble(self) -> str | None:
+        return getattr(self._killed, "trouble", lambda: None)()
+
     def health(self) -> dict:
         why = (
             self.journal.broken
             or ("LOG_WRITE_FAULT" if self.log.fault else None)
             or ("NOT_CHECKED_YET" if not self.journal.checked else None)
             or ("CLOCK_UNSURE" if not self.worker.time.sure else None)
+            or self._stop_trouble()
             or self.worker.standing()
             or self.teller.trouble()
         )

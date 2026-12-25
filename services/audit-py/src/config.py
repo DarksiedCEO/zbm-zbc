@@ -71,6 +71,7 @@ class Config:
     andre: str
     settings: Settings
     restored_from: str | None  # the backup that this folder came from, said by whoever restored it
+    stripe_test: bool  # a sandbox: the orders of this desk are paid with Stripe's test cards
     store_mb: int | None  # the ceiling of the kept files; needed where the nightly backup takes this folder
     secrets: dict[str, str] = field(repr=False)
     detection_key: str = field(repr=False)
@@ -136,6 +137,8 @@ def load(env: Mapping[str, str] | None = None) -> Config:
     came_from = (env.get("AUDIT_RESTORED_SET") or "").strip() or None
     if came_from and not SET.match(came_from):
         wrong.append("AUDIT_RESTORED_SET is wrong: it must be the name of a backup, cold- and 32 small hex characters.")
+    test = (env.get("AUDIT_STRIPE_TEST") or "").strip()
+    fits("AUDIT_STRIPE_TEST", test, test in ("0", "1"), "1 for a sandbox whose orders nobody really pays, or not set")
     store_mb = _whole(env, "AUDIT_STORE_MB", 0, 1, 4096, wrong) or None
     folder = text("AUDIT_DATA_DIR", "the folder on the lasting disk where the desk keeps its log and files")
     if folder and not (os.path.isabs(folder) and Path(folder).is_dir() and os.access(folder, os.W_OK | os.X_OK)):
@@ -166,6 +169,7 @@ def load(env: Mapping[str, str] | None = None) -> Config:
         andre=andre,
         settings=settings,
         restored_from=came_from,
+        stripe_test=test == "1",
         store_mb=store_mb,
         secrets=secrets,
         detection_key=key,

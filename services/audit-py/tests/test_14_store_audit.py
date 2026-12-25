@@ -244,7 +244,7 @@ def test_a_read_that_runs_already_is_waited_for_without_a_word_to_andre(tmp_path
     job = desk.take(order())
     w.walk(desk, job, to="AUDIT")
     w.detection.reason = "STORE_SYNC_IN_PROGRESS"
-    for _ in range(9):
+    for _ in range(5):  # within the hour; what comes after it: test_30
         desk.tick()
         w.clock.advance(minutes=11)
     j = desk.book.jobs[job]

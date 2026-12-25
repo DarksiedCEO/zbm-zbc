@@ -10,6 +10,7 @@ source)."""
 from __future__ import annotations
 
 import json
+import math
 import threading
 import time
 from collections.abc import Callable, Mapping
@@ -26,6 +27,19 @@ LOOKS_UP_S = 0.1  # how often a long question looks whether it is cut short
 DEFAULT_S = 10.0  # each ``ask`` sets its own limit; this one is for a request that forgets to
 
 
+def numbers_only(data: bytes) -> Any:
+    """JSON without the numbers that are none: NaN and Infinity, which Python reads, and 1e999, which it makes Infinity."""
+
+    def none(word: str) -> Any:
+        raise ValueError("not a number")
+
+    def number(text: str) -> float:
+        value = float(text)
+        return value if math.isfinite(value) else none(text)
+
+    return json.loads(data, parse_constant=none, parse_float=number)
+
+
 @dataclass(frozen=True)
 class Answer:
     status: int
@@ -34,7 +48,7 @@ class Answer:
 
     def json(self) -> Any:
         try:
-            return json.loads(self.body)
+            return numbers_only(self.body)
         except (ValueError, RecursionError):
             raise Silent("UNREADABLE") from None
 

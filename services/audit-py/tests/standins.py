@@ -106,7 +106,7 @@ class World:
         self.tried: set[str] = set()
         self.wrong_setup: list[str] = []  # what a dry run of the scan finds
         self.wrong_portal: list[str] = []
-        self.money_setup = {"stripe_incoming": True, "events": "ok", "success_url": BACK, "cancel_url": BACK}
+        self.money_setup = {"stripe_incoming": True, "livemode": True, "events": "ok", "success_url": BACK, "cancel_url": BACK}
         self.andre: str | None = None
         self.restored_from: str | None = None  # the backup that somebody says this folder came from
         self.late: set[str] = set()

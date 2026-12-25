@@ -88,6 +88,8 @@ def _asked(look: Worker, j: Job, limit: float, portal: bool = True) -> tuple[str
         left = until - time.monotonic()
         if left < 1:
             return SILENT, "NO_ANSWER", {}
+        if look.killed(j.id):  # set since: his store is not asked
+            raise LookAgain()
         return "yes", "", look._ask(j, "audit", lambda: plug.measure(j.client, left)) or NOTHING_TO_MEASURE
     except NotYet as n:
         return "later", n.code, {}
@@ -122,11 +124,12 @@ def cannot_run(j: Job) -> bool:
 def hold_for_us(look: Worker, j: Job) -> None:
     """While a known fault of ours stands the job is held, as before the invoice: his days and the reminders stand still.
     Hourly, or when Andre says ``continue``, it is asked again, because after a fault nobody may ever press again."""
-    fault = _fault_of_ours(j)
+    here = _asked_here(j)
+    fault = _fault_of_ours(j) or (here[-1].code if busy_too_long(here, look.now()) else None)
     if fault is None:
         return
-    asked = _asked_here(j)[-1].at or look.now()
-    wait = WAIT.get(fault, HOUR)
+    asked = here[-1].at or look.now()
+    wait = HOUR if fault in BUSY else WAIT.get(fault, HOUR)
     if j.asked_again or look.now() - asked >= wait:
         got = _asked(look, j, IN_ALL_S)
         look._fresh(j)

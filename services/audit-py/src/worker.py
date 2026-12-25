@@ -23,9 +23,10 @@ import pay_link
 import report_page
 import restored
 import states as st
+import stop_switch
 from book import Book, Call, Job
 from clock import ClockUnsure, iso, parse_iso
-from errors import BrokenLog, LookAgain, Unavailable
+from errors import AuditError, BrokenLog, LookAgain, Unavailable
 from journal import Journal
 from ledger import canonical, sha
 from links import CannotSay, ReportLinks, token_sha
@@ -66,6 +67,7 @@ RUNS_A_DAY = 3  # answers that came and could not be used; silence is not one of
 UNUSABLE = frozenset({"ANOTHER_SNAPSHOT", "LATE_ANSWER", "REFUSED", "TOO_LONG", "UNREADABLE", "INTERRUPTED"})
 SERVICES = frozenset({"detection", "orchestrator"})  # both are "audit" here, and Andre hears which of them it is
 BACK = "PROVIDER_IS_BACK"
+LOOK_FAILS, FAILS = "LOOK_FAILS", 3  # an error that nobody expected, in so many looks of one order one after the other
 BUSY = at_the_button.BUSY  # "wait your turn": for an hour nobody hears of it, then it is told like a silence
 TOLD_AFTER = timedelta(hours=1)  # a silence, and a "busy" without an end
 WAITS_A_DAY = 300  # questions that were put off: a read that never ends comes to Andre
@@ -106,11 +108,14 @@ class Worker:
         self._ours = False  # the last refusal of Compliance is about our own rules, not about a client
         self.refused: dict[str, int] = {}  # orders refused since the last record, by reason
         self.pay_opened: set[str] = set()  # jobs whose payment link was opened for the first time: not in the log yet
+        self.turned_away: dict[str, bool] = {}  # a press without a page (True), or with one again: not in the log yet
+        self._no_record: tuple[str, float] | None = None  # why the last record could not land, and when
         self.pay_killed: set[str] = set()  # jobs in PAYMENT under the kill switch at the last tick
         self.watch = at_the_button.Watch()
         self._strange: dict[str, float] = {}  # a folder no job knows -> when it was first seen
         self.next_look: dict[str, float] = {}  # ``counted()`` seconds, not a time of day
         self._misses: dict[str, int] = {}
+        self._failed: dict[str, int] = {}  # job -> how many looks in a row ended in such an error
         self.errors: dict[str, str] = {}  # job -> the class name of an error nobody expected
         self._words, self._answers, self._status_now = 0, [], None
         self._found: list[str] = []
@@ -401,7 +406,7 @@ class Worker:
         or of a silent provider, ends in the step."""
         own = st.outcome(j.state, st.EV_CANNOT)
         steps_own = isinstance(own, st.Hold) and own.code == j.hold and j.hold_detail not in FROM_GATES
-        if j.hold and j.hold != "PROVIDER_SILENT" and not steps_own:
+        if j.hold and j.hold not in ("PROVIDER_SILENT", LOOK_FAILS) and not steps_own:
             self.write("lifted", j)
 
     def keeping_is_over(self, j: Job) -> bool:
@@ -543,6 +548,10 @@ class Worker:
             raise No("OUTCOME_UNKNOWN")
         sent = self._saved(j, c.request) if c.request else None
         self._fresh(j)
+        if self.killed(j.id) and not name.startswith("close"):  # set since this look began; closing a page is its own work
+            if not repeat:  # it never went out, and nobody has to find out whether it did
+                self._answer(j, key, "later", "KILL_SWITCH", {"until": iso(self.now())})
+            raise LookAgain()
         try:
             facts = keep(self._ask(j, who, lambda: fn(sent)))
         except No as n:
@@ -824,7 +833,11 @@ class Worker:
             if not msa or not sows:
                 raise No("CONTRACT_GONE")
             self._fits(j, msa, sows)
-        if drafted is None:  # once Finance was asked there may be an invoice: then the store holds nothing up
+        if drafted and drafted.answer is None:  # asked before, and no answer: is there an invoice?
+            facts = self._drafted(j, j.key("invoice"))
+            if facts:  # then nothing here holds it up
+                self._answer(j, j.key("invoice"), "yes", "", facts)
+        if drafted is None or drafted.answer not in ("yes", "no"):  # each try needs a yes of now, not of the first try
             self._all_would_work(j)
             found = self._still_readable(j)
             if found is None or found[0] != st.EV_YES:
@@ -865,7 +878,8 @@ class Worker:
         if mine and mine[-1][1].answer == "no":
             self._again_or(j, No(mine[-1][1].code))
         if self._busy_too_long([c for _, c in mine]):
-            self._alert(j, mine[-1][1].code)
+            busy = [c.code for _, c in mine].pop()
+            self._alert(j, busy)
         if self._put_off([c for _, c in mine]):
             return None
         if self._age(j) >= timedelta(days=7):
@@ -1009,6 +1023,17 @@ class Worker:
         """The answer to a draft was lost: asks whether there is an invoice. Never by drafting again, which could
         make one. False: not known yet."""
         self._alert(j, "INVOICE_NOT_KNOWN")
+        facts = self._drafted(j, key)
+        if facts:
+            self._answer(j, key, "yes", "", facts)
+            raise LookAgain()
+        if _since(self.now(), j.since) < DRAFT_ON_ITS_WAY:
+            return False
+        self._answer(j, key, "no", "NEVER_MADE")
+        return True
+
+    def _drafted(self, j: Job, key: str) -> dict | None:
+        """Does Finance have an invoice for this request?"""
         rid = _draft_id(j, key)
 
         def find() -> dict | None:
@@ -1017,14 +1042,7 @@ class Worker:
                 raise Silent("UNREADABLE")
             return _invoice_facts(a) if a["found"] else None
 
-        facts = self._ask(j, "finance", find)
-        if facts:
-            self._answer(j, key, "yes", "", facts)
-            raise LookAgain()
-        if _since(self.now(), j.since) < DRAFT_ON_ITS_WAY:
-            return False
-        self._answer(j, key, "no", "NEVER_MADE")
-        return True
+        return self._ask(j, "finance", find)
 
     def _step_refund_due(self, j: Job) -> None:
         raise AssertionError("REFUND_DUE has no step: the money and Andre decide")
@@ -1167,8 +1185,9 @@ class Worker:
             for name in sorted(there):
                 j = self.book.jobs.get(name)
                 if j is None:
-                    if now - self._strange.setdefault(name, now) < 3600:
-                        continue
+                    if now - self._strange.setdefault(name, now) >= 3600:
+                        self._delete_strange(name)
+                    continue
                 elif not j.trimmed and not j.wiped:
                     continue
                 keep = {("report", j.report_sha)} if j is not None and not j.wiped else set()
@@ -1180,9 +1199,7 @@ class Worker:
                     self.near.files.delete_job(name)
                 if self.near.files.left(name) - keep:
                     raise Silent("FILES_LEFT")
-                if j is not None:
-                    self._desk_alert("WIPED_FILES_CAME_BACK")
-                self._strange.pop(name, None)
+                self._desk_alert("WIPED_FILES_CAME_BACK")
             self._strange = {k: v for k, v in self._strange.items() if k in there}
             self._tidied = now
         except (Silent, No):
@@ -1192,6 +1209,18 @@ class Worker:
                 pass
         except Unavailable:
             pass
+
+    def _delete_strange(self, name: str) -> None:
+        """Under the lock that an intake holds from its file to its record; a record that was set aside is completed
+        first. So no order that is being taken loses its file."""
+        with self.journal.lock:
+            self.journal.settle()
+            if name in self.book.jobs or name not in self._strange:
+                return
+            self.near.files.delete_job(name)
+            if self.near.files.left(name):
+                raise Silent("FILES_LEFT")
+            self._strange.pop(name)
 
     @staticmethod
     def _at_work(j: Job) -> bool:
@@ -1212,8 +1241,31 @@ class Worker:
                 if not self.time.sure:
                     self._desk_alert("CLOCK_UNSURE")
             except Unavailable as no:
+                self.no_record(no.reason)
                 return no.reason != "LEDGER_SILENT"
         return True
+
+    def no_record(self, why: str) -> None:
+        self._no_record = (why, self.time.counted())
+
+    def nothing_lands(self) -> str | None:
+        """What keeps records from landing, as far as this service knows now."""
+        if self._no_record and (self.journal.landed is None or self.journal.landed <= self._no_record[1]):
+            return self._no_record[0]
+        return None if self.time.sure else "CLOCK_UNSURE"
+
+    def _hold_for_an_error(self, j: Job, what: str) -> None:
+        """The same fault of this program again and again: nobody but Andre can see to it, so it is told like any other
+        hold. It ends with the first look that comes to its end."""
+        self._words = j.words
+        try:
+            if j.ended:
+                self._alert(j, LOOK_FAILS)
+            else:
+                self._hold(j, LOOK_FAILS, what[:48].upper())
+            self.waits[j.id] = [LOOK_FAILS]
+        except (AuditError, ClockUnsure):
+            pass  # the next failing look tries again
 
     def tick(self) -> int:
         """Looks at every job that is due. Returns how many looks were made."""
@@ -1228,6 +1280,8 @@ class Worker:
         if not self._beat():
             return looks
         self._tidy()
+        if getattr(self.killed, "trouble", lambda: None)():
+            self._desk_alert(stop_switch.UNREADABLE)
         self._write_refused()
         self._write_openings()
         if self.leaves():
@@ -1245,6 +1299,7 @@ class Worker:
                 try:
                     again = self.look(job_id)
                 except Unavailable as no:
+                    self.no_record(no.reason)
                     self._later(job_id, 1)
                     if no.reason == "LEDGER_SILENT":  # without the ledger no job can do anything
                         return looks
@@ -1253,11 +1308,15 @@ class Worker:
                     raise
                 except Exception as exc:  # one job's programming error must not stop the others: health turns red
                     self.errors[job_id] = type(exc).__name__
+                    self._failed[job_id] = self._failed.get(job_id, 0) + 1
                     self._later(job_id, 60)
+                    if self._failed[job_id] >= FAILS:
+                        self._hold_for_an_error(self.book.jobs[job_id], type(exc).__name__)
                     break
                 finally:
                     self.moved = self.time.counted()
                 self.errors.pop(job_id, None)
+                self._failed.pop(job_id, None)
                 if not again:
                     break
         return looks

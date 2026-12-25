@@ -26,6 +26,8 @@ class Way:
 
 HOLDS = {
     "KILL_SWITCH": Way("the switch is set back", HOUR),
+    "ORDER_FILE_GONE": Way("nothing: Andre stops it and has the order entered again under a new number", HOUR),
+    "LOOK_FAILS": Way("the program is mended; Andre tells the build team the order number", HOUR),
     "PROVIDER_SILENT": Way("the service that is named answers", HOUR),
     "NOT_ALLOWED": Way("Compliance says ALLOW", HOUR),
     "CONTRACT_DOES_NOT_FIT": Way("Legal holds an acceptance that fits the order", HOUR),
@@ -92,6 +94,7 @@ WAITS = {
     "PORTAL_CANNOT_ASK_THE_DESK": Way("Andre has the desk's address and token set right at the portal", HOUR),
     "STRIPE_IS_OFF": Way("Andre has Stripe switched on at Finance", HOUR),
     "STRIPE_RETURN_ADDRESS_WRONG": Way("Andre has Finance's two return addresses set to the portal's page", HOUR),
+    "STRIPE_TEST_KEYS": Way("Andre has Stripe's live keys set at Finance; or this desk is a sandbox (AUDIT_STRIPE_TEST=1)", HOUR),
     "STRIPE_EVENTS_REFUSED": Way("the endpoint's own secret is set at Finance, and Stripe's next event comes", HOUR),
     "STRIPE_EVENTS_SILENT": Way("the endpoint at Stripe is set right, and Stripe's next event comes", HOUR),
     "PAYMENT_METHODS_REFUSED": Way("the client gives the right to read how an order was paid", LONG),

@@ -77,6 +77,8 @@ def step(look: Worker, j: Job, s: dict) -> None:
         look._again_or(j, No(last[0].code))
     if last and last[0].answer is None and last[0].at and look.now() - last[0].at >= NO_PAGE_FOR:
         look._alert(j, "PAYMENT_PAGE_NOT_GIVEN")
+    elif j.turned_away and look.now() - j.turned_away >= NO_PAGE_FOR:
+        look._alert(j, "PAYMENT_PAGE_NOT_GIVEN")
     look._look_in = min(look._look_in, max((DEADLINE - look._age(j)) / timedelta(minutes=1), 1.0))
     look.watch.note(look, j)
     clear_no = refused_there(look, j)
@@ -161,6 +163,7 @@ def _closed(look: Worker, rid: str, j: Job) -> str:
 def before_the_looks(worker: Worker) -> None:
     """At each tick. A kill switch that was set or set back brings the look at once: it tells nobody by itself."""
     write_openings(worker)
+    write_presses(worker)
     worker.watch.tick(worker)
     jobs = [j.id for j in list(worker.book.jobs.values()) if j.state == st.PAYMENT]
     now = {job_id for job_id in jobs if worker.killed(job_id)}
@@ -175,6 +178,20 @@ def left(j: Job) -> dict:
         return {}
     w = way("INVOICE_STAYS_ISSUED")
     return {"INVOICE_STAYS_ISSUED": {"who": w.who, "needs": w.needs}}
+
+
+def write_presses(worker: Worker) -> None:
+    """The first press that got no page, and the first that got one again (red team, BLK-3): whatever page he had before."""
+    for job_id, away in list(worker.turned_away.items()):
+        j = worker.book.jobs[job_id]
+        if j.state == st.PAYMENT and away != (j.turned_away is not None):
+            try:
+                worker.write("turned_away" if away else "page_again", j)
+            except Unavailable:
+                return
+            worker.stir(job_id)
+        if worker.turned_away.get(job_id) is away:
+            worker.turned_away.pop(job_id)
 
 
 def write_openings(worker: Worker) -> None:
@@ -300,6 +317,7 @@ class PayLinks:
         j, link = found
         lock = self._book.lock_of(j.id)
         if not lock.acquire(timeout=PRESS_WAITS):
+            self._worker.turned_away[j.id] = True
             return NOT_NOW, None
         try:
             for _ in range(3):  # a word of Andre's or the client's came in between: from the start
@@ -313,7 +331,10 @@ class PayLinks:
         except No:
             self._worker.stir(j.id)  # the worker holds the job and tells Andre
         except (NotYet, Silent, ClockUnsure, Unavailable, BrokenLog):
-            pass
+            self._worker.turned_away[j.id] = True
+        except Exception:
+            self._worker.turned_away[j.id] = True
+            raise
         finally:
             lock.release()
         return NOT_NOW, None
@@ -323,7 +344,8 @@ class PayLinks:
         look._words = j.words  # before anything is read: whatever comes in from here on is noticed
         if j.pay is not link or link.address != j.addresses or j.stopped or j.state not in (st.PAYMENT, *AFTER_PAYMENT):
             return ENDED, None
-        may = not look.killed(j.id) and self._allowed(look, j)
+        killed = look.killed(j.id)
+        may, silent = (False, None) if killed else self._allowed(look, j)
         s = look._status(j)
         if (money := _money_word(s)) is not None:
             return money, None
@@ -335,26 +357,34 @@ class PayLinks:
         if not clean or look._too_late(j):
             return NOT_NOW, None
         if not may:
-            if not look._ours:
+            if silent:
+                raise silent
+            if killed or not look._ours:
                 return NOT_NOW, None
             return _money_word(close_if_over(look, j, refused=True)) or OUR_SIDE, None  # a rule of ours is over
         said = store_says(look, j)
         if said is not None:  # no page; one that is open from an earlier press goes when the store is refused
             s = close_if_over(look, j, refused=cannot_run(j))
             return _money_word(s) or said, None  # he may have paid on it in the last moment
+        if look.killed(j.id) or look._too_late(j):  # measuring takes up to twenty seconds
+            return NOT_NOW, None
         self._worker.watch.open.add(j.id)  # also when the answer gets lost
         url = _page(look, j, s)
         look._fresh(j)
-        if look.killed(j.id):  # set meanwhile: the worker closes the page
+        self._worker.turned_away[j.id] = False
+        if look.killed(j.id) or look._too_late(j):  # meanwhile: the worker closes the page
             return NOT_NOW, None
         return PAGE, url
 
     @staticmethod
-    def _allowed(look: Worker, j: Job) -> bool:
+    def _allowed(look: Worker, j: Job) -> tuple[bool, Silent | None]:
+        """He may have paid: Finance is asked all the same, and no page is made."""
         try:
-            return look._allowed(j)
-        except (No, Silent):  # he may have paid: Finance is asked all the same, and no page is made
-            return False
+            return look._allowed(j), None
+        except No:
+            return False, None
+        except Silent as s:
+            return False, s
 
 
 __all__ = ["PayLinks", "alone", "seen", "step", "write_openings"]

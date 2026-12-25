@@ -8,6 +8,7 @@ from typing import Any
 
 from datetime import timedelta
 
+from net import numbers_only
 from ports import NewTry, No, NotYet, Result, Silent, code
 
 
@@ -110,7 +111,7 @@ class StoreAudit:
             raise No("WRONG_CLIENT")
         data = _by("orchestrator", self.orchestrator.scan, client)
         try:
-            scan = json.loads(data)
+            scan = numbers_only(data)
         except (ValueError, TypeError):
             raise Silent("UNREADABLE") from None
         who, scan_id, snapshot = _text(scan, "client_id", "scan_id", "store_snapshot_id")

@@ -14,22 +14,25 @@ from typing import Any, NamedTuple
 from net_portal import BACK, PORTAL_WRONG
 from ports import SCAN_SETUP, SCAN_SILENT, Neighbours, No, NotYet, Silent
 
-MONEY_WRONG = frozenset({"STRIPE_IS_OFF", "STRIPE_RETURN_ADDRESS_WRONG", "STRIPE_EVENTS_REFUSED", "STRIPE_EVENTS_SILENT"})
+MONEY_WRONG = frozenset({"STRIPE_IS_OFF", "STRIPE_RETURN_ADDRESS_WRONG", "STRIPE_EVENTS_REFUSED", "STRIPE_EVENTS_SILENT", "STRIPE_TEST_KEYS"})
 WRONG = PORTAL_WRONG | MONEY_WRONG
 FAULTS = WRONG | SCAN_SETUP
 IN_ALL_S = 90.0  # nobody waits for it but the worker
 EVENTS = {"refused": "STRIPE_EVENTS_REFUSED", "silent": "STRIPE_EVENTS_SILENT", "ok": None, "never": None}
 
 
-def money_wrong(setup: Any, origin: str) -> list[str]:
-    """Finance's ``GET /fin/v1/audit-desk/money-setup``, judged against the portal's own address."""
+def money_wrong(setup: Any, origin: str, test: bool = False) -> list[str]:
+    """Finance's ``GET /fin/v1/audit-desk/money-setup``, judged against the portal's own address. With Stripe's test keys
+    no real card can pay, and a test card would count as money: right in a sandbox (``test``) and nowhere else."""
     on = setup.get("stripe_incoming") if isinstance(setup, dict) else None
-    if type(on) is not bool or (on and setup.get("events") not in list(EVENTS)):
+    if type(on) is not bool or (on and (setup.get("events") not in list(EVENTS) or type(setup.get("livemode")) is not bool)):
         raise Silent("UNREADABLE")
     if not on:
         return ["STRIPE_IS_OFF"]
     back = origin.rstrip("/") + BACK
     out = [] if (setup.get("success_url"), setup.get("cancel_url")) == (back, back) else ["STRIPE_RETURN_ADDRESS_WRONG"]
+    if not (setup["livemode"] or test):
+        out.append("STRIPE_TEST_KEYS")
     word = EVENTS[setup["events"]]
     return out + ([word] if word else [])
 
@@ -50,7 +53,7 @@ def are_we_ready(
     until = time.monotonic() + limit
     questions: list[tuple[str, Callable[[float], list[str]]]] = [
         ("audit", near.audits[product].ready),
-        ("finance", lambda left: money_wrong(near.finance.setup(left), near.portal.origin)),
+        ("finance", lambda left: money_wrong(near.finance.setup(left), near.portal.origin, near.stripe_test)),
     ]
     if portal:
         questions.append(("portal", near.portal.wrong))

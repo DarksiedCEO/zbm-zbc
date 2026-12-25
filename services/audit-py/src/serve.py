@@ -39,32 +39,18 @@ from plugs import StoreAudit
 from ports import Neighbours
 from rounds import Rounds
 from startup_profile import existing_store_profile
+from stop_switch import STOP_FILE, StopSwitch
 from store import LOG_NAME, StoreCorrupt
 
 NAME = "audit-py"
 TICK_S = 10.0  # between two rounds; most rounds find nothing to do
 LAST_LOOK_S = 20.0
-STOP_FILE = "STOP"
 log = logging.getLogger("audit.serve")
 
 
-def stopped_by_file(folder: str) -> Callable[[str], bool]:
-    """The emergency switch: the file ``STOP`` in the data folder. Empty, or not readable: every order. Otherwise one
-    order number in each line."""
-    path = Path(folder, STOP_FILE)
-
-    def killed(job: str) -> bool:
-        from worker import sow_number
-
-        try:
-            named = path.read_text().split()
-        except FileNotFoundError:
-            return False
-        except (OSError, ValueError):
-            return True
-        return not named or sow_number(job) in named or job in named
-
-    return killed
+def stopped_by_file(folder: str) -> StopSwitch:
+    """The emergency switch (``stop_switch.py``). Before it knows the desk's orders, any word in it stops all of them."""
+    return StopSwitch(folder)
 
 
 def build(c: config.Config, cut: threading.Event | None = None) -> tuple[Office, AndreDesk]:
@@ -86,8 +72,10 @@ def build(c: config.Config, cut: threading.Event | None = None) -> tuple[Office,
         files=None,  # type: ignore[arg-type]  # ``open_desk`` puts the folder's own in
         audits={"store_audit": store},
         portal=HttpPortal(c.portal_origin, link_key, knock, cut=cut),
+        stripe_test=c.stripe_test,
     )
     others = [v for k, v in s.items() if k != "AUDIT_ANDRE_APPROVAL_TOKEN"]
+    stop = stopped_by_file(c.data_dir)
     office = open_desk(
         c.data_dir,
         HttpLedger(u["AUDIT_LEDGER_URL"], s["AUDIT_LEDGER_TOKEN"]),
@@ -98,12 +86,13 @@ def build(c: config.Config, cut: threading.Event | None = None) -> tuple[Office,
         link_key=link_key,
         portal_token=s["AUDIT_PORTAL_TOKEN"],
         knock=knock,
-        killed=stopped_by_file(c.data_dir),
+        killed=stop,
         settings=c.settings,
         andre=c.andre,
         restored_from=c.restored_from,
         store_mb=c.store_mb,
     )
+    stop.orders = lambda: list(office.desk.book.jobs)
     return office, AndreDesk(office.desk, s["AUDIT_SERVICE_TOKEN"])
 
 

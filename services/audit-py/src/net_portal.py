@@ -22,6 +22,7 @@ from net import Answer, Net
 from ports import Silent
 
 BACK = "/pay/back"  # the portal's page for everybody who comes from Stripe (client-portal-py ``pay.py``)
+ROUND = (("GET", "/report/"), ("GET", "/pay/"), ("POST", "/pay/"))  # the report, the page with the button, the button
 ASK_S = 20.0  # the portal itself gives this desk less
 PORTAL_WRONG = frozenset({"PORTAL_PAGES_OFF", "PORTAL_LINK_KEY_DIFFERS", "PORTAL_CANNOT_ASK_THE_DESK"})
 
@@ -84,24 +85,31 @@ class HttpPortal:
 
     def wrong(self, limit: float | None = None) -> list[str]:
         """What a client would find closed: a word of ``PORTAL_WRONG``, or nothing."""
-        until = time.monotonic() + (limit or 2 * ASK_S)
+        until = time.monotonic() + (limit or 3 * ASK_S)
         a = self._net.ask("GET", BACK, limit=min(ASK_S, until - time.monotonic()), reasons=True)
         if a.status == 404 and _by_the_portal(a):  # it has none of our pages: its three settings are missing
             return ["PORTAL_PAGES_OFF"]
         if a.status != 200:
             raise Silent(f"PORTAL_ANSWERS_{a.status}")
+        for method, path in ROUND:
+            wrong = self._one(method, path, until)
+            if wrong:
+                return [wrong]
+        return []
+
+    def _one(self, method: str, path: str, until: float) -> str | None:
+        """One of the three doors a client uses. Right is: the question came to this desk, and the desk's answer (this link
+        is over) came back to him as the portal's page for that."""
         token = self._knock.made(self._key)
         try:
             left = max(1.0, min(ASK_S, until - time.monotonic()))
-            a = self._net.ask("GET", f"/report/{token}", limit=left, reasons=True)
+            a = self._net.ask(method, path + token, limit=left, reasons=True)
         finally:
             came = self._knock.came(token)
-        if came:
-            return []
-        if a.status == 404 and _by_the_portal(a):  # refused at its own door, without a question: it holds another key
-            return ["PORTAL_LINK_KEY_DIFFERS"]
-        if a.status == 503 and _by_the_portal(a):  # the link was good, and its question did not reach us: address or token
+        if a.status == 404 and _by_the_portal(a):  # without a question it refused at its own door: it holds another key
+            return None if came else "PORTAL_LINK_KEY_DIFFERS"
+        if a.status == 503 and _by_the_portal(a):  # the link was good; the question or its answer did not arrive
             if not self.heard():  # a backup, or a start: our own door was shut
                 raise Silent("PORTAL_ANSWERS_503")
-            return ["PORTAL_CANNOT_ASK_THE_DESK"]
+            return "PORTAL_CANNOT_ASK_THE_DESK"
         raise Silent(f"PORTAL_ANSWERS_{a.status}")

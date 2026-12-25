@@ -152,3 +152,4 @@ class Neighbours:
     files: Files
     audits: dict[str, Audit]  # by product
     portal: Portal
+    stripe_test: bool = False  # a sandbox: Stripe's test keys at Finance are no fault
