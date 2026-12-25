@@ -25,6 +25,7 @@ import freeze_plan as fp  # noqa: E402
 import sitting_runner as sr  # noqa: E402
 import test_gate5_runner2 as T  # noqa: E402
 import test_gate5_runner2_round4 as r4  # noqa: E402
+import runner2_support as rs  # noqa: E402
 from runner2_support import stop_marker  # noqa: E402
 from test_gate5_runner2_round3 import before  # noqa: E402
 from test_gate5_runner2_round6 import drop_stop_on  # noqa: E402
@@ -46,6 +47,7 @@ class CrashSafety(Refuses, r4.Base):
     def test_out_of_range_instant_is_a_refusal(self):
         self.assertRefused("EVIDENCE_TIMESTAMP_INVALID", sr.evidence_identity, {"x": "0001-01-01T00:00:00+01:00"})
 
+    @rs.types_the_phrase()
     def test_fatal_guard_fact_wins_over_an_out_of_range_instant(self):
         self.history(*before("secret-commit"))
         g = {**T.guard(), "railway_config_apply_used": True, "note": "0001-01-01T00:00:00+01:00"}
@@ -54,6 +56,7 @@ class CrashSafety(Refuses, r4.Base):
         self.assertIsInstance(r, sr.Refused)
         self.assertTrue(self.stopped())
 
+    @rs.types_the_phrase()
     def test_unexpected_error_in_guard_verification_is_a_plain_refusal(self):
         """Round 20: an error of the runner proves no fatal fact. Nothing is begun, and the same guard is judged again."""
         self.history(*before("secret-commit"))

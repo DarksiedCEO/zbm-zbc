@@ -57,7 +57,8 @@ class OnePrimitive(unittest.TestCase):
             return n.id if isinstance(n, ast.Name) and n.id in ("STOP_FILE", "STOP_MARKERS") else None
         self.assertEqual(uses(self.TREE, pick), {
             # the file and the marker: looked at in stop_sighted only; write_stop only creates
-            ("STOP_FILE", "stop_sighted"): 2, ("STOP_MARKERS", "stop_sighted"): 1, ("STOP_MARKERS", "marks_of_two"): 1, ("STOP_FILE", "write_stop"): 1,  # the file: in the run's directory and at its path
+            ("STOP_FILE", "stop_sighted"): 2, ("STOP_MARKERS", "stop_sighted"): 1, ("STOP_MARKERS", "marks_of_two"): 1, ("STOP_FILE", "write_stop"): 1, ("STOP_FILE", "left_the_question"): 1, ("STOP_MARKERS", "left_the_question"): 1,  # only named, where no owner is proven
+             # the file: in the run's directory and at its path
             ("STOP_MARKERS", "run_dir"): 1,  # no run lives in it
             ("STOP_FILE", ""): 1, ("STOP_MARKERS", ""): 1,
             # module level: RUN_DIR_FIXED (the allowed name), the two names above, the record status list

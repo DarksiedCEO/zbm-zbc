@@ -37,7 +37,7 @@ class NoAnswer(r18.Base):
                         raise OSError(errno.EIO, "x")
                 return real(path, *a, **k)
             return call
-        with rs.disk(**{n: watched(n, getattr(os, n)) for n in ("open", "stat", "lstat", "listdir")}):
+        with rs.disk(open=watched("open", os.open), stat=watched("stat", os.stat), lstat=watched("lstat", os.lstat), listdir=watched("listdir", os.listdir)):
             yield
 
     def looks(self, act):

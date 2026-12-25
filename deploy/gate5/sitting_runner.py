@@ -3200,7 +3200,10 @@ def status(d):
             except Refused as e:
                 out['control_schedule_activation_deadline'] = 'UNAVAILABLE:' + credential_plan.shortened(safe_text(e), 60)
         if known is not None and known.key is not None and m is not None:
-            doubts = guard_doubts(types.SimpleNamespace(d=d, m=m, key=known.key))
+            try:
+                doubts = guard_doubts(types.SimpleNamespace(d=d, m=m, key=known.key))
+            except Refused as e:
+                doubts = unread(e)  # it says that they were not read: a doubt stops no run, so nothing else here depends on it
             if doubts:
                 out['guard_doubts'] = doubts
         answered(out, latch)
@@ -6062,11 +6065,18 @@ def guard_says(data):
         out = [{k: text[at:at + 60]} for read in (placed_keys, paired_keys) for k, at in read(text) if _mark(k) in ('stoppedat', 'deploymentstatus', 'railwayconfigapplyused')]
     return [{credential_plan.shortened(safe_text(k), 40): credential_plan.outside(v if type(v) is str else json.dumps(v)) for k, v in x.items()} for x in out[:20]]
 
+def doubt_files(d):
+    """The doubt files of a run directory. A disk that gives no answer is a refusal by its name, never `there is none` and never an exception."""
+    try:
+        return sorted(x for x in names_in(d) if DOUBT_FILE.fullmatch(x))
+    except OSError as e:
+        raise Refused('RUN_DIR_UNREADABLE:' + type(e).__name__) from None
+
 def guard_doubt(run, name, fact, data):
     """Round 25 (Andre, 2026-12-25): a guard that is not clean never lets the step go on; it ends the run only when a person has read what the runner read and types that it is so. The doubt is recorded first
     (guard-doubt-<n>.json, with this run's HMAC, never changed or removed) and `status` shows it. Any other answer, no terminal and Ctrl-C: nothing begun, nothing ended."""
     said, phrase = guard_says(data), DOUBT_PHRASES[fact]
-    n = 1 + max([int(DOUBT_FILE.fullmatch(e).group(1)) for e in names_in(run.d) if DOUBT_FILE.fullmatch(e)], default=0)
+    n = 1 + max([int(DOUBT_FILE.fullmatch(e).group(1)) for e in doubt_files(run.d)], default=0)
     r = {'schema': 'gate5-guard-doubt-v1', 'run_id': run.m['run_id'], 'n': n, 'step': name, 'at': dt.datetime.now(dt.timezone.utc).isoformat(), 'fact': fact, 'file_sha256': sha(data), 'the_file_says': said}
     write_new(run.d / ('guard-doubt-%04d.json' % n), {**r, 'hmac': mac(run.key, r)})
     say(run.d, run, name, json.dumps({'the_guard_says_what_must_not_be': fact, 'the_file_says': said, 'if_it_is_so': 'type the phrase: the run is stopped for good, and you contact the coordinator',
@@ -6088,13 +6098,16 @@ def guard_doubt(run, name, fact, data):
 def guard_doubts(run):
     """The doubts recorded in this run, for `status` and the begin screen: a file without this run's HMAC is named as that."""
     out = []
-    for e in sorted(x for x in names_in(run.d) if DOUBT_FILE.fullmatch(x)):
+    for e in doubt_files(run.d):
+        why = 'it is not as this run wrote it'
         try:
             r = strict_json(bounded_read(run.d / e, RECORD_LIMIT, 'RECORD'), 'RECORD')[1]
             ok = r.get('run_id') == run.m['run_id'] and mac_ok(run.key, r)
-        except (Refused, OSError, AttributeError):
+        except (Refused, OSError, AttributeError) as x:
             ok = False
-        out.append({k: r[k] for k in ('n', 'at', 'step', 'fact', 'the_file_says')} if ok else {'file': e, 'not_proven': 'it is not as this run wrote it'})
+            if str(x) == 'RECORD_UNREADABLE':
+                why = 'it could not be read'
+        out.append({k: r[k] for k in ('n', 'at', 'step', 'fact', 'the_file_says')} if ok else {'file': e, 'not_proven': why})
     return out
 
 def guard_first(run, name, evidence, kind):

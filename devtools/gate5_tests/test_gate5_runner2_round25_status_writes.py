@@ -18,7 +18,7 @@ from unittest.mock import patch
 import test_gate5_runner2_round4 as r4
 from test_gate5_runner2_round4 import sr
 
-CALLS = ("open", "read", "write", "close", "fstat", "stat", "lstat", "link", "unlink", "listdir", "fsync", "mkdir")
+CALLS = {"open": os.open, "read": os.read, "write": os.write, "close": os.close, "fstat": os.fstat, "stat": os.stat, "lstat": os.lstat, "link": os.link, "unlink": os.unlink, "listdir": os.listdir, "fsync": os.fsync, "mkdir": os.mkdir}
 ITEMS = ("get_key", "get_head", "get_dir", "get_stop", "get_registry", "create_key", "set_head", "create_dir", "set_stop", "set_registry")
 CHANGES_NOTHING = {"read", "fstat", "stat", "lstat", "listdir", "fsync", "get_key", "get_head", "get_dir", "get_stop", "get_registry"}  # for another process
 HEALTHY = ({"VALID", "BUSY"}, {"VALID", "BUSY"}, {"NOT_SET", "NOT_READ"}, {False})
@@ -57,7 +57,7 @@ class Points:
     @contextlib.contextmanager
     def on(self):
         with contextlib.ExitStack() as s:
-            s.enter_context(patch.multiple(os, **{n: self.step(n, getattr(os, n)) for n in CALLS}))
+            s.enter_context(patch.multiple(os, **{n: self.step(n, f) for n, f in CALLS.items()}))
             s.enter_context(patch.object(fcntl, "flock", self.step("flock", fcntl.flock)))
             s.enter_context(patch.multiple(self.ks, **{n: self.step(n, getattr(self.ks, n)) for n in ITEMS}))
             yield self

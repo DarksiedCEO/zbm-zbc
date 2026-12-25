@@ -98,9 +98,9 @@ def _build(original, new_ids, inventory):
 def load(what, path):
     """One input file; a refusal names which of the three it is, and whether it could not be read or is no JSON."""
     try:
-        text = fp.read_ordinary(path, fp.BASELINE_LIMIT).decode('utf-8')  # round 25 (rt-siphon R24-SI1): kind and size before the first byte
+        text = fp.read_ordinary(path, fp.BASELINE_LIMIT, 'INPUT').decode('utf-8')  # round 25 (rt-siphon R24-SI1): kind and size before the first byte
     except (OSError, UnicodeDecodeError, fp.Refused) as e:
-        raise Refused('INPUT_NOT_READ:' + what + ':' + (str(e) if isinstance(e, fp.Refused) else type(e).__name__) + ':LOOK_AT_THAT_FILE') from None
+        raise Refused('INPUT_NOT_READ:' + what + ':' + (str(e).removeprefix('INPUT_') if isinstance(e, fp.Refused) else type(e).__name__) + ':LOOK_AT_THAT_FILE') from None
     try:
         return json.loads(text)
     except (ValueError, RecursionError):

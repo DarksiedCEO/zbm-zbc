@@ -142,7 +142,7 @@ PROGRAMS = {
             "('' if str(e).startswith(('SITTING1_', 'KEYSTORE_')) else 'SITTING1_') + str(e)",
             "LANDED[run.landed] + text",
             "code + '_' + str(e)",
-            "fatal",
+            "fact",
             "first",
             "str(e)",
             "unread",
@@ -212,8 +212,7 @@ PROGRAMS = {
             "json.dumps(line)",
         ), LINES),
     },
-    "freeze_plan.py": {"'BASELINE_' + str(e)": "one of the two words of read_ordinary: NOT_A_REGULAR_FILE or TOO_LARGE",
-
+    "freeze_plan.py": {
         **dict.fromkeys((
             "'BASELINE_INCONSISTENT:VOLUME_MOUNTS:' + n",
             "'OWNER_START_COMMAND_PRESENT:' + name",

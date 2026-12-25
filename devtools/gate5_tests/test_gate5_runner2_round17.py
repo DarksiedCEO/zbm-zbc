@@ -456,6 +456,7 @@ class SecretCommitExport(r13.LiveBase):
         self.assertEqual(self.begin(drop=True), "SECRET_COMMIT_EXPORT_REQUIRED")
         self.assertFalse(sr.status(self.run)["stopped"])
 
+    @rs.types_the_phrase()
     def test_the_guards_fatal_rules_are_unchanged(self):
         g = {**rs.commit_guard(self.frozen, T.guard(), self.run), "railway_config_apply_used": True}
         with NOBLOCK():

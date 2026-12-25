@@ -30,7 +30,7 @@ NOT_PRINTED = {"provision_operator", "credential_plan"}
 # text of the source -> why no code can be read from it
 COMPUTED = {
     "code": "the code is an argument: the place that gives it is read instead", "str(e)": "the refusal of another function, said as it is",
-    "str(e) + undurable(sighting)": "the same", "code + undurable(sighting, run.latched)": "the same", "fatal": "one of GUARD_FATAL, below", "named.get(str(e), str(e))": "the same",
+    "str(e) + undurable(sighting)": "the same", "code + undurable(sighting, run.latched)": "the same", "fact": "one of GUARD_FATAL, below", "named.get(str(e), str(e))": "the same",
     "str(error)": "the same", "str(e) + ('' if NOTHING_DURABLE in str(e) else undurable(known.seen, known.latched))": "the same", "first": "the first of DEPLOY_AGAIN or ONLY_WAIT, below",
     "unread": "the guard file could not be read: EVIDENCE and an ending, below", "''": "stands before SITTING1_ or KEYSTORE_", "LANDED[run.landed] + text": "HOW_BEHIND",
     "code + '_' + str(e)": "a kind of file and DUPLICATE_KEY or NON_FINITE_NUMBER, below", "code + ':NAMED_TWICE'": "DECISIONS_ADMISSION_CHANGES",

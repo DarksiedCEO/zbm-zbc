@@ -289,7 +289,8 @@ def text_cases():
         with tempfile.TemporaryDirectory() as d, patch.multiple(sr, names_in=lambda d: [], write_new=lambda *a: None, say=lambda *a: None, ask=ask, halt=lambda run, name, why, *a: halted.append(why)):
             f = Path(d) / "guard.json"
             f.write_text(json.dumps(guard))
-            return told(sr.guard_first, run, "secret-commit", str(f), "compliance_guard") + "|asked:" + ",".join(asked) + "|halted:" + ",".join(halted)
+            with sr.signals_blocked():  # as in the real begin: the question puts that mask back, not another
+                return told(sr.guard_first, run, "secret-commit", str(f), "compliance_guard") + "|asked:" + ",".join(asked) + "|halted:" + ",".join(halted)
     for code, guard in (("COMPLIANCE_STARTED_PAST_CONFIG_LOAD", a_guard("SUCCESS")), ("RAILWAY_CONFIG_APPLY_USED", a_guard(used=True))):
         for answered in (True, False):
             out["the guard says|%s %s" % (code, "typed" if answered else "not typed")] = lambda guard=guard, answered=answered: judged(guard, answered)

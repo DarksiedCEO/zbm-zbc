@@ -45,8 +45,8 @@ PROOF = {
     ("set_stop", "latches"): ["what stop_sighted held it for"], ("set_stop", "latch_stop"): ["halt"], ("_mark_stop", "stop_sighted"): ["the one place"],
     ("halt", "Run.append"): ["a: STOP seen"], ("halt", "Run._commit"): ["a: STOP seen", "d: the link reported an error after it was made"], ("halt", "stop_seen"): ["a, b or c: seen"],
     ("halt", "sitting1_bound.__enter__"): ["a, b or c of sitting 1, which this run's manifest binds"], ("halt", "Command.look_at_sitting1"): ["a: STOP seen in sitting 1"],
-    ("halt", "end_or_leave"): ["d: a signal, a record announced and not in place, a writer released and not finished"], ("halt", "guard_first"): ["d: the guard it read", "d: the guard it read"],
-    ("halt", "verify_pre"): ["d: the guard it read"], ("halt", "_stop"): ["a: the typed stop"], ("halt", "_run_writer"): ["a: STOP seen", "d: the writer it started wrote a state without GO"],
+    ("halt", "end_or_leave"): ["d: a signal, a record announced and not in place, a writer released and not finished"], ("halt", "guard_doubt"): ["a: the typed phrase, about the guard it read"],
+    ("halt", "_stop"): ["a: the typed stop"], ("halt", "_run_writer"): ["a: STOP seen", "d: the writer it started wrote a state without GO"],
     ("halt", "_close_locked"): ["a: the typed FAIL; d: the writer it released did not finish"]}
 
 

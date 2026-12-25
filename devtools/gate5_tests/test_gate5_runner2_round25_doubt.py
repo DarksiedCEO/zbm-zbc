@@ -1,5 +1,6 @@
 """The guard rule (Andre, 2026-12-25 08:06 PT; it replaces what round 6, Q-b and Q-f said of the end of a run): a guard that is not clean never lets the step go on; it ends the run only by a typed phrase. The real begin of both guarded steps."""
 import contextlib
+import errno
 import json
 import sys
 import unittest
@@ -110,6 +111,34 @@ class Guard(r19f.Files):
         f.write_text(json.dumps({**json.loads(f.read_text()), "fact": "nothing"}))
         self.assertEqual(self.doubts(), [{"file": f.name, "not_proven": "it is not as this run wrote it"}])
         self.assertIs(sr.status(self.run)["stopped"], False)
+
+    def test_a_disk_that_gives_no_answer(self):
+        """The doubts were not read: `status` says that and goes on, a doubt that cannot be read is not called changed, and no begin asks or records past such a disk."""
+        step = self.STEPS[0]
+        self.at(step)
+        self.assertEqual(self.given(step, self.guard_of(row("SUCCESS")), "no"), ASKED)
+        f = next(self.run.glob("guard-doubt-*.json"))
+        listing, reading = sr.names_in, sr.bounded_read
+
+        def no_list(d):
+            if sys._getframe(1).f_code.co_name == "doubt_files":
+                raise OSError(errno.EIO, "x")
+            return listing(d)
+
+        def no_read(p, limit, code):
+            if Path(p).name == f.name:
+                raise sr.Refused(code + "_UNREADABLE")
+            return reading(p, limit, code)
+        with patch.object(sr, "names_in", no_list):
+            st = sr.status(self.run)
+            self.assertEqual((st["stopped"], st["chain"], st["guard_doubts"]), (False, "VALID", "UNREADABLE:RUN_DIR_UNREADABLE:OSError"))
+            self.assertEqual(self.given(step, self.guard_of(row("SUCCESS")), "COMPLIANCE RAN PAST CONFIG.LOAD"), "RUN_DIR_UNREADABLE:OSError")
+            self.assertEqual(self.questions, [])
+            self.assertEqual(self.given(step, self.guard_of(row("CRASHED"))), "RUN_DIR_UNREADABLE:OSError")
+        with patch.object(sr, "bounded_read", no_read):
+            self.assertEqual(self.doubts(), [{"file": f.name, "not_proven": "it could not be read"}])
+        self.assertOpen(step, True, "")
+        self.assertEqual(len(self.doubts()), 1)
 
 
 for _n in [n for n in dir(Guard) if n.startswith("test") and n not in vars(Guard)]:

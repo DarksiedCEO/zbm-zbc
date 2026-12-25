@@ -306,15 +306,23 @@ class StatusDuringWrites(Base):
                     bad.append(st["chain"])
                 time.sleep(0.002)  # a monitor polling status, not a lock-starving busy loop
 
+        def write(name, status):
+            """RUN_LOCKED is an honest answer on a loaded machine (the two readers had the lock for the whole of the writer's wait): the command is given again. Nothing else is."""
+            for _ in range(20):
+                try:
+                    with sr.RunLock(self.run):
+                        return run.append(name, status)
+                except sr.Refused as e:
+                    self.assertEqual(str(e), "RUN_LOCKED")
+            self.fail("the writer never got the lock")
+
         threads = [threading.Thread(target=reader) for _ in range(2)]
         for t in threads:
             t.start()
         try:
             for n in ORDER[1:24]:
-                with sr.RunLock(self.run):
-                    run.append(n, "UNKNOWN")
-                with sr.RunLock(self.run):
-                    run.append(n, "PASS")
+                write(n, "UNKNOWN")
+                write(n, "PASS")
         finally:
             stop.set()
             for t in threads:

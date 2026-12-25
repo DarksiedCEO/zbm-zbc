@@ -97,6 +97,7 @@ class ExportIsItsOwnFile(Base):
         self.assertEqual((rec["evidence_sha256"], rec["facts"]["evidence_parts"]),
                          (sr.evidence_identity(g), [sr.evidence_identity(e)]))
 
+    @rs.types_the_phrase()
     def test_the_guard_keeps_its_fatal_rule(self):
         g, e = self.files()
         for bad, ends in (({**g, "railway_config_apply_used": True}, True), ({**g, "railway_config_apply_used": True, "extra": 1}, True), ({**g, "extra": 1}, False), ({**g, "captured_at": "x"}, False)):
@@ -106,6 +107,7 @@ class ExportIsItsOwnFile(Base):
                 self.assertIsNotNone(self.begin(self.ev(bad), self.ev(e)))
                 self.assertEqual(sr.status(self.run)["stopped"], ends)
 
+    @rs.types_the_phrase()
     def test_one_file_with_both(self):
         """It has guard keys and not the guard's shape: refused (round 22, Q-b); with a fact of the guard in it, the run ends."""
         g, e = self.files()
@@ -281,6 +283,7 @@ class Order(Base):
 COPIES = {
     # evidence: the parts of an object whose closed schema was checked just before, each handed to the check of that part
     "stop_without_the_records": 2, "left_the_question": 1, "whose_stop": 2, "sitting1_is_stopped": 1, "clock_not_before": 1, "Command.how_it_stands": 1,  # what is printed
+    "guard_says": 1, "guard_doubt": 1,  # what the guard file says, for the screen and for its doubt file: the evidence itself is not changed
     "onetime_not_lost": 1,  # the claims of one run, less those its prepared bytes account for
     "stop_sighted": 1,  # the names of markers, each once
     "_verify_kind": 9, "images_before_check": 4, "held_images": 1,
