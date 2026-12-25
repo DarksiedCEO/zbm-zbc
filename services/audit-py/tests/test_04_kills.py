@@ -9,7 +9,9 @@ import states as st
 from book import Book
 from clock import FixedClock, iso, parse_iso
 from errors import Refused, Unavailable
-from standins import tap, correct, Killed, World, order
+from plain import plain as from_plain
+from plain import tagged
+from standins import door, tokens, tap, correct, Killed, World, order
 from test_03_walks import STRAIGHT, mails
 
 
@@ -41,7 +43,7 @@ def the_same_end(w, desk, job, product="store_audit"):
     assert w.wrong == [] and len(w.invoices) == 1 and len(set(w.live)) == 1
     assert [i["pages"] for i in w.invoices.values()] == [1]
     assert len(mails(w, "payment_page")) == 1 and len(mails(w, "report_is_ready")) == 1
-    assert len(w.links) == 1 and not any(link["live"] for link in w.links.values()) and w.kept == {}
+    assert desk.book.jobs[job].links == 1 and [door(desk, t) for t in tokens(w)] == ["ended"] and w.kept == {}
     assert len([e for e in w.events if e.startswith("aj.")]) == len(STRAIGHT) - 1
     assert len(w.site_runs) == (1 if product == "site_audit" else 0)
 
@@ -57,7 +59,6 @@ def test_3_killed_at_every_write_and_every_call(tmp_path, product):
         "after ledger.record",
         "after finance.draft",
         "after mail.send",
-        "after links.publish",
         "after files.delete_job",
     } <= set(names)
     for i in range(1, len(names) + 1):
@@ -99,36 +100,14 @@ def test_3_real_processes_that_really_die(tmp_path):
             os._exit(1)
         assert os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) == 9
         w = World(folder)
-        w.__dict__.update(_plain(json.loads((folder / "world").read_text())))
+        w.__dict__.update(from_plain(json.loads((folder / "world").read_text())))
         w.clock = FixedClock(parse_iso(w.__dict__.pop("time")))
         the_same_end(w, *life(w))
 
 
-def _tagged(v):
-    """JSON has no bytes, sets, tuples or tuple keys: each container becomes [its name, its items]."""
-    if isinstance(v, bytes):
-        return ["bytes", v.hex()]
-    if isinstance(v, dict):
-        return ["dict", [[_tagged(k), _tagged(x)] for k, x in v.items()]]
-    if isinstance(v, (list, tuple, set)):
-        return [type(v).__name__, [_tagged(x) for x in v]]
-    return v
-
-
-def _plain(v):
-    if not isinstance(v, list):
-        return v
-    name, items = v
-    if name == "bytes":
-        return bytes.fromhex(items)
-    if name == "dict":
-        return {_plain(k): _plain(x) for k, x in items}
-    return {"list": list, "tuple": tuple, "set": set}[name](_plain(x) for x in items)
-
-
 def _leave(folder, w):
     keep = {k: v for k, v in w.__dict__.items() if k not in ("die", "kill_at", "clock", "ledger_off")}
-    (folder / "world").write_text(json.dumps(_tagged({**keep, "time": iso(w.clock.now())})))
+    (folder / "world").write_text(json.dumps(tagged({**keep, "time": iso(w.clock.now())})))
     os._exit(9)
 
 
@@ -142,8 +121,6 @@ CALLS = [
     "finance.status",
     "files.put",
     "files.delete_job",
-    "links.publish",
-    "links.revoke",
     "mail.send",
 ]
 
@@ -202,11 +179,7 @@ def random_life(tmp_path, seed):
                 w.faults[name] = [
                     r.choice(
                         ["silent", "lost", "lost"]
-                        + (
-                            ["no NOT_NOW"]
-                            if name not in ("ledger.record", "files.put", "files.delete_job", "links.revoke")
-                            else []
-                        )
+                        + (["no NOT_NOW"] if name not in ("ledger.record", "files.put", "files.delete_job") else [])
                     )
                 ]
         try:
@@ -370,9 +343,9 @@ def test_3_killed_at_every_point_of_a_correction_after_delivery(tmp_path):
     for i in range(plain.start + 1, len(plain.points) + 1):
         w = World(tmp_path / str(i))
         w.start, w.kill_at = 0, i
-        corrected(w)
+        done, _ = corrected(w)
         to = [b["to"] for b in mails(w, "report_is_ready")]
-        live = [t for t, link in w.links.items() if link["live"]]
+        live = [t for t in tokens(w) if door(done, t) == "live"]
         where = f"{i}: {plain.points[i - 1]}"
         assert to[1:] == ["right@example.com"] and len(live) == 1 and w.wrong == [], where
         assert live == [mails(w, "report_is_ready")[1]["token"]], where

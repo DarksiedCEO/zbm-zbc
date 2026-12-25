@@ -1,12 +1,10 @@
-"""Lane D's ``KeptFiles`` and ``ReportLinks`` behind the job's ports: a missing file and their ``Refusal`` are a no,
-their ``CannotSay`` (disk, damaged file) is silence. The two exception classes are given in, so this file imports
-nothing of theirs."""
+"""``KeptFiles`` behind the job's port: a missing file and its ``Refusal`` are a no, its ``CannotSay`` (disk, damaged
+file) is silence."""
 
 from __future__ import annotations
 
 from typing import Any, Callable
 
-from clock import parse_iso
 from ports import No, Silent
 
 
@@ -36,16 +34,5 @@ class LocalFiles(_Local):
     def delete_job(self, job: str) -> None:
         self._do("FILE", lambda: self._target.delete_job(job))
 
-
-class LocalLinks(_Local):
-    def mint(self) -> str:
-        return self._do("LINK", lambda: self._target.mint())
-
-    def publish(self, token: str, job: str, report_sha256: str, expires_at: str) -> None:
-        self._do("LINK", lambda: self._target.publish(token, job, report_sha256, parse_iso(expires_at)))
-
-    def revoke(self, job: str) -> None:
-        self._do("LINK", lambda: self._target.revoke(job))
-
-    def forget(self, job: str) -> None:
-        self._do("LINK", lambda: self._target.forget(job))
+    def jobs(self) -> set[str]:
+        return self._do("FILE", lambda: self._target.jobs())

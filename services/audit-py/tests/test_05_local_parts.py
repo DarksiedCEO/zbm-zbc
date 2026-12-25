@@ -1,7 +1,7 @@
 """The seam to lane D's two parts: missing, refused and cannot say are three answers."""
 
 import pytest
-from local_parts import LocalFiles, LocalLinks
+from local_parts import LocalFiles
 from ports import No, Silent
 
 
@@ -21,24 +21,21 @@ class Target:
             raise self.answer
         return self.answer
 
-    put = get = delete_job = mint = publish = revoke = forget = _do
+    put = get = delete_job = jobs = _do
 
 
 CALLS = [
-    ("files", "put", ("aj", "result", b"x")),
-    ("files", "get", ("aj", "result", "s")),
-    ("files", "delete_job", ("aj",)),
-    ("links", "mint", ()),
-    ("links", "publish", ("t", "aj", "s", "2027-01-01T00:00:00Z")),
-    ("links", "revoke", ("aj",)),
-    ("links", "forget", ("aj",)),
+    ("put", ("aj", "result", b"x")),
+    ("get", ("aj", "result", "s")),
+    ("delete_job", ("aj",)),
+    ("jobs", ()),
 ]
 
 
-@pytest.mark.parametrize("part,name,args", CALLS)
-def test_three_answers(part, name, args):
+@pytest.mark.parametrize("name,args", CALLS)
+def test_three_answers(name, args):
     t = Target()
-    call = getattr({"files": LocalFiles, "links": LocalLinks}[part](t, CannotSay, Refusal), name)
+    call = getattr(LocalFiles(t, CannotSay, Refusal), name)
     t.answer = CannotSay("/a/private/path")
     with pytest.raises(Silent) as s:
         call(*args)

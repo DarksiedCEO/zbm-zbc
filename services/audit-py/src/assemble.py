@@ -1,4 +1,4 @@
-"""One data folder, one process: the desk, the kept files, the links and the portal's route, on the same disk.
+"""One data folder, one process: the desk with its log and links, the kept files, and the portal's route.
 
 ``open_desk`` is what a server start will call. The seven neighbours over the network and the ledger are given in."""
 
@@ -12,10 +12,9 @@ from desk import AuditDesk
 from founder import FounderGate
 from kept_files import CannotSay, KeptFiles, Refusal
 from ledger import Ledger
-from local_parts import LocalFiles, LocalLinks
+from local_parts import LocalFiles
 from ports import Neighbours
 from report_desk import ReportDesk
-from report_links import ReportLinks
 
 
 @dataclass(frozen=True)
@@ -43,10 +42,13 @@ def open_desk(
 ) -> Office:
     files = KeptFiles(data_dir)
     try:
-        links = ReportLinks(files, link_key, now=clock.now)
-        portal = ReportDesk(links, portal_token)
-        local = replace(near, files=LocalFiles(files, CannotSay, Refusal), links=LocalLinks(links, CannotSay, Refusal))
-        return Office(AuditDesk(data_dir, ledger, local, founder, clock, prices, killed), portal, files)
+        local = replace(near, files=LocalFiles(files, CannotSay, Refusal))
+        desk = AuditDesk(data_dir, ledger, local, founder, clock, prices, killed, link_key=link_key)
+        try:
+            return Office(desk, ReportDesk(desk.links, portal_token), files)
+        except BaseException:
+            desk.close()
+            raise
     except BaseException:
         files.close()
         raise

@@ -10,17 +10,20 @@ answer is made again with the same key and the same saved bytes;
 
 from __future__ import annotations
 
+import hashlib
 import json
 import secrets
 from datetime import datetime, timedelta
 from typing import Any, Callable, Iterator
 
+import report_page
 import states as st
 from book import Book, Call, Job
 from clock import ClockUnsure, iso, parse_iso
 from errors import BrokenLog, LookAgain, Unavailable
 from journal import Journal
 from ledger import canonical, sha
+from links import CannotSay, ReportLinks, token_sha
 from ports import Neighbours, NewTry, No, NotYet, Silent
 
 DEADLINE = timedelta(days=14)
@@ -51,10 +54,13 @@ class Worker:
         journal: Journal,
         book: Book,
         near: Neighbours,
+        links: ReportLinks,
         killed: Callable[[str], bool] = lambda job: False,
     ):
         self.journal, self.book, self.near, self.killed = journal, book, near, killed
-        self.time = journal.time
+        self.time, self.links = journal.time, links
+        self._tidied: float | None = None
+        self._strange: dict[str, float] = {}  # a folder no job knows -> when it was first seen
         self.next_look: dict[str, float] = {}  # ``counted()`` seconds, not a time of day
         self._misses: dict[str, int] = {}
         self.errors: dict[str, str] = {}  # job -> the class name of an error nobody expected
@@ -101,8 +107,6 @@ class Worker:
     def _move(self, j: Job, to: str, event: str, why: str) -> None:
         with self.journal.lock:
             self._fresh(j)
-            if j.state == st.DELIVERY and to != st.DELIVERED:
-                self._ask(j, "links", lambda: self.near.links.revoke(j.id))
             step = {"n": j.n + 1, "from": j.state, "to": to, "event": event, "why": why, "proof": sha(self._answers)}
             self.write("moved", j, still=self._same_words(j), **step)
 
@@ -138,12 +142,11 @@ class Worker:
         return j.id not in self.next_look
 
     def _without_time(self, j: Job) -> bool:
-        """No sure time: nothing ends, closes, goes live or goes out. Andre's stop and the end of an old link need no
-        time, so they are done; everything else waits and goes on by itself."""
+        """No sure time: nothing ends, closes, goes live or goes out. Andre's stop needs no time, so it is done;
+        everything else waits and goes on by itself."""
         self._found.append("CLOCK_UNSURE")
         if j.ended:
             return False
-        self._end_old_link(j)
         if j.act and j.act.what == "stop":
             event = st.EV_STOP_PAID if self._paid(j) else st.EV_STOP
             o = st.outcome(j.state, event)
@@ -152,13 +155,7 @@ class Worker:
                 return True
         return False
 
-    def _end_old_link(self, j: Job) -> None:
-        if j.old_link:  # before every gate, also on hold: ending a link that a stranger has is never wrong
-            self._ask(j, "links", lambda: self.near.links.revoke(j.id))
-            self.write("old_link_ended", j)
-
     def _judge(self, j: Job) -> bool:
-        self._end_old_link(j)
         for event, why in self._events(j):
             o = st.outcome(j.state, event)
             if isinstance(o, st.Move):
@@ -399,9 +396,17 @@ class Worker:
     def _file(self, j: Job, fn: Callable[[Any], Any]) -> Any:
         return self._ask(j, "files", lambda: fn(self.near.files))
 
-    def _mail(self, j: Job, name: str, kind: str, **more: Any) -> None:
+    def _mail(
+        self, j: Job, name: str, kind: str, before: Callable[[dict], None] = lambda body: None, **more: Any
+    ) -> None:
+        """``before`` looks at the saved message right before each try, the first and every repeated one."""
+
         def body() -> dict:
             return {"to": self._address(j), "kind": kind, **more}
+
+        def send(b: dict) -> Any:
+            before(b)
+            return self.near.mail.send(f"{j.id}:{j.key(name)}", b)
 
         if j.addresses:  # another address is another message, with its own key
             name = f"{name}-to{j.addresses}"
@@ -409,7 +414,7 @@ class Worker:
             j,
             "mail-" + name,
             "mail",
-            lambda b: self.near.mail.send(f"{j.id}:{j.key(name)}", b),
+            send,
             lambda a: {"message_id": code_free(a, "message_id")},
             body,
             MAIL_KEY_LIFE,
@@ -585,12 +590,19 @@ class Worker:
 
     def _step_document(self, j: Job) -> Found:
         plug = self.near.audits[j.product]
+
+        def keep(page: Any) -> dict:
+            if not isinstance(page, bytes):
+                raise _named(Silent("UNREADABLE"), "audit")
+            self._showable(page, hashlib.sha256(page).hexdigest())
+            return {"report_sha": self._file(j, lambda f: f.put(j.id, "report", page))}
+
         self._call(
             j,
             "document",
             "audit",
             lambda b: plug.document(j.client, self._file(j, lambda f: f.get(j.id, "result", j.result_sha))),
-            lambda d: {"report_sha": self._file(j, lambda f: f.put(j.id, "report", d))},
+            keep,
         )
         return st.EV_YES, "REPORT"
 
@@ -603,21 +615,42 @@ class Worker:
         self._file(j, lambda f: f.get(j.id, "report", j.report_sha))
         return st.EV_YES, "RELEASED"
 
+    @staticmethod
+    def _showable(page: bytes, sha256: str) -> None:
+        """The portal's own check. A page it would refuse is refused before anybody pays for it with his time."""
+        try:
+            report_page.check(page, sha256)
+        except report_page.PageRefused:
+            raise No("PAGE_NOT_SHOWABLE") from None
+
     def _step_delivery(self, j: Job) -> Found:
-        links = self.near.links
-
-        def token() -> dict:
-            if j.tries.get(j.state):  # continue, or a new address: the link of the earlier try ends first
-                self._ask(j, "links", lambda: links.revoke(j.id))
-            return {"token": links.mint(), "expires_at": iso(self.now() + KEEP)}
-
-        def publish(b: Any) -> None:
+        if not j.link_lives or j.link.expires_at - self.now() < timedelta(days=1):
+            if j.link and not j.link.ended:
+                self.write("link_ended", j, why="EXPIRED")
+            token = self.links.mint()
+            link = {
+                "token_sha256": token_sha(token),
+                "report_sha256": j.report_sha,
+                "request": self._save(j, {"token": token}),
+                "expires_at": iso(self.now() + KEEP),
+            }
             self._last_look(j)
-            links.publish(b["token"], j.id, j.report_sha, b["expires_at"])
-
-        link = self._call(j, "link", "links", publish, lambda a: {}, token)
-        self._mail(j, "report", "report_is_ready", token=self._saved(j, link.request)["token"])
+            self.write("link_published", j, still=self._same_words(j), **link)
+        token = self._saved(j, j.link.request)["token"]
+        self._mail(j, f"report{j.links}", "report_is_ready", lambda b: self._opens(j, b["token"]), token=token)
         return st.EV_YES, "DELIVERED"
+
+    def _opens(self, j: Job, token: str) -> None:
+        """Opens the link of the message as the client's browser would, without counting it."""
+        try:
+            got = self.links.open(token, count=False)
+        except CannotSay:
+            raise _named(Silent("LINK_NOT_NOW"), "links") from None
+        if not isinstance(got, tuple):
+            raise LookAgain()  # it ended meanwhile: the next look makes a new one
+        if got[1] != j.report_sha:
+            raise No("ANOTHER_REPORT")
+        self._showable(*got)
 
     def _last_look(self, j: Job) -> None:
         """ALLOW and, last, Finance once more, right before the link goes live. Anything wrong: begin again, and the
@@ -634,10 +667,7 @@ class Worker:
     def _step_delivered(self, j: Job) -> Found | None:
         if not self._access_gone(j) or _since(self.now(), j.since) < KEEP:
             return None
-        if not self._settled(j):
-            return None
-        self._delete(j)
-        return st.EV_YES, "KEEPING_TIME_OVER"
+        return (st.EV_YES, "KEEPING_TIME_OVER") if self._settled(j) else None
 
     def _step_closing(self, j: Job) -> Found | None:
         for k, c in list(j.calls.items()):
@@ -690,18 +720,17 @@ class Worker:
         self._alert(j, "ACCESS_IS_TO_BE_REMOVED")
         return False
 
-    def _delete(self, j: Job) -> None:
-        self._ask(j, "links", lambda: self.near.links.revoke(j.id))
-        self._file(j, lambda f: f.delete_job(j.id))
-        self._ask(j, "links", lambda: self.near.links.forget(j.id))
-
     def _after_end(self, j: Job) -> bool:
         if j.wiped or (j.state != st.DONE and _since(self.now(), j.since) < KEEP):
             return False
         try:
             if j.state != st.DONE and (not self._access_gone(j) or (j.invoice and not self._settled(j))):
                 return False
-            self._delete(j)
+            if not j.wipe_due:
+                self.write("wipe_due", j)
+            self._file(j, lambda f: f.delete_job(j.id))
+            if j.id in self._file(j, lambda f: f.jobs()):  # done is what a look at the disk says
+                raise _named(Silent("FILES_LEFT"), "files")
         except (No, NotYet) as n:
             self._alert(j, n.code)
             return False
@@ -709,6 +738,54 @@ class Worker:
         return False
 
     # ---- all jobs
+    def _desk_alert(self, code: str) -> None:
+        """About the desk, not about one job: once a day, or once while the day is not known."""
+        day = self.now().date().isoformat() if self.time.sure else None
+        if code not in self.book.desk_alerts or self.book.desk_alerts[code] != day:
+            self.journal.commit("desk_alert", {"code": code, "day": day})
+
+    def _write_openings(self) -> None:
+        for job_id in list(self.links.opened):
+            j = self.book.jobs[job_id]
+            try:
+                self.write("link_opened", j, still=lambda job=j: bool(job.link) and not job.link.opened)
+            except LookAgain:
+                pass  # it is recorded already, or a new link took its place
+            except Unavailable:
+                return
+            self.links.opened.discard(job_id)
+
+    def _tidy(self) -> None:
+        """The disk compared with the log, at the start and every hour: a wiped job has no files, and a folder that no
+        job knows (an order that was kept and then not taken) goes after an hour."""
+        now = self.time.counted()
+        if self._tidied is not None and now - self._tidied < 3600:
+            return
+        try:
+            there = self.near.files.jobs()
+            for name in sorted(there):
+                j = self.book.jobs.get(name)
+                if j is None:
+                    if now - self._strange.setdefault(name, now) < 3600:
+                        continue
+                elif not j.wiped:
+                    continue
+                self.near.files.delete_job(name)
+                if name in self.near.files.jobs():
+                    raise Silent("FILES_LEFT")
+                if j is not None:
+                    self._desk_alert("WIPED_FILES_CAME_BACK")
+                self._strange.pop(name, None)
+            self._strange = {k: v for k, v in self._strange.items() if k in there}
+            self._tidied = now
+        except (Silent, No):
+            try:
+                self._desk_alert("FILES_NOT_DELETED")
+            except Unavailable:
+                pass
+        except Unavailable:
+            pass
+
     def _beat(self) -> None:
         """One small record an hour, and every five minutes while the time is not sure: it brings a fresh time from the
         ledger and shows that a record can land."""
@@ -716,8 +793,8 @@ class Worker:
         if last is None or self.time.counted() - last >= (3600 if self.time.sure else 300):
             try:
                 self.journal.commit("beat", {})
-                if not self.time.sure and "CLOCK_UNSURE" not in self.book.desk_alerts:
-                    self.journal.commit("desk_alert", {"code": "CLOCK_UNSURE", "day": None})
+                if not self.time.sure:
+                    self._desk_alert("CLOCK_UNSURE")
             except Unavailable:
                 pass
 
@@ -725,6 +802,8 @@ class Worker:
         """Looks at every job that is due. Returns how many looks were made."""
         looks = 0
         self._beat()
+        self._tidy()
+        self._write_openings()
         for job_id in list(self.book.jobs):
             for _ in range(40):
                 due = self.next_look.get(job_id)

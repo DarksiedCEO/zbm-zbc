@@ -2,14 +2,13 @@
 taps), 12 (wrong client), and the limits of an order."""
 
 import ast
-import re
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
 import states as st
 from errors import FounderRefused, Refused, Unavailable
-from standins import tap, correct, about_jobs, ANDRE, FACTS, World, order, private_texts
+from standins import door, tokens, tap, correct, about_jobs, ANDRE, FACTS, World, order, private_texts
 
 SRC = Path(__file__).resolve().parents[1] / "src"
 STRAIGHT = [
@@ -59,10 +58,10 @@ def test_2_an_honest_order_is_delivered_and_ends(w, product):
     assert w.states_of(desk, job) == STRAIGHT and j.wiped
     assert w.wrong == [] and len(w.live) == 1 and len(w.invoices) == 1
     assert len(mails(w, "payment_page")) == 1 and len(mails(w, "report_is_ready")) == 1
-    assert not [k for k in w.kept if k[0] == job] and not any(link["live"] for link in w.links.values())
+    assert not [k for k in w.kept if k[0] == job] and [door(desk, t) for t in tokens(w)] == ["ended"]
     text = Path(w.folder, "audit_log.jsonl").read_text() + repr(w.events)
     assert [p for p in private_texts(w) if p in text] == []
-    assert ANDRE not in repr((w.requests, w.by_request, w.sent, w.links, w.kept))
+    assert ANDRE not in repr((w.requests, w.by_request, w.sent, w.kept))
     desk.close()
     w.desk().close()  # the log still verifies after the deletion
 
@@ -259,12 +258,7 @@ def test_10_no_source_line_carries_andres_token_to_another_service():
         names = {a.name.split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
         names |= {(n.module or "").split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}
         assert not names & banned_imports, path.name
-        if path.name == "report_desk.py":  # its own start reads the folder and the portal's two secrets only
-            assert set(re.findall(r"AUDIT_[A-Z_]+", text)) == {
-                *("AUDIT_DATA_DIR", "AUDIT_PORTAL_TOKEN", "AUDIT_REPORT_LINK_KEY", "AUDIT_PORT", "AUDIT_BIND_ADDR")
-            }
-        else:
-            assert "environ" not in text and "getenv" not in text, path.name
+        assert "environ" not in text and "getenv" not in text, path.name
         if path.name not in allowed:
             words = {
                 getattr(n, "id", None) or getattr(n, "attr", None) or getattr(n, "arg", None) or ""
@@ -442,7 +436,6 @@ def test_a_void_invoice_needs_andre_and_then_a_new_draft(w):
         ("PAYMENT", "finance.page", "PAGE_REFUSED"),
         ("AUDIT", "detection.sync", "AUDIT_CANNOT"),
         ("DOCUMENT", "detection.report", "REPORT_REFUSED"),
-        ("DELIVERY", "links.publish", "DELIVERY_REFUSED"),
         ("DELIVERY", "mail.send", "DELIVERY_REFUSED"),
     ],
 )
@@ -561,10 +554,10 @@ def test_money_taken_back_during_delivery_ends_the_link(w):
     desk, job = at(w, "DELIVERY")
     w.always["mail.send"] = "lost"
     run(w, desk)
-    assert [link["live"] for link in w.links.values()] == [True]
+    assert [door(desk, t) for t in tokens(w)] == ["live"]
     w.take_back(w.invoice(desk, job), "charged_back")
     run(w, desk)
-    assert desk.book.jobs[job].state == "CHARGED_BACK" and [link["live"] for link in w.links.values()] == [False]
+    assert desk.book.jobs[job].state == "CHARGED_BACK" and [door(desk, t) for t in tokens(w)] == ["ended"]
 
 
 def test_a_closing_job_waits_for_the_void_the_page_and_the_access(w):
@@ -729,28 +722,27 @@ def test_an_invoice_no_longer_paid_in_full_stops_the_job(w, state):
 
 @pytest.mark.parametrize("change", ["dispute", "unpaid", "extra", "allow", "kill", "silent"])
 def test_what_changes_during_the_look_itself_still_stops_the_link(w, change):
-    """Everything is fine when the look begins. It changes while the intent of the link is being recorded."""
+    """Everything is fine when the look begins. It changes while the link's token is being kept."""
     desk, job = at(w, "DELIVERY")
     j, inv = desk.book.jobs[job], w.invoice(desk, job)
-    real = desk.journal.commit
+    real = desk.worker._save
 
-    def commit(kind, data, still=None):
-        real(kind, data, still)
-        if kind == "intended" and data["key"].endswith(":link"):
-            if change == "allow":
-                w.allow["shop-1"] = False
-            elif change == "kill":
-                w.killed_jobs.add(job)
-            elif change == "silent":
-                w.always["finance.status"] = "silent"
-            else:
-                inv.update(
-                    {"dispute": {"dispute": "open"}, "unpaid": {"paid_in_full": False}, "extra": {"unapplied": "1.00"}}[
-                        change
-                    ]
-                )
+    def save(jb, body):
+        if change == "allow":
+            w.allow["shop-1"] = False
+        elif change == "kill":
+            w.killed_jobs.add(job)
+        elif change == "silent":
+            w.always["finance.status"] = "silent"
+        else:
+            inv.update(
+                {"dispute": {"dispute": "open"}, "unpaid": {"paid_in_full": False}, "extra": {"unapplied": "1.00"}}[
+                    change
+                ]
+            )
+        return real(jb, body)
 
-    desk.journal.commit = commit
+    desk.worker._save = save
     run(w, desk, times=2)
     assert j.state == "DELIVERY" and w.live == [] and w.wrong == [] and mails(w, "report_is_ready") == []
     assert bool(j.hold) is (change != "silent")
@@ -1002,7 +994,7 @@ def test_a_stop_takes_hold_in_every_state_while_every_neighbour_is_silent(w, sta
     run(w, desk, times=5)
     seen = desk.view(job)
     assert seen["state"] == ("CLOSING" if state in st.STATES[:6] else "REFUND_DUE") and seen["stopped"]
-    assert {**_outside(w), "links.revoke": 0} == {**before, "links.revoke": 0}
+    assert _outside(w) == before
 
 
 def test_a_stop_the_ledger_did_not_answer_still_stops_a_repeated_call(w):
@@ -1102,15 +1094,19 @@ def test_a_refused_address_is_corrected_and_the_report_goes_out_once_to_the_righ
     run(w, desk, times=3)
     j = desk.book.jobs[job]
     assert j.hold == "DELIVERY_REFUSED"
-    old = [t for t, link in w.links.items() if link["live"]]
+    old = j.link.token_sha256
     correct(desk, job, j.n, RIGHT, "TYPING_ERROR")
     if restart:
         desk.close()
         desk = w.desk()
     desk.tick()
     (mail,) = mails(w, "report_is_ready")
-    assert desk.book.jobs[job].state == "DELIVERED" and mail["to"] == RIGHT and mail["token"] not in old
-    assert [w.links[t]["live"] for t in [*old, mail["token"]]] == [False, True] and w.wrong == []
+    assert (
+        desk.book.jobs[job].state == "DELIVERED"
+        and mail["to"] == RIGHT
+        and desk.book.jobs[job].link.token_sha256 != old
+    )
+    assert door(desk, mail["token"]) == "live" and desk.book.jobs[job].links == 2 and w.wrong == []
 
 
 def test_a_report_that_went_to_a_wrong_address_gets_a_new_link_after_all_gates(w):
@@ -1123,12 +1119,12 @@ def test_a_report_that_went_to_a_wrong_address_gets_a_new_link_after_all_gates(w
         desk.take(order("order-0002"))
     run(w, desk, times=2)
     j = desk.book.jobs[job]
-    assert not w.links[first["token"]]["live"] and len(w.links) == 1  # ended at once, although ALLOW is gone
+    assert door(desk, first["token"]) == "ended" and j.links == 1  # ended at once, although ALLOW is gone
     assert (j.state, j.hold) == ("DELIVERY", "NOT_ALLOWED")
     w.allow["shop-1"] = True
     run(w, desk)
     second = mails(w, "report_is_ready")[1]
-    assert j.state == "DELIVERED" and second["to"] == RIGHT and w.links[second["token"]]["live"]
+    assert j.state == "DELIVERED" and second["to"] == RIGHT and door(desk, second["token"]) == "live"
     w.walk(desk, job)
     assert w.states_of(desk, job) == STRAIGHT[:11] + ["DELIVERY", "DELIVERED", "DONE"] and w.wrong == []
 

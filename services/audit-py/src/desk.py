@@ -19,6 +19,7 @@ from errors import BrokenLog, Refused, Unavailable
 from founder import FounderGate
 from journal import Journal
 from ledger import Ledger, canonical
+from links import ReportLinks
 from ports import Neighbours, No, Silent
 from store import DataDirLock, RecordLog
 from worker import SOW_OF, Worker
@@ -42,6 +43,8 @@ class AuditDesk:
         clock: Clock,
         prices: Mapping[str, str],
         killed: Callable[[str], bool] = lambda job: False,
+        *,
+        link_key: bytes,
     ):
         self.founder, self.near, self.prices = founder, near, dict(prices)
         self._dir_lock = DataDirLock(data_dir)
@@ -49,6 +52,7 @@ class AuditDesk:
             self.log = RecordLog(data_dir)
             self.book = Book()
             self.journal = Journal(self.log, ledger, self.book.apply, Timekeeper(clock))
+            self.links = ReportLinks(self.book, self.journal, near.files, link_key)
             try:
                 self.journal.check()
             except Unavailable:
@@ -56,7 +60,7 @@ class AuditDesk:
         except BaseException:
             self._dir_lock.release()
             raise
-        self.worker = Worker(self.journal, self.book, near, killed)
+        self.worker = Worker(self.journal, self.book, near, self.links, killed)
         self._one_worker = threading.Lock()
 
     def close(self) -> None:

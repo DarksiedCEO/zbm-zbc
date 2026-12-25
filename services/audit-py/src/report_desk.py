@@ -5,8 +5,9 @@
   404  ``{"final": true}`` the link has ended and will not come back; ``{"final": false}`` unknown token
   503  cannot say now
 
-It is an ASGI app without a framework, so the audit service can mount it. ``python3 -m report_desk`` runs it alone.
-It logs the route, the status and a fixed word: never a token, a client or any content."""
+It is an ASGI app without a framework, mounted in the audit job's process: whether a link is live is in the job's log,
+and one process alone holds that log. It logs the route, the status and a fixed word: never a token, a client or any
+content."""
 
 from __future__ import annotations
 
@@ -15,13 +16,9 @@ import hashlib
 import hmac
 import json
 import logging
-import os
 import re
-import sys
 
-import link_tag
-from kept_files import CannotSay, KeptFiles
-from report_links import Link, ReportLinks
+from links import CannotSay, Ended, ReportLinks
 
 PATH = "/audit/v1/portal/reports/open"
 MAX_BODY = 1024
@@ -104,36 +101,8 @@ class ReportDesk:
             return no(503, "cannot say")
         if got is None:
             return no(404, "unknown", final=False)
-        if isinstance(got, Link):
+        if isinstance(got, Ended):
             return no(404, "ended", final=True)
-        page, link = got
+        page, sha256 = got
         return 200, [(b"content-type", b"text/html; charset=utf-8"),
-                     (b"x-report-sha256", link.report_sha256.encode())], page, "open"
-
-
-def main() -> int:
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s",
-                        stream=sys.stdout)
-    env = {k: os.environ.get(k, "") for k in ("AUDIT_DATA_DIR", "AUDIT_PORTAL_TOKEN", "AUDIT_REPORT_LINK_KEY")}
-    missing = [k for k, v in env.items() if not v or "{{" in v]
-    if missing or env["AUDIT_PORTAL_TOKEN"] == env["AUDIT_REPORT_LINK_KEY"]:
-        print(f"refusing to start: {', '.join(missing) or 'the token and the link key must differ'}"
-              f"{' not set' if missing else ''}", file=sys.stderr)
-        return 1
-    try:
-        port = int(os.environ.get("AUDIT_PORT", "8490"))
-        key = env["AUDIT_REPORT_LINK_KEY"].encode("ascii")
-        app = ReportDesk(ReportLinks(KeptFiles(env["AUDIT_DATA_DIR"]), key), env["AUDIT_PORTAL_TOKEN"])
-    except (ValueError, CannotSay) as exc:
-        print(f"refusing to start: {exc if isinstance(exc, CannotSay) else 'a setting is not valid'}", file=sys.stderr)
-        return 1
-    log.info("report links: format version %d, key id %s", link_tag.VERSION, link_tag.key_id(key))
-    import uvicorn
-    uvicorn.run(app, host=os.environ.get("AUDIT_BIND_ADDR", "127.0.0.1"), port=port, http="h11", access_log=False,
-                server_header=False, proxy_headers=False, limit_concurrency=32, timeout_keep_alive=5,
-                h11_max_incomplete_event_size=16 * 1024, log_level="warning")
-    return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main())
+                     (b"x-report-sha256", sha256.encode())], page, "open"

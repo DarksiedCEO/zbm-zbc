@@ -6,6 +6,7 @@ import base64
 import hashlib
 import json
 import logging
+import time
 from pathlib import Path
 
 import httpx
@@ -14,7 +15,7 @@ import pytest
 import render as V
 from app import PortalApp
 from helpers import ENV, FakeLegal, TOKEN, Clock, call, settings, tok, view
-from report_client import MAX_REPORT, ReportClient
+from report_client import MAX_REPORT, ReportClient, ReportUnavailable
 
 KEY = "test-report-link-key-do-not-use-0123456789"
 PORTAL_TOKEN = "test-audit-portal-token-do-not-use-01234567"
@@ -215,3 +216,26 @@ def test_half_or_wrong_settings_refuse_the_start(over, says):
         settings(**{**ON, **over})
     assert KEY not in str(exc.value) and PORTAL_TOKEN not in str(exc.value)
     assert KEY not in repr(settings(**ON)) and PORTAL_TOKEN not in repr(settings(**ON))
+
+
+def test_the_page_check_is_the_file_the_audit_service_holds():
+    """The same pin stands in audit-py's test_09_links_and_files.py: a change in one service alone fails in both."""
+    services = Path(__file__).resolve().parents[2]
+    bodies = [(services / s / "src" / "report_page.py").read_bytes() for s in ("client-portal-py", "audit-py")]
+    pin = "4f44522df101ce01866179f906e661023cb3488740fc2a09096272a5f5a44d06"
+    assert [hashlib.sha256(b).hexdigest() for b in bodies] == [pin, pin]
+
+
+def test_an_answer_that_drips_ends_at_the_limit_for_the_whole_answer():
+    """Red team A35: each read alone is quick, the answer never ends."""
+    class Drip(httpx.SyncByteStream):
+        def __iter__(self):
+            while True:
+                time.sleep(0.02)
+                yield b"x"
+    client = ReportClient("http://audit.example", PORTAL_TOKEN, timeout=0.3, transport=httpx.MockTransport(
+        lambda req: httpx.Response(200, headers={"content-type": "text/html; charset=utf-8"}, stream=Drip())))
+    began = time.monotonic()
+    with pytest.raises(ReportUnavailable, match="too long"):
+        client.open(LINK, True)
+    assert time.monotonic() - began < 3

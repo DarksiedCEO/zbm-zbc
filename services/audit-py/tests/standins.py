@@ -19,6 +19,7 @@ from desk import AuditDesk  # noqa: E402
 from errors import Unavailable  # noqa: E402
 from founder import FounderGate  # noqa: E402
 from ledger import LedgerRefused, LedgerSilent, sha  # noqa: E402
+from links import CannotSay, Ended  # noqa: E402
 from plugs import SiteAudit, StoreAudit  # noqa: E402
 from ports import Neighbours, No, NotYet, Silent  # noqa: E402
 from worker import sow_number  # noqa: E402
@@ -26,6 +27,7 @@ from worker import sow_number  # noqa: E402
 START = datetime(2027, 1, 4, 9, 0, tzinfo=timezone.utc)
 ANDRE = "andre-token-for-this-service-only"
 MARKED = "marked.person@example.com"
+KEY = b"k" * 32
 PRICES = {"store_audit": "750.00", "site_audit": "350.00"}
 
 
@@ -87,7 +89,6 @@ class World:
         self.sent: dict[str, dict] = {}
         self.sent_times: dict[str, int] = {}
         self.kept: dict[tuple, bytes] = {}
-        self.links: dict[str, dict] = {}
         self.live: list[tuple[str, str]] = []
         self.late_try: int | None = None
         self.other_sync = False
@@ -128,7 +129,6 @@ class World:
             FinanceS(self),
             MailS(self),
             FilesS(self),
-            LinksS(self),
             {"store_audit": StoreAudit(DetectionS(self), OrchestratorS(self)), "site_audit": SiteAudit(SeoS(self))},
         )
         desk = AuditDesk(
@@ -139,6 +139,7 @@ class World:
             self.clock,
             PRICES,
             lambda job: job in self.killed_jobs,
+            link_key=KEY,
         )
         for name in ("write_pending", "append_prepared", "clear_pending"):
             setattr(desk.log, name, self._numbered(name, getattr(desk.log, name)))
@@ -277,6 +278,27 @@ def about_jobs(desk) -> int:
     return sum("job" in r["data"] for r in desk.log.records)
 
 
+def page(text: str) -> bytes:
+    """A page the portal shows."""
+    head = (
+        '<!doctype html>\n<html lang="en"><head><meta charset="utf-8"><title>Audit</title><style>p{color:#111}</style>'
+    )
+    return f"{head}</head><body><main><p>{text}</p></main></body></html>\n".encode()
+
+
+def door(desk, token) -> str:
+    """What the portal is told about a link now, without counting it as opened."""
+    try:
+        got = desk.links.open(token, count=False)
+    except CannotSay:
+        return "not now"
+    return "unknown" if got is None else "ended" if isinstance(got, Ended) else "live"
+
+
+def tokens(w) -> list[str]:
+    return [b["token"] for b in w.sent.values() if b["kind"] == "report_is_ready"]
+
+
 class _S:
     def __init__(self, w: World):
         self.w = w
@@ -294,11 +316,29 @@ class LedgerS(_S):
 
         def effect():
             new = event_id not in self.w.events
+            if new and summary.startswith("link_published"):
+                self._judge(json.loads(Path(self.w.folder, "pending.line").read_bytes())["data"])
             if self.w.events.setdefault(event_id, rec) != rec:
                 raise LedgerRefused(event_id)
             return self.w.clock.true + self.w.ledger_off if new else None  # the ledger has a clock of its own
 
         return self.w.step("ledger.record", effect, LedgerSilent)
+
+    def _judge(self, d):
+        """The moment a link goes live. The record is read where the service set it aside."""
+        job, report = d["job"], d["report_sha256"]
+        self.w.live.append((job, report))
+        invoice = next((i for q, (_, i) in reversed(self.w.by_request.items()) if q.startswith(job)), None)
+        i = self.w.invoices.get(invoice, {})
+        clean = i.get("paid_in_full") and i["taken_back"] == "none" and i["dispute"] not in ("open", "lost")
+        if not clean or i["held"]:
+            self.w.wrong.append(f"live without money: {job}")
+        if not self.w.allow.get(i.get("client_id")):
+            self.w.wrong.append(f"live without ALLOW: {job}")
+        if job in self.w.killed_jobs:
+            self.w.wrong.append(f"live under the kill switch: {job}")
+        if self.w.kept and (job, "report", report) not in self.w.kept:
+            self.w.wrong.append(f"live without its file: {job}")
 
     def entries(self):
         if self.w.always.get("ledger.record") == "silent":
@@ -425,7 +465,7 @@ class DetectionS(_S):
     def report(self, client, result):
         if json.loads(result)["client_id"] != client:
             raise No("REPORT_REFUSED")
-        return self.w.step("detection.report", lambda: b"<html>report " + hashlib.sha256(result).hexdigest().encode())
+        return self.w.step("detection.report", lambda: page("report " + hashlib.sha256(result).hexdigest()))
 
 
 class OrchestratorS(_S):
@@ -465,7 +505,7 @@ class SeoS(_S):
         def effect():
             if not self.w.rendered:
                 raise NotYet("NEEDS_ANDRE")
-            return b"<html>site report " + audit_id.encode()
+            return page("site report " + audit_id)
 
         return self.w.step("seo.document", effect)
 
@@ -504,57 +544,12 @@ class FilesS(_S):
 
         self.w.step("files.delete_job", effect)
 
-
-class LinksS(_S):
-    def mint(self):
-        self.w.count["tokens"] = n = self.w.count.get("tokens", 0) + 1
-        return hashlib.sha256(f"secret-token-{n}".encode()).hexdigest()
-
-    def publish(self, token, job, report_sha256, expires_at):
-        def effect():
-            link = {"job": job, "report": report_sha256, "expires_at": expires_at, "live": True}
-            if token in self.w.links and self.w.links[token] != link:
-                raise No("LINK_USED")
-            if any(k != token and v["live"] and v["job"] == job for k, v in self.w.links.items()):
-                raise No("ONE_LIVE_LINK_PER_JOB")
-            self._judge(job, report_sha256)
-            self.w.links[token] = link
-            self.w.live.append((job, report_sha256))
-
-        self.w.step("links.publish", effect)
-
-    def _judge(self, job, report):
-        invoice = next((i for r, (_, i) in reversed(self.w.by_request.items()) if r.startswith(job)), None)
-        i = self.w.invoices.get(invoice, {})
-        if not (
-            i.get("paid_in_full")
-            and i["taken_back"] == "none"
-            and i["dispute"] not in ("open", "lost")
-            and not i["held"]
-        ):
-            self.w.wrong.append(f"live without money: {job}")
-        if not self.w.allow.get(i.get("client_id")):
-            self.w.wrong.append(f"live without ALLOW: {job}")
-        if job in self.w.killed_jobs:
-            self.w.wrong.append(f"live under the kill switch: {job}")
-        if (job, "report", report) not in self.w.kept:
-            self.w.wrong.append(f"live without its file: {job}")
-
-    def revoke(self, job):
-        def effect():
-            for link in self.w.links.values():
-                if link["job"] == job:
-                    link["live"] = False
-
-        self.w.step("links.revoke", effect)
-
-    def forget(self, job):
-        if any(link["live"] and link["job"] == job for link in self.w.links.values()):
-            raise No("LINK_IS_LIVE")
+    def jobs(self):
+        return {k[0] for k in self.w.kept}
 
 
 def private_texts(w: World) -> list[str]:
-    return [MARKED, "Marked Name", "pay.example.com", "750.00", "350.00", "12.00", ANDRE, *w.links]
+    return [MARKED, "Marked Name", "pay.example.com", "750.00", "350.00", "12.00", ANDRE, *tokens(w)]
 
 
 __all__ = [n for n in dir() if not n.startswith("__")] + ["timedelta"]

@@ -28,6 +28,16 @@ class Call:
 
 
 @dataclass
+class Link:
+    token_sha256: str
+    report_sha256: str
+    request: str  # the kept file with the token
+    expires_at: datetime
+    ended: bool = False
+    opened: bool = False
+
+
+@dataclass
 class Act:
     what: str
     sha256: str | None
@@ -52,7 +62,8 @@ class Job:
     last_act: dict | None = None
     contact_sha: str | None = None  # the corrected address; None: the one in the order
     addresses: int = 0
-    old_link: bool = False  # a link that went to a former address and has to end
+    link: Link | None = None  # the newest one; every earlier one has ended
+    links: int = 0
     send_again: bool = False
     stopped: bool = False  # Andre stopped it, for good
     words: int = 0  # acts and wishes so far: the worker sees that a new one came in
@@ -73,7 +84,14 @@ class Job:
     invoice_sha: str | None = None
     result_sha: str | None = None
     report_sha: str | None = None
+    wipe_due: bool = False
     wiped: bool = False
+
+    @property
+    def link_lives(self) -> bool:
+        """By the records alone; its time is compared where it is opened."""
+        fine = self.link is not None and not self.link.ended and self.link.report_sha256 == self.report_sha
+        return fine and not self.stopped and not self.wipe_due and self.state in (DELIVERY, DELIVERED)
 
     @property
     def ended(self) -> bool:
@@ -99,6 +117,7 @@ class Job:
 class Book:
     def __init__(self) -> None:
         self.jobs: dict[str, Job] = {}
+        self.tokens: dict[str, str] = {}  # sha256 of every token ever published -> its job
         self.desk_alerts: dict[str, str | None] = {}
         self._seq = 0
         self._waiting: list[tuple[object, str]] = []  # times that the next record with a sure time will fill in
@@ -154,6 +173,8 @@ class Book:
         self._when(j, "since", at)
         j.act, j.again_for, j.silent, j.silent_since = None, None, None, None
         j.send_again = False
+        if j.state not in (DELIVERY, DELIVERED):
+            self._end_link(j)
 
     def _on_intended(self, j: Job, d: dict, at: datetime | None) -> None:
         c = j.calls[d["key"]] = Call(at, d["request"])
@@ -168,6 +189,7 @@ class Book:
 
     def _on_again(self, j: Job, d: dict, at: datetime | None) -> None:
         j.tries[j.state] = j.tries.get(j.state, 0) + 1
+        self._end_link(j)
         j._lift(at)
 
     def _on_contract(self, j: Job, d: dict, at: datetime | None) -> None:
@@ -211,12 +233,29 @@ class Book:
         j.contact_sha, j.addresses = d["contact"], j.addresses + 1
         if j.state in (DELIVERY, DELIVERED):  # new keys: a new link and a new message
             j.tries[DELIVERY] = j.tries.get(DELIVERY, 0) + 1
-            j.old_link, j.send_again = True, j.state == DELIVERED
+            j.send_again = j.state == DELIVERED
+            self._end_link(j)
             if j.hold == "DELIVERY_REFUSED":
                 j._lift(at)
 
-    def _on_old_link_ended(self, j: Job, d: dict, at: datetime | None) -> None:
-        j.old_link = False
+    def _end_link(self, j: Job) -> None:
+        if j.link:
+            j.link.ended = True
+
+    def _on_link_published(self, j: Job, d: dict, at: datetime | None) -> None:
+        j.link = Link(d["token_sha256"], d["report_sha256"], d["request"], parse_iso(d["expires_at"]))
+        j.links += 1
+        self.tokens[d["token_sha256"]] = j.id
+
+    def _on_link_ended(self, j: Job, d: dict, at: datetime | None) -> None:
+        self._end_link(j)
+
+    def _on_link_opened(self, j: Job, d: dict, at: datetime | None) -> None:
+        if j.link:
+            j.link.opened = True
+
+    def _on_wipe_due(self, j: Job, d: dict, at: datetime | None) -> None:
+        j.wipe_due = True
 
     def _on_wiped(self, j: Job, d: dict, at: datetime | None) -> None:
         j.wiped = True

@@ -314,7 +314,7 @@ def test_a26_a_stop_during_a_silent_call_does_not_wait_for_the_next_try(w):
     desk.near.mail.send = send
     desk.nudge(job)
     desk.tick()
-    assert j.state == "REFUND_DUE" and not any(link["live"] for link in w.links.values())
+    assert j.state == "REFUND_DUE" and j.stopped and not j.link_lives
 
 
 def test_a27_close_waits_for_the_record_that_is_being_written(w):

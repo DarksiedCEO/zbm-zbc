@@ -131,7 +131,7 @@ class KeptFiles:
         total = 0
         for job in list(self._files.iterdir()):
             if job.name.startswith(_GONE):
-                shutil.rmtree(job)
+                shutil.rmtree(job, ignore_errors=True)      # ``jobs`` still names it when this failed
                 continue
             for path in list(job.rglob("*")):
                 if path.name.startswith(_TMP):
@@ -195,11 +195,14 @@ class KeptFiles:
         folder = self._path(job, "result", "0" * 64).parent.parent
         with self._mutex:
             self._open()
-            gone = self._files / f"{_GONE}{secrets.token_hex(8)}"
+            gone = self._files / f"{_GONE}{job}-{secrets.token_hex(8)}"
             try:
+                before = [p for p in self._files.iterdir() if self._job_of(p) == job and p != folder]
+                for old in before:                          # an earlier delete that did not finish
+                    shutil.rmtree(old)
                 os.rename(folder, gone)
             except FileNotFoundError:
-                return False
+                return bool(before)
             except OSError as exc:
                 raise CannotSay(f"a job's files could not be deleted ({type(exc).__name__})") from None
             try:
@@ -210,3 +213,18 @@ class KeptFiles:
             except OSError as exc:
                 raise CannotSay(f"a job's files are being deleted ({type(exc).__name__})") from None
             return True
+
+    @staticmethod
+    def _job_of(path: Path) -> str:
+        name = path.name
+        return name[len(_GONE):-17] if name.startswith(_GONE) else name
+
+    def jobs(self) -> set[str]:
+        """Every job of which anything is left on the disk, also a folder whose deletion did not finish. This is a look
+        at the disk, not a memory of what was done."""
+        with self._mutex:
+            self._open()
+            try:
+                return {self._job_of(p) for p in self._files.iterdir()}
+            except OSError as exc:
+                raise CannotSay(f"the data folder cannot be read ({type(exc).__name__})") from None
