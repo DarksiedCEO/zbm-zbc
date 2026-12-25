@@ -105,7 +105,9 @@ def load(what, path):
         raise Refused('INPUT_NOT_READ:' + what + ':' + (str(e).removeprefix('INPUT_') if isinstance(e, fp.Refused) else type(e).__name__) + ':LOOK_AT_THAT_FILE') from None
     need(not text.startswith('\ufeff'), 'INPUT_HAS_A_BYTE_ORDER_MARK:' + what + ':SAVE_IT_WITHOUT_ONE')  # round 26 (rt-gremlin GREMLIN-4)
     try:
-        return json.loads(text)
+        return json.loads(text, object_pairs_hook=fp._no_dupes, parse_constant=fp._no_constants)  # round 27 (rt-gremlin GREMLIN-5): as strict as the freeze
+    except fp.Refused as e:
+        raise Refused('INPUT_' + str(e).removeprefix('BASELINE_') + ':' + what + ':CORRECT_THAT_FILE') from None
     except (ValueError, RecursionError):
         raise Refused('INPUT_IS_NO_JSON:' + what + ':IT_MAY_BE_CUT_OR_ANOTHER_FILE') from None
 

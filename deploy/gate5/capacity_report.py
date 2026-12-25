@@ -162,6 +162,8 @@ def measurement(path):
         raise ValueError('EVIDENCE_UNREADABLE') from None
     if raw is None or len(raw) > LARGEST_FILE:
         raise ValueError('EVIDENCE_TOO_LARGE')
+    if raw.startswith(b'\xef\xbb\xbf'):
+        raise ValueError('EVIDENCE_HAS_A_BYTE_ORDER_MARK')  # round 27 (rt-gremlin GREMLIN-4): named, as the runner names it
     try:
         file = strict(raw.decode('utf-8'))  # round 26 (rt-inquisitor INQ-6): the parser alone would guess UTF-16 from the bytes
     except UnicodeDecodeError:

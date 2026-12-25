@@ -1027,6 +1027,10 @@ COMPLIANCE_STATE = {
     'BUILDING': ('wait', 'wait', 'wait'), 'DEPLOYING': ('wait', 'wait', 'wait'), 'INITIALIZING': ('wait', 'wait', 'wait'),
     'QUEUED': ('wait', 'wait', 'wait'), 'WAITING': ('wait', 'wait', 'wait'), 'REMOVING': ('wait', 'wait', 'wait')}
 
+def place_shown(ends):
+    """What a file says of the place where a log ended, for a screen. Round 27 (rt-gremlin GREMLIN-2): only the accepted word; a log line that was pasted there can hold a login."""
+    return ends if ends in (None, 'config.load') else 'a text of %d characters that is not shown' % len(ends)
+
 def compliance_unfit(ld, place=COMPLIANCE_PLACES[0], freezing=False):
     """None, or ('wait', 'runs' or 'place', lines): why this latest deployment of Compliance is not to be made known here (COMPLIANCE_STATE). Round 23 (after N15): the guard needs a row for every deployment of
     Compliance the run knows, and the only one it takes says that it stopped at config.load: one no true row could be written for is made known by no file, not by the freeze either."""
@@ -1048,12 +1052,12 @@ def compliance_unfit(ld, place=COMPLIANCE_PLACES[0], freezing=False):
              + ('do not freeze; ' if freezing else '') + 'do not stop, delete or deploy anything, and contact the coordinator: it may have written to its store'}]
     if means == 'never':
         return 'place', [
-            {'compliance_deployment': ld['id'], 'your_file_says_its_log_ends_at': ends, 'how': '' + word + ' is a deployment that Railway did not start: it cannot have ended at '
+            {'compliance_deployment': ld['id'], 'your_file_says_its_log_ends_at': place_shown(ends), 'how': '' + word + ' is a deployment that Railway did not start: it cannot have ended at '
              'config.load, and no log_ends_at makes it right. Look on Railway why. ' + (
              'Then deploy Compliance once more before you freeze; it must end at config.load. The checklist says what to look at before that ("Days before the freeze: Compliance")' if freezing else
              'Then deploy Compliance once more, wait until it has ended at config.load, and export again. The same word again: contact the coordinator')}]
     return 'place', [
-        {'compliance_deployment': ld['id'], 'your_file_says_its_log_ends_at': ends, 'how': 'Open the log of this deployment on Railway. It ends at config.load: '
+        {'compliance_deployment': ld['id'], 'your_file_says_its_log_ends_at': place_shown(ends), 'how': 'Open the log of this deployment on Railway. It ends at config.load: '
          'write "log_ends_at": "config.load" beside its status in latestDeployment, and give the file again. ' + (
          'It does not, or Railway shows its log no more: deploy Compliance once more before you freeze; it must end at config.load. The checklist says what to look at before that ("Days before the '
          'freeze: Compliance")' if freezing else 'There is no log of ours (its image was not pulled, it never started): deploy Compliance once more, wait until it has ended at config.load, and '

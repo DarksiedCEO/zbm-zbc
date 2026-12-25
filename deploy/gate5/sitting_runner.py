@@ -5909,7 +5909,10 @@ def same_compliance(guard, export):
     own = lambda names: {n for n in names if not n.startswith('RAILWAY_')}  # noqa: E731
     ld, rows = x['latestDeployment'], [r['deployment_status'] for r in guard['compliance_deployments']]
     live, staged, named = own(x['variableNames']), own(x['stagedChanges']), own(guard['compliance_variable_names'])
+    ends = ld.get('log_ends_at') if ld else None  # round 27 (rt-gremlin GREMLIN-1): where it ended is compared too; the export shows only the latest one
+    places = [r['stopped_at'] for r in guard['compliance_deployments'] if ld and r['deployment_status'] == ld['status']]
     for what, ok, theirs, ours in (('status', ld['status'] in rows if ld else not rows, ld['status'] if ld else 'no deployment', rows or 'no deployment'),
+                                   ('place', ends is None or ends in places, freeze_plan.place_shown(ends), [closed_word(x, GUARD_PLACES) for x in places]),
                                    ('names', named in (live, live | staged), sorted((live | staged) - named), sorted(named - live - staged))):
         if what == 'status' and ok and ld and not canonical_instant(guard['captured_at']) > canonical_instant(ld['at']):
             # Round 22 (K2): the words agree, but this deployment was made after the guard was read: where it stopped is in no file.
@@ -5918,6 +5921,8 @@ def same_compliance(guard, export):
         if not ok:
             raise refused_with('GUARD_AND_EXPORT_DISAGREE:' + what + ':READ_BOTH_AGAIN', [
                 {'compliance': 'status', 'in_the_export': theirs, 'in_the_guard': ours} if what == 'status' else
+                {'compliance': 'place', 'the_latest_deployment': ld['status'], 'its_log_ends_at_in_the_export': theirs, 'stopped_at_in_the_guard': ours, 'look_at': 'open the log of the latest deployment of Compliance on '
+                 'Railway: where does it end, or is there no log of ours? One of the two files is wrong'} if what == 'place' else
                 {'compliance': 'names', 'only_in_the_export': [credential_plan.outside(n) for n in theirs], 'only_in_the_guard': [credential_plan.outside(n) for n in ours]},  # round 27 (rt-puppeteer PUP-3): a name from a file
                 {'how': 'one of the two files is older than the other, or a row or a name was left out. When no deployment of '
                  'Compliance is on its way any more, read the guard and take the export again, one right after the other'}])
