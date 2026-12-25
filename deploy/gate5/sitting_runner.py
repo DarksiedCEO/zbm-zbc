@@ -5769,7 +5769,7 @@ def unknown_row(n, row):
             out['in_' + key] = 'it holds a character that is no plain letter, sign or blank (it may be invisible): type the word by hand'
     if status in GUARD_TABLE and place in GUARD_PLACES:
         out['why'] = {NEVER_STARTED: 'with this status a process ran, so its log says where it ended'}.get(place, 'a deployment with this status has ended or never ran: say which')
-        out['accepted_beside_this_status'] = [p for p in GUARD_PLACES if GUARD_TABLE[status][p] != 'UNKNOWN']
+        out['accepted_beside_this_status'] = [p for p in GUARD_PLACES if row_answer({**row, 'stopped_at': p}) != 'UNKNOWN']
     return out
 
 WAIT_HOW = ('right after a deployment Railway shows such a word for a few minutes, and it changes by itself. Change nothing. Look again in 5 minutes, read the guard and the export again and give the same '

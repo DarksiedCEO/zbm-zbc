@@ -1653,6 +1653,10 @@ CASES = {
         ('sitting_runner.EVIDENCE_KINDS', (7, 1, 0, 1, 0), 'tuple', 0), ('sitting_runner.EVIDENCE_KINDS', (7, 1, 0, 1, 0), 'tuple', 1),
         ('sitting_runner.EVIDENCE_KINDS', (7, 1), 'row', 1), ('sitting_runner.EVIDENCE_KINDS', (7, 1), 'row', 2),
         ('sitting_runner.EVIDENCE_KINDS', (7, 1), 'row', 3), ('sitting_runner.EVIDENCE_KINDS', (7, 1), 'row', 4),]),
+    'read by pairs|double': ('["a", "stopped_at"]', [
+        ('sitting_runner.QUOTED', (), 'dict', 0),]),
+    'read by pairs|single': ('["a", "stopped_at"]', [
+        ('sitting_runner.QUOTED', (), 'dict', 1),]),
     'record|admission admission': ('ok', [
         ('sitting_runner.KIND_STEPS', (1, 1), 'tuple', 3),]),
     'record|admission baseline': ('ok', [
@@ -1755,6 +1759,36 @@ CASES = {
         ('sitting_runner.MARKER_KEYS', (), 'set', 2),]),
     'registry marker|without step': ('refused:EVIDENCE_REGISTRY_BROKEN', [
         ('sitting_runner.MARKER_KEYS', (), 'set', 3),]),
+    'registry says|EVIDENCE_MARKER_BAD_CHARACTER': ('refused:EVIDENCE_MARKER_BAD_CHARACTER|says what to do:True', [
+        ('sitting_runner.REGISTRY_DAMAGE', (), 'tuple', 14),]),
+    'registry says|EVIDENCE_MARKER_DUPLICATE_KEY': ('refused:EVIDENCE_MARKER_DUPLICATE_KEY|says what to do:True', [
+        ('sitting_runner.REGISTRY_DAMAGE', (), 'tuple', 10),]),
+    'registry says|EVIDENCE_MARKER_MALFORMED': ('refused:EVIDENCE_MARKER_MALFORMED|says what to do:True', [
+        ('sitting_runner.REGISTRY_DAMAGE', (), 'tuple', 9),]),
+    'registry says|EVIDENCE_MARKER_NON_FINITE_NUMBER': ('refused:EVIDENCE_MARKER_NON_FINITE_NUMBER|says what to do:True', [
+        ('sitting_runner.REGISTRY_DAMAGE', (), 'tuple', 11),]),
+    'registry says|EVIDENCE_MARKER_NOT_AN_OBJECT': ('refused:EVIDENCE_MARKER_NOT_AN_OBJECT|says what to do:True', [
+        ('sitting_runner.REGISTRY_DAMAGE', (), 'tuple', 12),]),
+    'registry says|EVIDENCE_MARKER_NOT_A_REGULAR_FILE': ('refused:EVIDENCE_MARKER_NOT_A_REGULAR_FILE|says what to do:True', [
+        ('sitting_runner.REGISTRY_DAMAGE', (), 'tuple', 6),]),
+    'registry says|EVIDENCE_MARKER_NOT_UTF8': ('refused:EVIDENCE_MARKER_NOT_UTF8|says what to do:True', [
+        ('sitting_runner.REGISTRY_DAMAGE', (), 'tuple', 8),]),
+    'registry says|EVIDENCE_MARKER_TOO_LARGE': ('refused:EVIDENCE_MARKER_TOO_LARGE|says what to do:True', [
+        ('sitting_runner.REGISTRY_DAMAGE', (), 'tuple', 7),]),
+    'registry says|EVIDENCE_MARKER_TOO_MANY_VALUES': ('refused:EVIDENCE_MARKER_TOO_MANY_VALUES|says what to do:True', [
+        ('sitting_runner.REGISTRY_DAMAGE', (), 'tuple', 13),]),
+    'registry says|EVIDENCE_REGISTRY': ('refused:EVIDENCE_REGISTRY|says what to do:True', [
+        ('sitting_runner.REGISTRY_DAMAGE', (), 'tuple', 0),]),
+    'registry says|EVIDENCE_REGISTRY_ANCHOR_INVALID': ('refused:EVIDENCE_REGISTRY_ANCHOR_INVALID|says what to do:True', [
+        ('sitting_runner.REGISTRY_DAMAGE', (), 'tuple', 4),]),
+    'registry says|EVIDENCE_REGISTRY_BROKEN': ('refused:EVIDENCE_REGISTRY_BROKEN|says what to do:True', [
+        ('sitting_runner.REGISTRY_DAMAGE', (), 'tuple', 1),]),
+    'registry says|EVIDENCE_REGISTRY_MISSING': ('refused:EVIDENCE_REGISTRY_MISSING|says what to do:True', [
+        ('sitting_runner.REGISTRY_DAMAGE', (), 'tuple', 2),]),
+    'registry says|EVIDENCE_REGISTRY_UNANCHORED': ('refused:EVIDENCE_REGISTRY_UNANCHORED|says what to do:True', [
+        ('sitting_runner.REGISTRY_DAMAGE', (), 'tuple', 3),]),
+    'registry says|JSON_TOO_DEEP': ('refused:JSON_TOO_DEEP|says what to do:True', [
+        ('sitting_runner.REGISTRY_DAMAGE', (), 'tuple', 5),]),
     'rehearsal|a good plan': ('["baseline", "decisions", "production-branch-repoint", "merge", "new-resources", "closed-configuration", "secret-provision", "secret-commit", "compliance-commission", "ledger-switch", "routing", "owner-limits", "owner-activation:ledger", "owner-activation:legal", "owner-activation:compliance", "owner-activation:finance", "owner-activation:seo", "control-activation", "crash-notification", "schedule-activation", "backup-proof", "schedule-removal", "portal", "capacity"]', [
         ('sitting_runner.SITTING_STEPS', (), 'tuple', 0), ('sitting_runner.SITTING_STEPS', (), 'tuple', 1),
         ('sitting_runner.SITTING_STEPS', (), 'tuple', 2), ('sitting_runner.SITTING_STEPS', (), 'tuple', 3),
@@ -2244,7 +2278,6 @@ WITHOUT = {
     'sitting_runner.GUARD_KEY_NAMES': [((), 'tuple', 0), ((), 'tuple', 1), ((), 'tuple', 2), ((), 'tuple', 3), ((), 'tuple', 4), ((), 'tuple', 5), ((), 'tuple', 6), ((), 'tuple', 7)],
     'sitting_runner.GUARD_PLACES': [((), 'dict', 0), ((), 'dict', 1), ((), 'dict', 2), ((), 'dict', 3)],
     'sitting_runner.GUARD_SHARED_KEYS': [((), 'set', 0), ((), 'set', 1), ((), 'set', 2)],
-    'sitting_runner.GUARD_TABLE': [((2, 1), 'dict', 3), ((3, 1), 'dict', 3), ((4, 1), 'dict', 3), ((5, 1), 'dict', 3), ((6, 1), 'dict', 3), ((7, 1), 'dict', 3), ((9, 1), 'dict', 2), ((9, 1), 'dict', 3), ((10, 1), 'dict', 2), ((10, 1), 'dict', 3), ((11, 1), 'dict', 0), ((11, 1), 'dict', 2), ((11, 1), 'dict', 3), ((12, 1), 'dict', 0), ((12, 1), 'dict', 2), ((12, 1), 'dict', 3)],
     'sitting_runner.HEALTH_STEPS': [((), 'tuple', 5)],
     'sitting_runner.KEPT_NOWHERE': [((), 'dict', 0)],
     'sitting_runner.LOST_BY_TIME': [((), 'dict', 0)],
