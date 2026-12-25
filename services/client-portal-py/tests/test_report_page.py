@@ -143,6 +143,18 @@ def test_a_revoked_link_closes_at_the_next_request():
     HTML.replace(b"<p>", b"<style>p{}</style><p>"), HTML.replace(b"<p>", b'<STYLE media="x">p{}</STYLE><p>'),
     HTML.replace(b"<p>", b'<a href="https://x.example">'), HTML.replace(b"<p>", b"<svg/onload=x>"),
     HTML.replace(b"<title>", b'<meta http-equiv="refresh" content="0;url=https://x.example"><title>'),
+    # L17: the words the old check looked for, put into another attribute, or the tag's end hidden in one
+    HTML.replace(b"<title>", b'<meta http-equiv="refresh" content="0;url=https://x.example" '
+                             b"name='http-equiv=\"Content-Security-Policy\"'><title>"),
+    HTML.replace(b"<title>", b'<meta name=">" http-equiv="refresh" content="0;url=https://x.example"><title>'),
+    HTML.replace(b"<title>", b'<META HTTP-EQUIV=refresh CONTENT="0;url=https://x.example"><title>'),
+    HTML.replace(b"<title>", b'<meta name="referrer" content="unsafe-url"><title>'),
+    HTML.replace(b"<p>", b'<p onclick="x()">'), HTML.replace(b"<p>", b'<p style="position:fixed">'),
+    HTML.replace(b"<p>", b'<p class="soft" id="x">'), HTML.replace(b"<p>", b"<p >"), HTML.replace(b"<p>", b"<P>"),
+    HTML.replace(b"<p>", b"<!-- x --><p>"), HTML.replace(b"<p>", b"<p"), HTML.replace(b"<p>", b"<p><![CDATA["),
+    HTML.replace(b"</html>", b'</html><p class="other">'), HTML.replace(b"</style>", b"</style ><p>"),
+    HTML.replace(b"</title>", b'</title><base href="https://x.example">'),
+    HTML.replace(b'lang="en"', b'lang="en" manifest="x"'),
     b"hello", b"", HTML + b" " * MAX_REPORT, (200, b"{}"), (500, b""), (401, b""), (302, b""),
     httpx.ConnectError("down"), httpx.ReadTimeout("slow")])
 def test_anything_that_is_not_our_report_is_never_shown(bad):
