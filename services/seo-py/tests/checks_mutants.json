@@ -101,7 +101,7 @@
  {"file":"src/crawl_judge.py","old":"env={\"PATH\": os.defpath, \"MALLOC_ARENA_MAX\": \"1\"}","new":"env=None","tests":"tests/test_crawl_judge.py"},
  {"file":"src/crawl_judge.py","old":"    os._exit(1)","new":"    pass","tests":"tests/test_crawl_judge.py"},
  {"file":"src/crawl_judge.py","old":"    except OSError:\n        answer = [\"store\"]\n","new":"","tests":"tests/test_crawl_judge.py"},
- {"file":"src/crawl_report.py","old":"if any(x[\"not_listed\"] for x in kept[\"rules\"])","new":"if False","tests":"tests/test_crawl_audit.py"},
+ {"file":"src/crawl_report.py","old":"cut = any(x[\"not_listed\"] for x in kept[\"rules\"])","new":"cut = False","tests":"tests/test_crawl_audit.py"},
  {"file":"src/svc_checks.py","old":"c[\"kind\"] in CHECKS and parse_iso","new":"parse_iso","tests":"tests/test_crawl_audit.py"},
  {"file":"src/svc_checks.py","old":"c[\"tenant_id\"] == tid and c[\"kind\"] in CHECKS","new":"c[\"kind\"] in CHECKS","tests":"tests/test_checks.py"},
  {"file":"src/annex_store.py","old":"zlib.compress(data, 6, wbits=31)","new":"zlib.compress(data, 0, wbits=31)","tests":"tests/test_crawl_audit.py"},
@@ -109,5 +109,12 @@
  {"file":"src/svc_crawls.py","old":"if first or stored","new":"if stored","tests":"tests/test_crawl_audit.py"},
  {"file":"src/svc_crawls.py","old":"stored[c[\"tenant_id\"]] <= annex_store.CLIENT_MAX","new":"True","tests":"tests/test_crawl_audit.py"},
  {"file":"src/svc_crawls.py","old":"in reversed(self.crawls.items())","new":"in self.crawls.items()","tests":"tests/test_crawl_audit.py"},
- {"file":"src/svc_crawls.py","old":"(actor, rk)))\n                self._sweep_annexes()\n","new":"(actor, rk)))\n","tests":"tests/test_crawl_audit.py"}
+ {"file":"src/svc_crawls.py","old":"(actor, rk)))\n                self._sweep_annexes()\n","new":"(actor, rk)))\n","tests":"tests/test_crawl_audit.py"},
+ {"file":"src/crawl_unseen.py","old":"if gap.refused and row.rule in READ_PAGES","new":"if False and row.rule in READ_PAGES","tests":"tests/test_crawl_audit.py"},
+ {"file":"src/crawl_unseen.py","old":"if not gap.read and not why","new":"if False and not why","tests":"tests/test_crawl_audit.py"},
+ {"file":"src/crawl_unseen.py","old":"and r[\"status\"] not in GONE","new":"and r[\"status\"] == 403","tests":"tests/test_crawl_audit.py"},
+ {"file":"src/crawl_unseen.py","old":"state = State.PARTLY if row.judged else State.NOT_JUDGED","new":"state = State.PARTLY","tests":"tests/test_crawl_audit.py"},
+ {"file":"src/crawl_judge.py","old":"    results = crawl_unseen.told(results, gap)\n","new":"","tests":"tests/test_crawl_audit.py"},
+ {"file":"src/crawl_report.py","old":"if not by_state[State.FOUND] and crawl[\"read\"]:","new":"if not by_state[State.FOUND]:","tests":"tests/test_crawl_audit.py"},
+ {"file":"src/crawl_report.py","old":"        if by_state[State.FOUND]:\n            cut","new":"        if True:\n            cut","tests":"tests/test_crawl_audit.py"}
 ]

@@ -21,6 +21,7 @@ import crawl_contract
 import crawl_report
 import crawl_rules
 import crawl_today
+import crawl_unseen
 from crawl_contract import STREAMS, CrawlRefused
 from places import where
 
@@ -49,11 +50,13 @@ def judge(files: dict[str, BinaryIO], job: dict) -> dict:
             raise
         # a record that lacks what the contract promises inside ``extract``
         raise CrawlRefused("CRAWL_RECORD_INVALID", f"{type(exc).__name__} at {where(exc)}") from None
+    gap = crawl_unseen.unseen(held)
+    results = crawl_unseen.told(results, gap)
     shown = crawl_report.Shown()
     annex = annex_store.write(Path(job["annex"]), crawl_report.files(crawl_report.annex(results, shown)))
     told = {"crawl_id": summary["crawl_id"], "day": summary["finished_at"][:10], "complete": summary["complete"],
             "pages": got.pages, "pages_read": summary["pages"], "oldest_page": got.oldest_page,
-            "on_ledger": job["on_ledger"]}
+            "on_ledger": job["on_ledger"], "refused": len(gap.refused), "closed": gap.closed, "read": gap.read}
     compared = facts and facts | {"address": [", ".join(filter(None, p)) for p in facts["address"]]}
     return {"result": crawl_report.record(results, told, compared, annex, shown.withheld), "received": {
         "records": got.records, "pages": got.pages, "links": got.links, "robots": got.robots,

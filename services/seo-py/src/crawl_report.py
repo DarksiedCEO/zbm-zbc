@@ -138,18 +138,27 @@ def record(results: Iterable[Result], crawl: dict, compared: dict | None, annex_
 def lines(kept: dict) -> list[tuple[str, str]]:
     """The section of the client document: [(style, text)], ``p`` or ``li``. The caller escapes."""
     crawl, by_state = kept["crawl"], {s: [x for x in kept["rules"] if x["state"] == s] for s in State}
-    read = (f"Our crawler read {crawl['pages_read']} of the {crawl['pages']} pages it knew of, and ended on "
-            f"{crawl['day']}.")
+    read = (f"Our crawler got an answer from {crawl['pages_read']} of the {crawl['pages']} pages it knew of, and ended "
+            f"on {crawl['day']}.")
+    if crawl["refused"]:
+        read += f" It was refused at {crawl['refused']} of them. Nothing is known of what they say."
+    if n := crawl["closed"]:
+        of, them = ("address", "it") if n == 1 else ("addresses", "them")
+        read += f" The site's robots.txt keeps our crawler out of {n} {of}. Nothing is known of {them}."
     if crawl["oldest_page"] and crawl["oldest_page"][:10] != crawl["day"]:
         read += f" The oldest page was last received on {crawl['oldest_page'][:10]}."
     if not crawl["complete"]:
         read += " It was stopped before the end, so the rest of the site is not known."
-    out = [("p", WHAT), ("p", read), ("p", _compared(kept["compared"])),
+    out = [("p", WHAT), ("p", read)]
+    if not crawl["read"]:
+        out.append(("p", "Our crawler could not read a single page of the site. Nothing below says that the site is "
+                         "sound."))
+    out += [("p", _compared(kept["compared"])),
            ("p", "Pages that answer with an error are listed once, as errors. They are not blamed for a missing title "
                  "or description as well, and pages kept out of search need no description.")]
     for x in by_state[State.FOUND]:
         out += _found(x)
-    if not by_state[State.FOUND]:
+    if not by_state[State.FOUND] and crawl["read"]:
         out.append(("p", "No fault was found in what could be judged."))
     clean = by_state[State.NONE_FOUND]
     if clean:
@@ -166,8 +175,13 @@ def lines(kept: dict) -> list[tuple[str, str]]:
         out.append(("p", f"{kept['withheld']} addresses or quotes in the annex look like personal data and are "
                          "withheld."))
     if kept["annex"]:
-        what = "the listed addresses" if any(x["not_listed"] for x in kept["rules"]) else "every address with a fault"
-        out.append(("p", f"Annex: {what}, as CSV. Check a file by its SHA-256."))
+        what = []
+        if by_state[State.FOUND]:
+            cut = any(x["not_listed"] for x in kept["rules"])
+            what.append("the listed addresses" if cut else "every address with a fault")
+        if any(x["reasons"] for x in kept["rules"]):
+            what.append("examples of what was not judged")
+        out.append(("p", f"Annex: {', and '.join(what)}, as CSV. Check a file by its SHA-256."))
         out += [("li", f"File {a['file']} of {len(kept['annex'])}: {a['rows']} rows, SHA-256 {a['sha256']}")
                 for a in kept["annex"]]
     if not crawl["on_ledger"]:

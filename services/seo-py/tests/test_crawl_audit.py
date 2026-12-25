@@ -115,6 +115,49 @@ def test_the_document_says_what_the_business_facts_were_compared_with(o):
     assert "100 Example Street, Example City, CA, 90001" in doc and "If a branch" in doc
 
 
+def refused(path: str, status: int = 403) -> dict:
+    return page(path, status=status, extract=None)
+
+
+ABOUT_THE_ROBOTS_FILE = {"robots_unreachable", "robots_blocks_search"}
+
+
+@pytest.mark.parametrize("wall", [
+    [refused("/", 403)], [refused("/", 401), refused("/a", 429)],
+    [page("/", state="SKIPPED", reason="ROBOTS", status=None, extract=None, fetched_at=None)]])
+def test_a_site_that_shuts_us_out_is_never_called_clean(o, wall):
+    c = judged(o, wall)
+    unseen = {x["rule"] for x in c["result"]["rules"] if x["state"] == "NONE_FOUND" and not x["judged"]}
+    assert not unseen
+    doc = document(o, c, "markdown")
+    clean = doc[doc.index("Judged in full"):doc.index("NOT CHECKED")]
+    assert "nothing of this kind" not in doc and "Page that offers next to nothing" not in clean
+    assert "could not read a single page" in doc and "No fault was found" not in doc
+
+
+def test_pages_that_refuse_us_are_named_beside_what_was_judged(o):
+    c = judged(o, site(refused("/members"), refused("/staff", 401)))
+    for name in ("canonical_multiple", "title_multiple", "description_missing"):
+        x = rule(c, name)
+        assert x["state"] == "PARTLY" and ["the site refused our crawler", 2] in x["reasons"], name
+    assert rule(c, "server_error")["state"] == "NONE_FOUND"  # an answer, and no server error
+    assert ["the site refused our crawler", 2] in rule(c, "broken_link")["reasons"]  # found, and not all seen
+    assert "It was refused at 2 of them" in document(o, c)
+
+
+def test_pages_that_robots_txt_keeps_us_out_of_are_counted_in_the_document(o):
+    closed = page("/admin/x", state="SKIPPED", reason="ROBOTS", status=None, extract=None, fetched_at=None)
+    c = judged(o, site(closed))
+    assert rule(c, "title_multiple")["state"] == "NONE_FOUND"  # closed to others too, as a rule
+    assert "keeps our crawler out of 1 address. Nothing is known of it" in document(o, c)
+
+
+def test_an_annex_without_a_fault_does_not_claim_one(o):
+    c = judged(o, [page("/", ("/a", "/b"), depth=0), page("/a", ("/",)), page("/b", ("/",)), refused("/members")])
+    assert not any(x["found"] for x in c["result"]["rules"])
+    assert "Annex: examples of what was not judged, as CSV" in document(o, c)
+
+
 def test_a_crawl_that_the_ledger_does_not_know_is_said(o):
     assert "its origin is not proved" in document(o, judged(o, site()))
 
@@ -155,7 +198,8 @@ def test_every_fault_and_every_page_it_shows_on_is_in_the_annex(o):
     assert links >= {(SITE + d, f"{SITE}/p{n}") for d in dead for n in range(30)}
     assert not [r for r in got if r[5].startswith("and ")] and not any(x["not_listed"] for x in c["result"]["rules"])
     doc = document(o, c)
-    assert "Annex: every address with a fault" in doc and "not listed anywhere" not in doc
+    assert "Annex: every address with a fault, and examples of what was not judged" in doc
+    assert "not listed anywhere" not in doc
 
 
 def result(findings: list, not_judged: tuple = (), **looked) -> list:
@@ -170,7 +214,8 @@ def test_what_a_judge_counts_but_does_not_list_is_said():
     found = [Finding("server_error", SITE + "/x", "w", (), "do", (SITE + "/y",), more=7)]
     judges = result(found, judged=60, found=60, not_listed=59)
     assert [r[5] for r in crawl_report.annex(judges, crawl_report.Shown())] == [SITE + "/y", "and 7 more pages"]
-    crawl = {"pages": 60, "pages_read": 60, "day": "2026-10-08", "oldest_page": None, "complete": True,
+    crawl = {"pages": 60, "pages_read": 60, "refused": 0, "closed": 0, "read": 60,
+             "day": "2026-10-08", "oldest_page": None, "complete": True,
              "on_ledger": True}
     kept = crawl_report.record(judges, crawl, None, [], 0)
     text = " ".join(t for _s, t in crawl_report.lines(kept))

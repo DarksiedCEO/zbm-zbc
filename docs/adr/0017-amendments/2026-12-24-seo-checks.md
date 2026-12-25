@@ -105,6 +105,16 @@ compressed under the data directory for 90 days, at most 200 MB for one client: 
 files first and the newest never does, while every record and hash stays. They are given to Andre only, under the same switches and Compliance's current word. Quotes and addresses are checked for
 personal data before and after shortening; the name of a person cannot be recognised.
 
+**What we did not see is never called clean** (`crawl_unseen.py`, behind the judges, whatever they say). A page that
+refused us (any 4xx but 404 and 410) is named as not judged in every rule that reads pages, so none of them ends as "judged
+in full". If not one page could be read, no rule may say that the site has nothing of its kind, and the document says so at
+its top. Addresses that robots.txt keeps us out of are counted in the document; they do not lower a rule, because search
+engines are usually kept out of them too.
+
+**The whole chain is walked in `tests/test_walk_crawl.py`** with the real programs on loopback: Arachne crawls made-up sites
+with planted faults and look-alikes, and the document and annex are compared with what was planted. The evidence ledger and
+Compliance are stand-ins there, and so is the sender until Arachne has one.
+
 **One crawl cannot stop the service** (`crawl_judge.py`). Every crawl is judged in a child process that may hold 1 GiB
 and run for ten minutes. It gets no setting or token, ends with the service, and is ended by a stop switch. A crawl that
 needs more is refused (`CRAWL_TOO_HEAVY`), never judged in part. One crawl is judged at a time: another finish gets 503
