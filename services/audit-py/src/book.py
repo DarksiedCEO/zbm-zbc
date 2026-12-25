@@ -233,6 +233,12 @@ class Book:
             if name in d["facts"]:
                 setattr(j, name, d["facts"][name])
 
+    def _on_measured(self, j: Job, d: dict, at: datetime | None) -> None:
+        """At the payment button: a question without an effect, so one record holds it and its answer."""
+        c = j.calls[d["key"]] = Call(at, None)
+        self._when(c, "at", at)
+        c.answer, c.code, c.facts = d["answer"], d["code"], d["facts"]
+
     def _on_again(self, j: Job, d: dict, at: datetime | None) -> None:
         j.tries[j.state] = j.tries.get(j.state, 0) + 1
         self._end_link(j)

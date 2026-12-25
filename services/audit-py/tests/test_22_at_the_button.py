@@ -113,7 +113,7 @@ def test_every_answer_counts_ten_minutes_and_a_silence_does_not(w, pays):
     w.always["detection.measure"] = "silent"
     records = len(desk.log.records)
     assert [press(desk, job) for _ in range(5)] == ["not_now"] * 5 and asked(w) == before + 6
-    assert len(desk.log.records) == records + 1  # intended once, asked again as it was
+    assert len(desk.log.records) == records + 1  # one for all of them
     w.always.clear()
     w.size = {}
     assert press(desk, job) is None
