@@ -10,6 +10,7 @@ parsing). Money appears only as BUILD_CONTRACTS §1 strings: ContractTerms.month
 from __future__ import annotations
 
 import re
+import unicodedata
 from typing import Annotated, Literal, Optional, Union
 
 from clickwrap_page import has_invisible, has_visible
@@ -225,9 +226,16 @@ class InvitationDocument(Strict):
 def _round_trips(v: str) -> str:
     """AEGIS r2 N-L1: the client's legal name is its own NFKC form, so what a client types (normalized the same way on
     both sides) can match it; ™, full-width letters, superscripts, NBSP ... are refused here."""
-    import unicodedata
     if unicodedata.normalize("NFKC", v) != v:
         raise ValueError("the client legal name must be its own NFKC form (write TM, plain letters and digits)")
+    return v
+
+
+def _order_number(v: str) -> str:
+    """One order, one way to write its number (Finance bills by it): nothing invisible and no outer space, also not one that
+    only NFKC makes a space. Numbers recorded before stay readable; only a new link is refused."""
+    if unicodedata.normalize("NFKC", v).strip() != unicodedata.normalize("NFKC", v):
+        raise ValueError("no space before or after the order number")
     return v
 
 
@@ -237,7 +245,8 @@ class InvitationDisplay(Strict):
     client_legal_name: Annotated[Short, AfterValidator(_round_trips), AfterValidator(_visible)]
     notice_email: Email
     contact_first_name: Optional[Person] = None
-    sow_number: Optional[Annotated[str, StringConstraints(min_length=1, max_length=60), AfterValidator(_printable)]] = None
+    sow_number: Optional[Annotated[str, StringConstraints(min_length=1, max_length=60), AfterValidator(_printable),
+                                   AfterValidator(_visible), AfterValidator(_order_number)]] = None
     sow_title: Optional[Short] = None
 
 

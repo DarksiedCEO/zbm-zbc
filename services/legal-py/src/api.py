@@ -50,7 +50,7 @@ from intelligences import registry
 from intelligences.i03_acceptance import forbidden_keys
 from ledger import HttpLedgerClient, Recorder, UnconfiguredLedgerClient
 from ports import Ports
-from service import JOBS, LegalService, Seeds
+from service import AUDIT_SOWS, JOBS, SOW_DOCS, LegalService, Seeds
 from store import BlobStore, RecordLog, StoreReadError
 from textguard import ip_fields, ip_in
 
@@ -540,11 +540,12 @@ def create_app(service: LegalService, settings: config_mod.Settings) -> FastAPI:
         return svc.get_acceptance(_id(acceptance_id, LG_ID))
 
     @app.get("/legal/v1/clients/{client_id}/accepted-documents", dependencies=auth)
-    def accepted_documents(client_id: str, _: str = Depends(caller("audit_desk", "finance_31"))) -> dict:
-        """Which MSA and which audit SOWs this client accepted (version, hash, price); no name, e-mail or address."""
+    def accepted_documents(client_id: str, who: str = Depends(caller("audit_desk", "finance_31"))) -> dict:
+        """Which MSA and which SOWs this client accepted (version, hash, order number, price); no name, e-mail or address.
+        Finance bills every kind of SOW and sees all of them; the audit desk sees the audit SOWs."""
         if not re.fullmatch(r"[A-Za-z0-9._-]{1,100}", client_id) or ip_in(client_id):
             raise Invalid("client id format")
-        return svc.accepted_documents(client_id)
+        return svc.accepted_documents(client_id, SOW_DOCS if who == "finance_31" else AUDIT_SOWS)
 
     @app.post("/legal/v1/envelopes", dependencies=auth)
     def envelope(_: str = Depends(andre("envelopes")), req: m.EnvelopeCreate = Depends(body(m.EnvelopeCreate))) -> dict:

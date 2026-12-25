@@ -1735,14 +1735,25 @@ class LegalService:
             return None
         return text if "." in text else f"{text}.00"
 
-    def accepted_documents(self, client_id: str) -> dict:
+    def _order_number(self, a: dict) -> Optional[str]:
+        """The order number of the link a SOW was accepted on; None when the link names none. Link data that is gone or
+        damaged is not "none" (red team P35): 503, or the same order is billed a second time."""
+        inv = self.client_invitations.get(a.get("invitation_id") or "")
+        display = self._json_blob(inv["display_sha256"]) if inv else {}
+        number = display.get("sow_number")
+        if not display or not (number is None or isinstance(number, str)):
+            raise Unavailable("ORDER_NUMBER_UNREADABLE: the stored data of an acceptance link cannot be read, so Legal cannot "
+                              "say which order an accepted SOW belongs to; restore it from the backup")
+        return number
+
+    def accepted_documents(self, client_id: str, sow_ids: tuple[str, ...] = AUDIT_SOWS) -> dict:
         """What the client accepted on the acceptance page and still counts as evidence: the latest ZBM MSA and every
-        audit SOW, newest first. ``in_force`` says whether the version still is."""
+        SOW of ``sow_ids``, newest first. ``in_force`` says whether the version still is."""
         party = f"client:{client_id}"
         with self.lock:
             msas, sows = [], []
             for a in self.acceptances.values():
-                if a.get("party_ref") != party or a.get("doc_id") not in ("client_msa",) + AUDIT_SOWS \
+                if a.get("party_ref") != party or a.get("doc_id") not in ("client_msa", *sow_ids) \
                         or not self._acceptance_sufficient(a):
                     continue
                 v = self.doc_versions.get(f"{a['doc_id']}@{a['version']}")
@@ -1753,10 +1764,8 @@ class LegalService:
                 if a["doc_id"] == "client_msa":
                     msas.append(out)
                     continue
-                inv = self.client_invitations.get(a.get("invitation_id") or "") or {}
-                number = self._json_blob(inv.get("display_sha256")).get("sow_number")
                 cited = self._fill_variable(v, "msa_version")
-                sows.append({**out, "sow_number": number if isinstance(number, str) else None,
+                sows.append({**out, "sow_number": self._order_number(a),
                              "price": self._sow_price(v), "currency": "USD",
                              "msa_version": None if cited == self.UNREADABLE else cited})
 

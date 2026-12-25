@@ -3,6 +3,7 @@ hash, order number and price. Only for ``audit_desk`` and Finance; nothing perso
 
 from __future__ import annotations
 
+import json
 import re
 
 import pytest
@@ -116,6 +117,79 @@ def test_an_acceptance_that_no_longer_counts_as_evidence_is_not_listed(hr):
     for a in hr.svc.acceptances.values():
         a["evidence_sufficient"] = False
     assert read(hr) == {"client_id": "acme-1", "msa": None, "sows": [], "rules_pinned": True}
+
+
+def lose(h, how):
+    inv = next(i for i in h.svc.client_invitations.values() if i["acceptance_ids"])
+    if how == "gone":
+        h.svc.blobs._mem.pop(inv["display_sha256"])
+    elif how == "no link":
+        del h.svc.client_invitations[inv["invitation_id"]]
+    else:
+        h.svc.blobs._mem[inv["display_sha256"]] = how
+
+
+@pytest.mark.parametrize("who", ["audit_desk", "finance_31"])
+@pytest.mark.parametrize("how", ["gone", "no link", b"XX not json", b"[]", b"{}", b'{"sow_number": 7}'])
+def test_an_order_number_that_cannot_be_read_is_503_and_never_none(hr, how, who):
+    """Red team P35 (order_number_lost.py): null looked like "no number", and Finance billed the order a second time."""
+    take(hr, docs_of(msa(hr), sow_fill(hr)), sow_number="AJ-7")
+    lose(hr, how)
+    out = read(hr, caller=who, code=503)
+    assert out["detail"].startswith("ORDER_NUMBER_UNREADABLE") and "sows" not in out and "AJ-7" not in str(out)
+
+
+def test_a_damaged_file_on_the_disk_is_503(tmp_path):
+    x = Harness(data_dir=str(tmp_path / "d"))
+    x.approve_rules()
+    determine_cq19(x)
+    take(x, docs_of(msa(x), sow_fill(x)))
+    sha = next(iter(x.svc.client_invitations.values()))["display_sha256"]
+    (tmp_path / "d" / "blobs" / sha).write_bytes(b"XX")
+    read(x, caller="finance_31", code=503)
+
+
+def test_a_link_that_names_no_number_reads_none(hr):
+    take(hr, docs_of(msa(hr), sow_fill(hr)))
+    lose(hr, b'{"client_legal_name": "Acme LLC"}')                               # readable, and it holds none
+    assert read(hr)["sows"][0]["sow_number"] is None
+
+
+def test_finance_sees_every_kind_of_sow_and_the_audit_desk_only_its_own(hr):
+    m = msa(hr)
+    take(hr, docs_of(m, sow_fill(hr, fee="750.00", doc_id="sow_revenue_recovery")), sow_number="AJ-1")
+    desk = read(hr)
+    hr.clock.advance(minutes=1)
+    take(hr, docs_of(sow_fill(hr, fee="2500.00", doc_id="sow")), sow_number="W-9")
+    assert read(hr) == desk
+    out = read(hr, caller="finance_31")
+    assert [(s["doc_id"], s["sow_number"], s["price"], s["in_force"]) for s in out["sows"]] == \
+        [("sow", "W-9", "2500.00", True), ("sow_revenue_recovery", "AJ-1", "750.00", True)]
+    assert out["sows"][1:] == desk["sows"] and out["msa"] == desk["msa"]
+    other = next(i for i in hr.svc.client_invitations.values() if i["documents"][0]["doc_id"] == "sow")
+    hr.svc.blobs._mem.pop(other["display_sha256"])
+    assert read(hr) == desk                                                     # what the desk does not see cannot stop it
+    read(hr, caller="finance_31", code=503)
+
+
+@pytest.mark.parametrize("number", ["AJ\u200b-7", "\u202eAJ-7", "AJ-7\u2069", "AJ\u00ad-7", " AJ-7", "AJ-7 ", "\u00a0AJ-7",
+                                    "AJ-7\u3000", "\u2007AJ-7", "\u2800AJ-7", "\u3164", "---"])
+def test_a_new_order_number_with_hidden_characters_or_outer_spaces_is_refused(hr, number):
+    docs = docs_of(msa(hr), sow_fill(hr))
+    invite(hr, docs, display={**DISPLAY, "sow_number": number}, code=422)
+    assert not hr.svc.client_invitations
+
+
+@pytest.mark.parametrize("number", ["AJ-0123456789AB", "SOW 2026 / 001", "Auftrag \u00c4-7", "7"])
+def test_an_ordinary_order_number_is_taken_as_written(hr, number):
+    take(hr, docs_of(msa(hr), sow_fill(hr)), sow_number=number)
+    assert read(hr)["sows"][0]["sow_number"] == number
+
+
+def test_an_order_number_recorded_before_the_rule_stays_readable(hr):
+    take(hr, docs_of(msa(hr), sow_fill(hr)))
+    lose(hr, json.dumps({**DISPLAY, "sow_number": " AJ\u200b-7 "}).encode())
+    assert read(hr)["sows"][0]["sow_number"] == " AJ\u200b-7 "
 
 
 def test_who_may_read_it(hr):
