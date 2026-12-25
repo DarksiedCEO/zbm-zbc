@@ -23,6 +23,7 @@ from links import ReportLinks
 from ports import Neighbours, No, Silent
 from settings import Settings
 from store import DataDirLock, RecordLog
+from ways_out import act, way
 from worker import SOW_OF, Worker
 
 MAX_OPEN = 20
@@ -74,7 +75,16 @@ class AuditDesk:
 
     # ---- orders
     def take(self, order: Any) -> str:
-        """The same order again is the same job. Returns the job id."""
+        """The same order again is the same job, also after its end: ``view`` says in which state it is. Returns the job
+        id."""
+        try:
+            return self._take(order)
+        except Refused as no:
+            if no.reason != "ORDER_FORM":  # an order somebody meant: Andre hears how many, and why
+                self.worker.refused[no.reason] = self.worker.refused.get(no.reason, 0) + 1
+            raise
+
+    def _take(self, order: Any) -> str:
         clean = self._order(order)
         job = "aj-" + hashlib.sha256(clean["order_id"].encode()).hexdigest()[:32]
         with self.journal.lock:
@@ -82,7 +92,8 @@ class AuditDesk:
             known = self.book.jobs.get(job)
             if known:
                 kept = self._kept_order(known)
-                if kept is not None and kept != clean:
+                same = (known.client, known.product) == (clean["client_id"], clean["product"])
+                if not same or (kept is not None and kept != clean):
                     raise Refused("ORDER_ID_USED")
                 return job
             open_ = [j for j in list(self.book.jobs.values()) if j.open]
@@ -206,7 +217,7 @@ class AuditDesk:
                     raise Refused("REJECTED_TWICE")
             if what == "continue" and (type(hold) is not int or j.hold is None or hold != j.hold_no):
                 raise Refused("ANOTHER_HOLD")
-            if what == "stop" and j.state == st.REFUND_DUE and reason == "NO_REASON_GIVEN":
+            if what == "stop" and j.state in (st.REFUND_DUE, st.CLOSING) and reason == "NO_REASON_GIVEN":
                 raise Refused("REASON_NEEDED")
             if what != "continue" and j.act and j.act.what == "stop":
                 raise Refused("ALREADY_STOPPED")
@@ -283,6 +294,9 @@ class AuditDesk:
     def view(self, job: str) -> dict:
         """What a screen shows: codes and numbers, nothing private."""
         j = self._job(job)
+        causes = [] if j.at_rest else list(self.worker.waits.get(j.id, []))
+        if j.hold:
+            causes.insert(0, j.hold)
         return {
             "job": j.id,
             "state": j.state,
@@ -294,6 +308,8 @@ class AuditDesk:
             "finding": j.finding,
             "next_act": j.acts + 1,
             "waits_for": [] if j.at_rest else list(self.worker.waits.get(j.id, [])),
+            "ways_out": {c: {"needs": way(c).needs, "looks_again": way(c).again} for c in causes},
+            "ends_with": act(j.state, j.finding is not None),
             "report_sha256": j.report_sha,
             "address_corrected": j.addresses,
         }
@@ -304,6 +320,7 @@ class AuditDesk:
             or ("LOG_WRITE_FAULT" if self.log.fault else None)
             or ("NOT_CHECKED_YET" if not self.journal.checked else None)
             or ("CLOCK_UNSURE" if not self.worker.time.sure else None)
+            or self.worker.standing()
         )
         return {
             "ok": why is None and not self.worker.errors,

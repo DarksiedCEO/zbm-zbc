@@ -30,6 +30,7 @@ MOVES = (
     | {
         ("CLOSING", "CLOSED_UNPAID"),
         ("CLOSING", "REFUND_DUE"),
+        ("CLOSING", "CLOSED_BY_ANDRE"),  # condition G4: his way out when nobody ever answers
         ("REFUND_DUE", "REFUNDED"),
         ("REFUND_DUE", "CLOSED_BY_ANDRE"),
         ("DELIVERED", "DONE"),

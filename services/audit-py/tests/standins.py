@@ -173,7 +173,8 @@ class World:
             "msa_version": "5.0",
             **more,
         }
-        self.docs[j.client] = {"client_id": j.client, "rules_pinned": True, "msa": dict(MSA), "sows": [sow]}
+        others = [s for s in self.docs.get(j.client, {}).get("sows", []) if s["sow_number"] != sow["sow_number"]]
+        self.docs[j.client] = {"client_id": j.client, "rules_pinned": True, "msa": dict(MSA), "sows": [*others, sow]}
 
     def invoice(self, desk, job):
         return self.invoices[desk.book.jobs[job].invoice]
@@ -291,6 +292,13 @@ def page(text: str) -> bytes:
         '<!doctype html>\n<html lang="en"><head><meta charset="utf-8"><title>Audit</title><style>p{color:#111}</style>'
     )
     return f"{head}</head><body><main><p>{text}</p></main></body></html>\n".encode()
+
+
+def connection(w, client) -> dict:
+    """As detection's ``status``: false with a reason, and only one reason means that there is no connection."""
+    on = w.connected.get(client, False)
+    reason = None if on is True else on if isinstance(on, str) else "NOT_CONNECTED"
+    return {"client_id": client, "connected": on is True, "reason": reason}
 
 
 def door(desk, token) -> str:
@@ -468,9 +476,7 @@ class FinanceS(_S):
 
 class DetectionS(_S):
     def status(self, client):
-        return self.w.step(
-            "detection.status", lambda: {"client_id": client, "connected": self.w.connected.get(client, False)}
-        )
+        return self.w.step("detection.status", lambda: connection(self.w, client))
 
     def sync(self, client):
         def effect():
@@ -506,9 +512,7 @@ class OrchestratorS(_S):
 
 class SeoS(_S):
     def domain(self, client):
-        return self.w.step(
-            "seo.domain", lambda: {"client_id": client, "connected": self.w.connected.get(client, False)}
-        )
+        return self.w.step("seo.domain", lambda: connection(self.w, client))
 
     def audit(self, request_id, client):
         def effect():

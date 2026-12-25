@@ -664,7 +664,7 @@ def test_an_error_nobody_expected_in_one_job_does_not_stop_the_other(w):
     assert not desk.health()["ok"] and desk.health()["errors"] == {a: "ZeroDivisionError"}
     desk.near.legal.accepted = real
     w.clock.advance(hours=2)
-    run(w, desk)
+    desk.tick()
     assert desk.book.jobs[a].state == "CLEARANCE" and desk.health()["ok"]
 
 

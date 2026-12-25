@@ -6,7 +6,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from ports import NewTry, No, NotYet, Result, Silent
+from ports import NewTry, No, NotYet, Result, Silent, code
 
 
 def _text(body: Any, *names: str) -> list[str]:
@@ -19,10 +19,15 @@ def _text(body: Any, *names: str) -> list[str]:
 
 
 def _connected(body: Any, client: str) -> bool:
+    """detection answers ``connected: false`` for every trouble it has, with a reason. Only NOT_CONNECTED means that
+    there
+    is no connection; any other reason means that it cannot tell."""
     if _text(body, "client_id") != [client]:
         raise No("WRONG_CLIENT")
     if not isinstance(body.get("connected"), bool):
         raise Silent("UNREADABLE")
+    if not body["connected"] and body.get("reason") != "NOT_CONNECTED":
+        raise Silent(code(body.get("reason")))
     return body["connected"]
 
 

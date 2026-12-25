@@ -180,7 +180,8 @@ TABLE: dict[str, dict[str, Outcome]] = {
         EV_SILENT: _SILENT,
     },
     CLOSING: {
-        **dict.fromkeys((EV_STOP, EV_CANCEL, EV_CANCEL_PAID), _ALREADY),
+        EV_STOP: Move(CLOSED_BY_ANDRE),  # he takes it on himself; the invoice is still watched
+        **dict.fromkeys((EV_CANCEL, EV_CANCEL_PAID), _ALREADY),
         EV_STOP_PAID: Move(REFUND_DUE),
         EV_REJECT: _NOT_HERE,
         EV_ADDRESS: _NOT_HERE,

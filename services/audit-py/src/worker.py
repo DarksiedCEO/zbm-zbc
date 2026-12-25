@@ -35,8 +35,13 @@ WITH_INVOICE = (st.PAYMENT, st.AUDIT, st.DOCUMENT, st.RELEASE, st.DELIVERY, st.D
 ASKS_ALLOW = (st.ACCESS, st.INVOICE, st.PAYMENT, st.AUDIT, st.DOCUMENT, st.RELEASE, st.DELIVERY, st.REFUND_DUE)
 REMIND = {st.CONTRACT: (3, 7), st.ACCESS: (1, 3, 7)}
 PAID_FOR = (st.AUDIT, st.DOCUMENT, st.RELEASE, st.DELIVERY)  # these go on only while Finance says yes
-FROM_FINANCE = ("MONEY_UNCLEAR", "INVOICE_CHANGED")  # found while the money was read, not in the step
+# found at a gate, not in the step: these holds end before the step begins
+FROM_GATES = ("MONEY_UNCLEAR", "INVOICE_CHANGED", "ACCEPTANCE_GONE", "ACCEPTANCE_CHANGED")
+QUESTION = timedelta(hours=1)  # a new question to Compliance at most this often
+QUESTION_REPEATS = timedelta(minutes=15)  # Compliance knows a request id for so long
 RUNS_A_DAY = 3
+NOTHING_LANDS = 90 * 60  # seconds: the beat is hourly
+WORKER_STANDS = 10 * 60  # longer than the longest call
 DRAFT_ON_ITS_WAY = timedelta(hours=1)  # a call whose answer was lost may still arrive there
 DOC_REF = ("doc_id", "version", "doc_sha256", "acceptance_id")
 MAIL_KEY_LIFE = timedelta(hours=23)
@@ -61,6 +66,9 @@ class Worker:
         self.journal, self.book, self.near, self.killed = journal, book, near, killed
         self.time, self.links, self.set = journal.time, links, settings
         self._tidied: float | None = None
+        self.started = self.ticked = self.time.counted()
+        self.busy: float | None = None  # since when a tick is running
+        self.refused: dict[str, int] = {}  # orders refused since the last record, by reason
         self._strange: dict[str, float] = {}  # a folder no job knows -> when it was first seen
         self.next_look: dict[str, float] = {}  # ``counted()`` seconds, not a time of day
         self._misses: dict[str, int] = {}
@@ -159,6 +167,9 @@ class Worker:
     def _judge(self, j: Job) -> bool:
         if j.state == st.DELIVERED and _since(self.now(), j.since) >= self.set.keep:
             self._delete_what_is_over(j)  # before anybody is asked: a silent Finance does not keep a client's address
+            if j.wiped:
+                self._move(j, st.DONE, st.EV_YES, "LAST_DAY")
+                return True
         for event, why in self._events(j):
             o = st.outcome(j.state, event)
             if isinstance(o, st.Move):
@@ -237,6 +248,12 @@ class Worker:
             if j.state == st.REFUND_DUE:
                 self._advise_refund(j, allowed)
                 return
+        if j.state == st.DELIVERY:
+            try:
+                self._acceptance_stands(j)
+            except No as n:
+                yield st.EV_CANNOT, n.code
+                return
         if self._too_late(j):
             yield st.EV_DEADLINE, "DEADLINE"
         self._lift_before_step(j)
@@ -263,7 +280,7 @@ class Worker:
         """The gates above say yes again: a hold of theirs ends before anything goes out. A hold of the step itself,
         or of a silent provider, ends in the step."""
         own = st.outcome(j.state, st.EV_CANNOT)
-        steps_own = isinstance(own, st.Hold) and own.code == j.hold and j.hold_detail not in FROM_FINANCE
+        steps_own = isinstance(own, st.Hold) and own.code == j.hold and j.hold_detail not in FROM_GATES
         if j.hold and j.hold != "PROVIDER_SILENT" and not steps_own:
             self.write("lifted", j)
 
@@ -452,7 +469,8 @@ class Worker:
         self._saved(j, j.order_sha, "order")
         return st.EV_YES, "ORDER_IS_VALID"
 
-    def _step_contract(self, j: Job) -> Found | None:
+    def _accepted(self, j: Job) -> tuple[Any, list[dict]]:
+        """What Legal says now: the client's MSA, and the SOWs of this order."""
         a = self._ask(
             j, "legal", lambda: _form(self.near.legal.accepted(j.client), client_id=str, sows=list, rules_pinned=bool)
         )
@@ -463,10 +481,28 @@ class Worker:
             raise _named(Silent("RULES_NOT_PINNED"), "legal")
         msa = a.get("msa")
         sows = [s for s in a["sows"] if isinstance(s, dict) and s.get("sow_number") == sow_number(j.id)]
+        return msa, sows
+
+    def _acceptance_stands(self, j: Job) -> None:
+        """Right before the delivery. A document that was retired since does not matter: it was in force when the client
+        accepted it and paid. An acceptance that is missing, changed or no longer evidence does."""
+        msa, sows = self._accepted(j)
+        same = [s for s in sows if s.get("acceptance_id") == j.legal_ref["acceptance_id"]]
+        if not isinstance(msa, dict) or len(same) != 1:
+            raise No("ACCEPTANCE_GONE")
+        if any(same[0].get(k) != j.legal_ref[k] for k in DOC_REF):
+            raise No("ACCEPTANCE_CHANGED")
+
+    def _step_contract(self, j: Job) -> Found | None:
+        msa, sows = self._accepted(j)
         if not msa or not sows:
             self._alert(j, "CONTRACT_IS_AWAITED")
             self._remind(j)
             return None
+        return self._fits(j, msa, sows)
+
+    def _fits(self, j: Job, msa: Any, sows: list[dict]) -> Found:
+        """The acceptance is in force and is this very order: product, price, currency, and the MSA it belongs to."""
         live = [s for s in sows if s.get("in_force") is True]
         if not live or not isinstance(msa, dict) or msa.get("in_force") is not True:
             raise No("NOT_IN_FORCE")
@@ -483,19 +519,30 @@ class Worker:
         return st.EV_YES, "ACCEPTED"
 
     def _step_clearance(self, j: Job) -> Found:
-        """Asked for once on the record, then with the same id at every look: Compliance judges a repeat afresh."""
-
-        def ask(b: Any) -> Any:
-            return self.near.compliance.request(f"{j.id}:{j.key('activation')}", j.client, b)
+        """Each question has its own request id: a new one after an hour or after ``continue``, the old one only while
+        the answer to the same question may have been lost. What decides is the read, never the answer to a request."""
 
         def facts() -> dict:
             return {**self._saved(j, j.order_sha, "order")["facts"], "legal_documents": [j.msa_ref]}
 
-        was = j.calls.get(j.key("activation"))
-        c = self._call(j, "activation", "compliance", ask, lambda a: {}, facts)
-        if was and was.answer == "yes":
-            self._ask(j, "compliance", lambda: ask(self._saved(j, c.request)))
-        return (st.EV_YES, "ALLOW") if self._allowed(j) else (st.EV_CANNOT, "NOT_ALLOWED")
+        asked = [(k, c) for k, c in j.calls.items() if k.startswith(j.key("activation"))]
+        age = _since(self.now(), asked[-1][1].at) if asked else None
+        repeat = asked and asked[-1][1].answer is None and age < QUESTION_REPEATS
+        why = "NOT_ALLOWED"
+        if j.asked_again:
+            self.write("again", j, still=self._same_words(j))
+            raise LookAgain()
+        if repeat or age is None or age >= QUESTION or asked[-1][1].answer is None:
+            name = f"activation{len(asked) - 1 if repeat else len(asked)}"
+
+            def ask(b: Any) -> Any:
+                return self.near.compliance.request(f"{j.id}:{j.key(name)}", j.client, b)
+
+            try:
+                self._call(j, name, "compliance", ask, lambda a: {}, facts)
+            except No as n:
+                why = n.code
+        return (st.EV_YES, "ALLOW") if self._allowed(j) else (st.EV_CANNOT, why)
 
     def _step_access(self, j: Job) -> Found | None:
         if self._ask(j, "audit", lambda: self.near.audits[j.product].check_access(j.client)):
@@ -528,6 +575,12 @@ class Worker:
         )
 
     def _step_invoice(self, j: Job) -> Found | None:
+        drafted = j.calls.get(j.key("invoice"))
+        if not (drafted and drafted.answer == "yes"):  # accepted once is not enough: nothing is billed on less
+            msa, sows = self._accepted(j)
+            if not msa or not sows:
+                raise No("CONTRACT_GONE")
+            self._fits(j, msa, sows)
         self._draft(j)
         s = self._status(j)
         order = self._saved(j, j.order_sha, "order")
@@ -688,15 +741,11 @@ class Worker:
     def _step_delivered(self, j: Job) -> Found | None:
         if not self._access_gone(j) or not j.trimmed:
             return None
-        if j.wiped:
-            return st.EV_YES, "LAST_DAY"
         return (st.EV_YES, "KEEPING_TIME_OVER") if self._settled(j) else None
 
     def _step_closing(self, j: Job) -> Found | None:
-        for k, c in list(j.calls.items()):
-            if k.startswith(st.INVOICE + ":") and (c.answer is None or (c.answer == "no" and c.facts.get("unsure"))):
-                if not self._was_drafted(j, k):
-                    return None
+        if not self._drafts_known(j):
+            return None
         if j.invoice:
             s = self._status(j)
             if _on_its_way(s):
@@ -708,6 +757,13 @@ class Worker:
             if s["state"] != "none":
                 return None
         return (st.EV_YES, "NO_MONEY_CAN_ARRIVE") if self._access_gone(j) else None
+
+    def _drafts_known(self, j: Job) -> bool:
+        for k, c in list(j.calls.items()):
+            if k.startswith(st.INVOICE + ":") and (c.answer is None or (c.answer == "no" and c.facts.get("unsure"))):
+                if not self._was_drafted(j, k):
+                    return False
+        return True
 
     def _was_drafted(self, j: Job, key: str) -> bool:
         """The answer to a draft was lost: asks whether there is an invoice. Never by drafting again, which could
@@ -740,8 +796,10 @@ class Worker:
         return s["dispute"] == "none" and s["state"] not in ("disputed", "extra", "unclear")
 
     def _access_gone(self, j: Job) -> bool:
-        """An open job of the same client still needs the access."""
-        if any(o.open and o.client == j.client and o.id != j.id for o in list(self.book.jobs.values())):
+        """The duty hangs on the client's store or site, so on the product too. Only an open job that reads the same one
+        postpones it, and then takes it over."""
+        mine = (j.client, j.product)
+        if any(o.open and (o.client, o.product) == mine and o.id != j.id for o in list(self.book.jobs.values())):
             return True
         if self._ask(j, "audit", lambda: self.near.audits[j.product].access_gone(j.client)):
             return True
@@ -795,10 +853,10 @@ class Worker:
                 self._delete_what_is_over(j)
             if j.finding:
                 self._alert(j, "MONEY_MOVED_AFTER_THE_END")
-            settled = True
+            settled = self._drafts_known(j)  # Andre may have closed the job before Finance knew
             last_day = over and _since(self.now(), j.money_moved or j.since) >= self.set.last
-            if not last_day and j.invoice and (j.money_seen or any(k.startswith(st.PAYMENT) for k in j.calls)):
-                settled = self._status(j).get("settled") is True  # a missing word is not a yes
+            if not last_day and j.invoice:
+                settled = self._status(j).get("settled") is True and settled  # a missing word is not a yes
             if over and self._access_gone(j) and (last_day or (settled and not j.finding)):
                 self._wipe(j)
                 self.write("at_rest", j)
@@ -812,6 +870,28 @@ class Worker:
         day = self.now().date().isoformat() if self.time.sure else None
         if code not in self.book.desk_alerts or self.book.desk_alerts[code] != day:
             self.journal.commit("desk_alert", {"code": code, "day": day})
+
+    def standing(self) -> str | None:
+        """Does anything move? Counted in memory, so it can be said when nothing can be written."""
+        now = self.time.counted()
+        landed = self.journal.landed if self.journal.landed is not None else self.started
+        if now - landed > NOTHING_LANDS:
+            return "NOTHING_LANDS"
+        if now - (self.ticked if self.busy is None else self.busy) > WORKER_STANDS:
+            return "WORKER_STANDS"
+        late = [now - due for job, due in list(self.next_look.items()) if not self.book.jobs[job].at_rest]
+        return "A_LOOK_IS_OVERDUE" if self.busy is None and late and max(late) > WORKER_STANDS else None
+
+    def _write_refused(self) -> None:
+        for reason, count in list(self.refused.items()):
+            try:
+                self._desk_alert("ORDERS_REFUSED")
+                self.journal.commit("orders_refused", {"reason": reason, "count": count})
+            except Unavailable:
+                return
+            self.refused[reason] -= count
+            if not self.refused[reason]:
+                del self.refused[reason]
 
     def _write_openings(self) -> None:
         for job_id in list(self.links.opened):
@@ -875,9 +955,17 @@ class Worker:
 
     def tick(self) -> int:
         """Looks at every job that is due. Returns how many looks were made."""
+        self.busy = self.time.counted()
+        try:
+            return self._tick()
+        finally:
+            self.busy, self.ticked = None, self.time.counted()
+
+    def _tick(self) -> int:
         looks = 0
         self._beat()
         self._tidy()
+        self._write_refused()
         self._write_openings()
         for job_id in list(self.book.jobs):
             for _ in range(40):

@@ -148,7 +148,7 @@ class Book:
         handler = getattr(self, f"_on_{rec['kind']}", None)
         if handler is None:
             raise BrokenLog("UNKNOWN_RECORD")
-        if rec["kind"] in ("format", "beat", "desk_alert"):
+        if rec["kind"] in ("format", "beat", "desk_alert", "orders_refused"):
             handler(d)
         elif rec["kind"] == "job_taken":
             j = Job(d["job"], d["order_id"], d["client"], d["product"], d["order_sha256"], at)
@@ -162,6 +162,8 @@ class Book:
     def _on_format(self, d: dict) -> None: ...
 
     def _on_beat(self, d: dict) -> None: ...
+
+    def _on_orders_refused(self, d: dict) -> None: ...
 
     def _on_job_taken(self) -> None: ...
 

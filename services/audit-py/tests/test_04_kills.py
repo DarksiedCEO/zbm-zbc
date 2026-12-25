@@ -259,9 +259,13 @@ def _start(w):
     raise AssertionError("does not start")
 
 
+# what health may honestly say in a life with a silent ledger and turns without a tick
+HONEST = ("NOT_CHECKED_YET", "WORKER_STANDS", "NOTHING_LANDS")
+
+
 def check(w, desk):
     health = desk.health()  # a start with a silent ledger is honest: it does nothing and says so
-    assert health["errors"] == {} and health["why"] in (None, "NOT_CHECKED_YET"), health
+    assert health["errors"] == {} and health["why"] in (None, *HONEST), health
     assert w.wrong == []
     open_ = [j.client for j in desk.book.jobs.values() if j.open]
     assert len(open_) == len(set(open_))
