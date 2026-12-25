@@ -213,3 +213,18 @@ def test_audit_desk_reaches_this_route_and_nothing_else(hr):
             assert a.status_code == (200 if own else 403), (method, r.path, a.status_code)
             seen += 1
     assert seen > 50
+
+
+@pytest.mark.parametrize("change", [{"sha256": "f" * 64}, {"entity": "zbc"}], ids=["another text", "another company"])
+def test_a_stored_version_that_is_not_what_he_accepted_is_not_listed(hr, change):
+    s = sow_fill(hr)
+    take(hr, docs_of(msa(hr), s))
+    v = hr.svc.doc_versions[f"sow_seo_audit@{s['version']}"]
+    v.update(change)
+    out = read(hr)
+    assert out["sows"] == [] and out["msa"] is not None
+
+
+def test_the_answer_says_when_the_rules_are_not_the_pinned_ones(hr):
+    hr.svc.rules_pinned = False
+    assert read(hr)["rules_pinned"] is False  # Finance takes no price from such an answer
