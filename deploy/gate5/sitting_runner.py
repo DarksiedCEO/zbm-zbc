@@ -6275,7 +6275,7 @@ def keep_doubt(run, name, facts, ev, data):
     """The doubt of a file that states a fatal fact. Returns (file name, what it says)."""
     said = guard_says(ev)
     try:
-        return write_doubt(run, name, {'kind': 'ASKED', 'facts': facts, 'why': 'THE_FILE_STATES_IT', 'guard_captured_at': canonical_instant(ev['captured_at']), 'the_file_says': said}, data), said
+        return write_doubt(run, name, {'kind': 'ASKED', 'facts': facts, 'why': 'the file states it', 'guard_captured_at': canonical_instant(ev['captured_at']), 'the_file_says': said}, data), said
     except (OSError, Refused) as e:
         raise refused_with(DOUBT_NOT_KEPT + why_not_kept(e), [{'facts': facts, 'the_file_says': said, 'look_at': [DOUBT_LOOK[x] for x in facts], 'how': 'the guard file says what must not be, and '
                                                                'the runner could not write that down, so it did not ask you anything. Change nothing on Railway. Contact the coordinator with this screen'}]) from None

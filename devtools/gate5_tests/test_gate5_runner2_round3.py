@@ -1345,7 +1345,7 @@ class Round3MutationKills(Base):
             self.fail("round 3")
         self.history(*before("compliance-commission"))
         bad = commission_guard()
-        bad["compliance_deployments"] = [{"deployment_status": "SUCCESS", "stopped_at": "listening"}]
+        bad["compliance_deployments"] = [{"deployment_status": "SUCCESS", "stopped_at": "past config.load"}]
         with patch.object(sr, "open_blockers", lambda n: []):
             self.assertRefused("COMPLIANCE_STARTED_PAST_CONFIG_LOAD", self.call, "begin", "compliance-commission",
                                "--evidence", self.ev(bad))

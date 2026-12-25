@@ -368,13 +368,13 @@ class GuardKeyNamesHalt(Exact, r4.Base):
             return self.call("begin", "secret-commit", "--evidence", self.ev(None, raw=text))
 
     @rs.types_the_phrase()
-    def test_single_quoted_fatal_fact_halts(self):
+    def test_a_guard_in_single_quotes_is_refused_whatever_it_says(self):
         self.at_secret_commit()
         text = str({"compliance_deployments": [{"deployment_status": "RUNNING", "stopped_at": "listener"}],
                     "compliance_variable_names": ["COMPLIANCE_LEGAL_TOKEN"], "railway_config_apply_used": True,
                     "captured_at": captured_at()})
-        self.assertExact("RAILWAY_CONFIG_APPLY_USED", self.begin_raw, text)
-        self.assertTrue(self.stopped())
+        self.assertExact("EVIDENCE_MALFORMED", self.begin_raw, text)
+        self.assertFalse(self.stopped())
 
     def test_any_quoting_or_case_of_a_key_is_seen(self):
         """Such a key says which file this is; nothing in damaged text is judged (round 26)."""

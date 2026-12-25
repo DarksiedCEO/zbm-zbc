@@ -2252,8 +2252,6 @@ WITHOUT = {
     'sitting_runner.ORDERS': [((), 'set', 0), ((), 'set', 1), ((), 'set', 2), ((), 'set', 3), ((), 'set', 4)],
     'sitting_runner.OUR_FILES': [((), 'dict', 0), ((), 'dict', 1), ((), 'dict', 2), ((), 'dict', 3)],
     'sitting_runner.OWNER_ORDER': [((), 'tuple', 0), ((), 'tuple', 1), ((), 'tuple', 2), ((), 'tuple', 3), ((), 'tuple', 4)],
-    'sitting_runner.QUOTED': [((), 'dict', 0), ((), 'dict', 1)],
-    'sitting_runner.REGISTRY_DAMAGE': [((), 'tuple', 0), ((), 'tuple', 1), ((), 'tuple', 2), ((), 'tuple', 3), ((), 'tuple', 4), ((), 'tuple', 5), ((), 'tuple', 6), ((), 'tuple', 7), ((), 'tuple', 8), ((), 'tuple', 9), ((), 'tuple', 10), ((), 'tuple', 11), ((), 'tuple', 12), ((), 'tuple', 13), ((), 'tuple', 14)],
     'sitting_runner.STOP_EXIT': [((), 'dict', 0), ((), 'dict', 1)],
     'sitting_runner._CORE': [((), 'tuple', 0), ((), 'tuple', 1), ((), 'tuple', 2), ((), 'tuple', 3), ((), 'tuple', 4), ((), 'tuple', 5), ((), 'tuple', 6), ((), 'tuple', 7)],
     'sitting_runner._IN_WORK': [((), 'dict', 0), ((), 'dict', 1), ((), 'dict', 2), ((), 'dict', 3)],

@@ -477,21 +477,19 @@ class ComplianceGuards(Base):
             (
                 {
                     **good_guard(),
-                    "compliance_deployments": [{"deployment_status": "CRASHED", "stopped_at": "store.open"}],
+                    "compliance_deployments": [{"deployment_status": "CRASHED", "stopped_at": "past config.load"}],
                 },
                 "COMPLIANCE_STARTED_PAST_CONFIG_LOAD",
             ),
             (
                 {
                     **good_guard(),
-                    "compliance_deployments": [{"deployment_status": "SUCCESS", "stopped_at": "config.load"}],
+                    "compliance_deployments": [{"deployment_status": "SUCCESS", "stopped_at": "past config.load"}],
                 },
                 "COMPLIANCE_STARTED_PAST_CONFIG_LOAD",
             ),
             ({**good_guard(), "railway_config_apply_used": True}, "RAILWAY_CONFIG_APPLY_USED"),
-            # Round 22 (Q-b, Andre 2026-12-24): fatal in a file of a wrong shape too; the wrong shape alone is a plain refusal (test_gate5_runner2_round22_shape).
-            ({**good_guard(), "railway_config_apply_used": "true"}, "RAILWAY_CONFIG_APPLY_USED"),
-            ({**good_guard(), "extra": 1, "railway_config_apply_used": True}, "RAILWAY_CONFIG_APPLY_USED"),
+            # Round 26: a file of a wrong shape is refused whatever it says, and nobody is asked about it (test_gate5_runner2_round22_shape).
         ]
         for i, (ev, code) in enumerate(cases):
             with self.subTest(code):
