@@ -107,3 +107,10 @@ def test_the_table_is_perls():
         pytest.skip("this Perl has no Unicode data of that version")
     flat = [int(x) for x in out.stdout.split("\n")[1].split(",")]
     assert T.IGNORABLE == tuple((a, b - 1) for a, b in zip(flat[::2], flat[1::2]))
+
+
+def test_a_long_text_is_really_cut_and_not_only_said_to_be():
+    """A planted fault that kept the whole text and still said "[shortened]" went unseen."""
+    assert T.quoted("a" * 40) == '"' + "a" * 40 + '"'
+    assert T.quoted("a" * 40 + "PAY NOW") == '"' + "a" * 40 + ' [shortened]"'
+    assert T.shown("abcdef", 3) == "abc [shortened]"

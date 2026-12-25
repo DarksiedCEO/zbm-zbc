@@ -173,6 +173,26 @@ def test_a_report_that_does_not_match_its_hash_is_never_shown(sha):
     assert get(app).status == 503
 
 
+CSP = ("default-src 'none'; style-src 'sha256-" + "A" * 43 + "='; base-uri 'none'; form-action 'none'").encode()
+
+
+def _with_policy(policy: bytes) -> bytes:
+    return HTML.replace(b"<title>", b'<meta http-equiv="Content-Security-Policy" content="' + policy + b'"><title>')
+
+
+@pytest.mark.parametrize("strict, loose", [
+    (b"default-src 'none'", b"default-src *"), (b"base-uri 'none'", b"base-uri *"),
+    (b"form-action 'none'", b"form-action *"), (b"'sha256-", b"'unsafe-inline' 'sha256-"),
+    (b"form-action 'none'", b"form-action 'none'; img-src *")])
+def test_a_page_with_a_looser_policy_of_its_own_is_never_shown(strict, loose):
+    app, desk, *_ = rig()
+    desk.answers[LINK] = _with_policy(CSP)
+    assert get(app).status == 200                       # ours passes, so it is the looser word that is refused
+    app, desk, *_ = rig()
+    desk.answers[LINK] = _with_policy(CSP.replace(strict, loose))
+    assert strict in CSP and get(app).status == 503
+
+
 def test_words_in_the_report_that_look_like_tags_do_not_block_it():
     app, desk, *_ = rig()
     desk.answers[LINK] = HTML.replace(b"Two", b"&lt;script&gt; http-equiv=refresh &lt;style&gt; Two")
