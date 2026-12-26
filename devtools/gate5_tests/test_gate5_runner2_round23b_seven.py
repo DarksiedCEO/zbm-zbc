@@ -109,7 +109,8 @@ class EveryRow(Base):
                     short = {**guard, "compliance_deployments": [newest] * rows}
                     got, more = self.more("begin", step, "--evidence", self.ev(short), "--production-export", self.ev(export))
                     self.assertEqual(got, "GUARD_HAS_FEWER_ROWS_THAN_COMPLIANCE_HAS_DEPLOYMENTS:%d_OF_%d" % (rows, n))
-                    self.assertEqual({x["compliance_deployment"] for x in more[:-1]}, self.known(export))
+                    rows_named = [x for x in more[:-1] if "before_anything_else" not in x]  # round 29: the first line of the begin with the one-shot staged
+                    self.assertEqual({x["compliance_deployment"] for x in rows_named}, self.known(export))
                     self.assertIn("REMOVED", more[-1]["how"])
                     self.assertEqual((self.state()[1], step in {r["step"] for r in self.chain()}), (False, False))
                 gone = {"deployment_status": "REMOVED", "stopped_at": "config.load"}  # one that Railway does not list any more

@@ -141,7 +141,7 @@ class OneJudgement(unittest.TestCase):
                     if isinstance(n, ast.Call) and getattr(n.func, "id", "") in ("not_older", "runs_now", "judge_deployments", "known_before"):
                         got.setdefault(n.func.id, set()).add(f.name)
         # commission_export_check asks it of the Ledger alone, before the one-shot: the other services need not run yet, so judge_deployments does not fit.
-        self.assertEqual(got, {"not_older": {"deployment_rule", "judge_deployments"}, "runs_now": {"judge_deployments", "runs_the_plan", "commission_export_check"},
+        self.assertEqual(got, {"not_older": {"deployment_rule", "judge_deployments"}, "runs_now": {"judge_deployments", "runs_the_plan", "commission_export_check", "the_four_run"},
                                "judge_deployments": {"verify_facts", "since_sitting1"}, "known_before": {"verify_facts", "since_sitting1", "_begin", "deployed_by_nobody", "export_first"}})  # _begin: how many deployments of Compliance the run knows (round 23, N15)
         # Round 28: export_first asks only at which place of the run Compliance stands. deployed_by_nobody asks who made a new deployment, never whether it is older, gone or running: it refuses nothing and lets nothing pass,
         # its answer is a question to a person, asked after verify_facts has judged the same file (round28_witness.MadeByNobody.test_the_rule_comes_before_the_question).

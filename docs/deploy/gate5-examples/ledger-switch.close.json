@@ -22,6 +22,7 @@
   "PORT",
   "RAILWAY_RUN_UID"
  ],
+ "ledger_deployment_status": "SUCCESS",
  "readback_matches_frozen_plan": true,
  "staged_services": [
   "compliance",

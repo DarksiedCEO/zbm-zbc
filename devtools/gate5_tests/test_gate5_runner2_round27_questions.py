@@ -193,7 +193,7 @@ class OneQuestion(NoIsFollowed, unittest.TestCase):
 
     def test_mistyped_is_no_finding(self):
         """The right words in small letters: no record, and the same question comes again."""
-        run = types.SimpleNamespace(head_code=lambda: "0a1b2c3d")
+        run = types.SimpleNamespace(chain=[], head_code=lambda: "0a1b2c3d")
         with contextlib.redirect_stdout(io.StringIO()), patch.object(sr, "write_doubt", side_effect=AssertionError):
             self.assertEqual(str(self.refused(BY_HAND.lower() + " 0a1b2c3d", sr.nothing_by_hand, run, "routing", "ab")), "NOT_APPROVED")
             for near in ("SOMETHING WAS DONE BY HAND 0a1b2c3d", "NOTHING WAS DONE BY HANS 0a1b2c3d", "NOT NOTHING WAS DONE BY HAND 0a1b2c3d"):
@@ -201,7 +201,7 @@ class OneQuestion(NoIsFollowed, unittest.TestCase):
                     self.refused(near, sr.nothing_by_hand, run, "routing", "ab")
 
     def test_a_finding_that_cannot_be_written(self):
-        run = types.SimpleNamespace(head_code=lambda: "0a1b2c3d")
+        run = types.SimpleNamespace(chain=[], head_code=lambda: "0a1b2c3d")
         with contextlib.redirect_stdout(io.StringIO()), patch.object(sr, "write_doubt", side_effect=OSError(28, "x")):
             e = self.refused("no", sr.nothing_by_hand, run, "routing", "ab")
         self.assertEqual(str(e), FINDING)

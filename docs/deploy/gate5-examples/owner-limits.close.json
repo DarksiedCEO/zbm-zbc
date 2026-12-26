@@ -1,5 +1,6 @@
 {
  "captured_at": "2026-12-28T18:03:22.000000Z",
+ "ledger_deployment_status": "SUCCESS",
  "readback_matches_frozen_plan": true,
  "staged_services": [
   "finance",

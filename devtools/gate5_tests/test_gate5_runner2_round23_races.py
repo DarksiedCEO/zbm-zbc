@@ -251,7 +251,7 @@ class RedeployedWhileAsked(claim.Commands):
                     self.merge(now)
                     continue
                 self.assertIsNone(refused(self.call, "begin", "merge"))
-                rows = {n: {"source_repo": "DarksiedCEO/zbm-zbc", "source_branch": "production", **now[n], "captured_at": rs.captured_at()} for n in claim.FOUR}
+                rows = {n: {"source_repo": "DarksiedCEO/zbm-zbc", "source_branch": "production", "deployment_status": "SUCCESS", **now[n], "captured_at": rs.captured_at()} for n in claim.FOUR}
                 self.assertEqual(refused(self.close, "merge", claim.T.merge_evidence(rows)), want)
                 self.assertEqual((self.status_of("merge"), sr.status(self.run)["stopped"]), ("UNKNOWN", False))
 

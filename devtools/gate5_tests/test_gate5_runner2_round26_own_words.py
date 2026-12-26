@@ -60,7 +60,7 @@ MUST = {
     "init": ["Give --sitting1 letter for letter as the plan says"],
     "step_in_time": ["do not begin this step: it starts once per production"],
     "first_due_shown": ["set it on observer anew, commit and deploy observer before you close"],
-    "_begin": ["perform actions, then close with evidence"],
+    "_begin": ["BEFORE you type the phrase, nothing is begun yet|do not type the phrase, contact the coordinator", "perform actions, then close with evidence"],
     "confirm_custody": ["are not sure: do not go on to the writer, call the coordinator"],
     "confirm_decisions": ["is not sure: do not go on with the sitting and contact the coordinator"],
     "confirm_replaced": ["correct it from what Railway shows|change nothing on Railway and contact the coordinator"],

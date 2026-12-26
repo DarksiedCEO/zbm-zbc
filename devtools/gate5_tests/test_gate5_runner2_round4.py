@@ -125,9 +125,10 @@ class BeginHeadFault(Base):
         launches = []
         r = self.writer_begin(launches, ["sigterm"])
         self.assertIsInstance(r, sr.Refused)  # never an escaped Interrupted
-        self.assertIn("STEP_FAILED_STOPPED", str(r))
-        self.assertTrue(self.stopped())
-        self.assertTrue(self.stop_records())  # a chained STOP, not only the plain file
+        # Round 29 (rt-splitsecond R28-SPLIT-1): no record of the begin stood yet, so its head was taken back: nothing is begun, and the run is not stopped.
+        self.assertIn("INTERRUPTED_NOTHING_BEGUN", str(r))
+        self.assertFalse(self.stopped())
+        self.assertIsNone(self.status_of("secret-provision"))
         self.check_no_pass_path(launches)
 
 

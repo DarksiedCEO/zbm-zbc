@@ -146,9 +146,9 @@ GUARD_KEYS = frozenset({'compliance_deployments', 'compliance_variable_names', '
 # taken again at any time, so a slow step never strands the operator).
 STAGED_KEYS = frozenset({'staged_services', 'unrelated_staged_changes', 'readback_matches_frozen_plan', 'captured_at'})
 DEPLOYMENT_ROW = frozenset({'deployment_commit', 'image_sha256', 'deployment_id', 'deployment_created_at'})  # one deployment as Railway's page shows it
-REPOINT_FIELDS = DEPLOYMENT_ROW | {'source_repo', 'source_branch', 'branch_head_commit', 'before'}  # round 21: before = the row of the deployment that ran at the begin
+REPOINT_FIELDS = DEPLOYMENT_ROW | {'deployment_status', 'source_repo', 'source_branch', 'branch_head_commit', 'before'}  # round 21: before = the row of the deployment that ran at the begin
 READBACK_FIELDS = frozenset({'source_repo', 'source_branch', 'deployment_commit', 'image_sha256', 'deployment_id',
-                             'deployment_created_at', 'captured_at'})  # round 7: deployment_id, captured_at; round 19: when it was created
+                             'deployment_created_at', 'deployment_status', 'captured_at'})  # round 7: deployment_id, captured_at; round 19: when it was created; round 29: its status
 LEDGER_FIELDS = frozenset({'volume_id', 'volume_mount_path', 'ledger_log_path', 'variable_names',
                            'restart_policy_before', 'restart_policy_after', 'settings_changed'})
 # A pre-check finding that the store may already be dirty, or that the IaC was applied, ends the run.
@@ -526,7 +526,7 @@ STEPS = [
         'Read back per service: branch production, branch head and deployment commit 569b029, image digest unchanged; '
         'Ledger: same volume at /data, LEDGER_LOG_PATH as ledger-switch sets it, variable names, restart policy and all other '
         'settings unchanged; captured_at = the instant of this readback (after this begin, at most 30 minutes old); '
-        'record new rollback deployment IDs: per service deployment_id and deployment_created_at (round 19: Railway\'s own '
+        'record new rollback deployment IDs: per service deployment_id, deployment_status and deployment_created_at (round 19: Railway\'s own '
         'creation time; either the deployment the baseline export showed or a newer one)',
         'Per service also `before`: the deployment that ran when you read the file of this begin (id, creation time, commit, image digest), read on Railway once more, '
         'not copied from the file of the begin. Where it differs from that file, the close asks about it (round 21): a file copied '
@@ -621,19 +621,19 @@ STEPS = [
         'captured_at after this begin and at most 30 minutes old; the four ids must differ, an id recorded earlier '
         'for another service refuses, and each of the four that this commit staged must show a deployment id not '
         'recorded at any earlier step (READBACK_REPLAYED) nor shown by the begin export, created after this begin '
-        '(deployment_created_at, round 19); a service the commit did not touch shows the deployment seen last, or a newer one (it is '
+        '(deployment_created_at, round 19) and run (deployment_status); a service the commit did not touch shows the deployment seen last, or a newer one (it is '
         'named); the '
         'ids are recorded; zero staged changes remain'],
         'Do not discard: writes are durable. Reconcile names against writer-state.json; redeploy recorded rollback '
         'deployments if a build changed.', 'secret_commit', 'compliance_guard', 'writer_export'),
     step('compliance-commission', 'operator', ['secret-commit'], [
+        'First of all, while nothing is staged: the legacy Ledger runs production@569b029 with the committed compliance-py grant; redeploy its CURRENT '
+        'deployment only if the commit did not restart it (D06). Once the one-shot is staged, no Deploy and no Redeploy before the GO of this step',
         'Before begin, staged only (not committed): on Compliance, LEDGER_SERVICE_URL=' + pt.COMMISSION_LEDGER_URL
         + ' and start command = the exact compliance_README one-shot; begin refuses unless the staged readback shows '
         'both and nothing else, plus the Compliance guard (its rows as at secret-commit: exactly deployment_status and stopped_at). And, as its own file (--production-export, round 21), a fresh full production export, taken '
         'after the secret-commit PASS and right before or after the guard: both must show the same status and the same names of Compliance. Take it before '
         'you stage the one-shot, or list the staged name LEDGER_SERVICE_URL in stagedChanges (names only)',
-        'Legacy Ledger runs production@569b029 with the committed compliance-py grant; redeploy its CURRENT '
-        'deployment only if the commit did not restart it (D06)',
         'Compliance: press Deploy for the staged one-shot and URL: that commit starts it, once (restart NEVER). Do not press Redeploy or Restart, and deploy nothing a second time. Capture the COMMISSIONED_CLOSED output',
         'Then stage the start command back to none and press Deploy for that as well (D11). This new deployment runs the normal command and ends at config.load: that is right, the Legal URL comes at routing. Open it on '
         'Railway: ' + THE_PAGE + ': it must show none. That page shows what this deployment runs; the settings of the service do not. LEDGER_SERVICE_URL stays until ledger-switch',
@@ -652,7 +652,7 @@ STEPS = [
                                                                   'only this Deploy starts the owner image, routing repeats it',
         'Close evidence: staged services exactly ledger and compliance (captured_at), plus the names-only Compliance '
         'variable readback after the commit with its own compliance_names_captured_at; LEDGER_SERVICE_URL must be '
-        'absent'],
+        'absent. And ledger_deployment_status: the word Railway shows beside the newest deployment of the Ledger; it must run (look at its health too)'],
         'First way, the fastest, nothing is built: press Rollback on the recorded legacy Ledger deployment (the newest one of before this step). Railway starts it with its old variables and its old start command. Then open the new '
         'deployment on its own page (' + THE_PAGE + ') and look that the Ledger runs and that it answers at its old address. Until you put them back, the settings go on showing the new values, and any Deploy or Redeploy would start '
         'the Ledger with PORT 27001. Then put everything back to the old side of the kept staged diff. Ledger variables: PORT, RAILWAY_RUN_UID and LEDGER_LOG_PATH to their old values, and remove every BACKUP_ variable of this step '
@@ -666,11 +666,11 @@ STEPS = [
         'Then the Ledger, which this step changes nothing on: open its newest deployment. It must be the one that the Deploy of ledger-switch made, with the owner image; then press Redeploy on that row. If it is an older one, '
         'press nothing: it would start the legacy Ledger with PORT 27001; contact the coordinator',
         'Read back the Ledger: image-sourced, digest equal to the owner image the ledger-switch phase set',
-        'All four deployments are new: created after this begin (deployment_created_at, round 19), ids never seen before'],
+        'All four deployments are new: created after this begin (deployment_created_at, round 19), ids never seen before, and all four run (deployment_status)'],
         'Restore recorded URL names to their pre-sitting references; redeploy affected services.', 'routing'),
     step('owner-limits', 'operator', ['routing'], ['Stage approved limits on ledger, legal, finance, seo; the operator '
                                                    'reads back effective byte limits (not checked by the runner: '
-                                                   'close evidence is the staged-services readback only); approve; '
+                                                   'close evidence is the staged-services readback and ledger_deployment_status, the word Railway shows beside the newest deployment of the Ledger); approve; '
                                                    'press Deploy for the staged limits, never commit without deploying: nobody knows whether a later Redeploy brings limits'],
         'Put the limits back to the old side of the staged diff (recorded at baseline as UNKNOWN unless exposed), then press Deploy for that.', 'staged'),
     *[step('owner-activation:' + o, 'operator', ['owner-limits'] if i == 0 else ['owner-activation:' + OWNER_ORDER[i - 1]],
@@ -697,7 +697,7 @@ STEPS = [
         'that close); captured_at = the instant of this readback',
         'Then, after that readback, press Deploy for these staged changes (round 20): the latest deployment of backup-trigger is the one that crashed, and a Redeploy would repeat the start command of the crash. The end state must '
         'show a deployment created after captured_at (round 21)',
-        'Close evidence: the readback, and trigger_runs: that new deployment on its own page (' + THE_PAGE + '): deployment_id, deployment_created_at (after captured_at), start_command as the page shows it, captured_at'],
+        'Close evidence: the readback, and trigger_runs: that new deployment on its own page (' + THE_PAGE + '): deployment_id, deployment_created_at (after captured_at), deployment_status as Railway shows it, start_command as the page shows it, captured_at'],
         'Stage the trigger cron cleared and BACKUP_LAUNCH_ENABLED=0 on backup-trigger, then press Deploy for that: without it the running trigger keeps both.', 'schedule'),
     step('backup-proof', 'operator', ['schedule-activation'], ['All-five seal/verify/restart/reopen; B2 snapshots and catalog; restore to approved empty isolated targets; reconcile; delete targets; report cost'],
         'Keep platform backup schedules; delete only approved restore targets; preservation repository untouched.', 'attest'),
@@ -959,6 +959,15 @@ def deployed_by_nobody(run, frozen, shown):
     return [{'service': n, 'deployment': i, 'created': created} for role, n, i, created in shown if role == 'deployment' and i.casefold() not in seen
             and not any([n in services and start <= instant(canonical_instant(created)) and (end is None or instant(canonical_instant(created)) <= end) for start, end, services in spans])]
 
+NOT_BEGUN_THEN = 'not begun'  # round 29 (rt-revenant R28-REV-1): a finding of a begin, asked before the step had a record or a latch, is no trace of the step
+
+def reserved_here(run, name):
+    """Whether this run holds the latch of the one-time step, or the key store gives no answer."""
+    try:
+        return name in ONE_TIME_STEPS and onetime_holder(run, name) == run.m['run_id']
+    except Refused:
+        return True
+
 def nothing_by_hand(run, name, raw_sha, unexplained=()):
     """Round 27 (rt-inquisitor INQ-1; round 26 asked it inside the CLOSE question, and a "no" there ended in the order to type the phrase): a rollback or a deployment by hand after the commit is newer than the commit and
     stands in no file, so a person is asked. His yes goes on. Any other answer is a finding: written down (HAND_DEPLOYMENT, like a doubt about a guard; `status` and every later begin and close show it), and the step stays open."""
@@ -974,7 +983,7 @@ def nothing_by_hand(run, name, raw_sha, unexplained=()):
         if str(e) != 'NOT_APPROVED' or getattr(e, 'mistyped', False):
             raise
     try:
-        kept = {'recorded_as': write_doubt(run, name, {'kind': 'HAND_DEPLOYMENT', 'facts': [], 'why': 'asked; the answer was not that nothing was done by hand', 'guard_captured_at': None,
+        kept = {'recorded_as': write_doubt(run, name, {'kind': 'HAND_DEPLOYMENT', 'the_step_was': 'begun' if name in chain_state(run.chain) or reserved_here(run, name) else NOT_BEGUN_THEN, 'facts': [], 'why': 'asked; the answer was not that nothing was done by hand', 'guard_captured_at': None,
                                                        'the_file_says': list(unexplained)}, raw_sha)}
     except (OSError, Refused) as x:
         kept = {'could_not_be_recorded': why_not_kept(x)}
@@ -2418,6 +2427,9 @@ class Run:
             if _WRITER[0] is not None:
                 self._head_as_it_is()
                 writer_lives()
+            if status == 'UNKNOWN':
+                # Round 29 (rt-splitsecond R28-SPLIT-1): behind the last wait and before the head, for every step. last_look asked before the latch and the claims, each of which can wait for a password of the keychain.
+                need(take_pending() is None, 'INTERRUPTED_NOTHING_BEGUN')
         self.announced = True  # until it lands
         try:
             self._anchor(seq, rsha, status)  # intent first
@@ -2435,7 +2447,10 @@ class Run:
         if live:
             # Round 5: a signal that arrived up to and during the anchor is acted on now, before the record exists:
             # the anchored intent is replaced by STOP (and FAIL) by the caller's guarded region.
+            # Round 29: a begin that has no record yet takes its intent back instead (_take_back): nothing outside was done for it.
             sig = take_pending()
+            if sig is not None and status == 'UNKNOWN' and self._take_back():
+                raise Refused('INTERRUPTED_NOTHING_BEGUN')
             if sig is not None:
                 raise Interrupted(sig)
             try:
@@ -2457,6 +2472,8 @@ class Run:
             # network file system). The complete, fsynced record is on disk under its name (same inode as tmp),
             # so it is part of the chain: in memory too, so that the halt below follows it and `stop` can finish.
             if not same_file(tmp, f):
+                if status == 'UNKNOWN' and not exists(f):
+                    self._take_back()  # round 29: a full disk here is the same loss as a signal; taken back, the refusal is a plain one and the same begin goes on
                 raise
             link_error = type(e).__name__
         self.announced = False
@@ -2473,6 +2490,20 @@ class Run:
         if isinstance(self.ks, MacKeychain):
             with contextlib.suppress(OSError, ValueError):  # a record is written without a terminal to say it to
                 print(KEYCHAIN_MAY_ASK % self.HEAD_WRITE_SECONDS, file=sys.stderr, flush=True)
+
+    def _take_back(self):
+        """Round 29: the head of a begin whose record was never linked goes back to the record before it, and is read back. Whether that is so: then the run is what it was when the command began. Its claims stay, and so do the
+        prepared bytes of a one-time step (they account for its claims): exactly as where the head itself was refused. No sure answer: the intent stands, and the run ends as before."""
+        before = head_value(len(self.chain), self.chain.head_sha, self.chain[-1]['status'] if self.chain else 'INIT')
+        try:
+            with key_store_deadline(self.HEAD_SECONDS):
+                self.ks.set_head(self.m['run_id'], before)
+                if self.ks.get_head(self.m['run_id']) != before:
+                    return False
+        except Refused:
+            return False
+        self.chain.pending, self.announced = None, False
+        return True
 
     def _head_as_it_is(self):
         """Round 23 (N17): the head is written with the value it has: whatever the keychain asks for that write it asks now, before the last look at the writer. If it
@@ -3505,8 +3536,8 @@ def status(d):
         if now.opened is not None and out['stopped'] is False:
             # Round 20: a step that is begun although its command could not say so (a terminal gone, no answer): its actions again. Round 27: none when it is too late.
             s = BY_NAME[now.opened]
-            out['open_step'] = {'step': now.opened, 'actions': [], 'rollback': s['rollback'], 'next': 'nothing on Railway: do none of the actions that are not done yet. It is too late (' + now.late['code'] + '). ' + now.late['how']} if now.late is not None else {
-                'step': now.opened, 'actions': actions_of(now.opened, kind_of[0]), 'rollback': s['rollback'], 'next': next_of(now.opened, writer_word(chain, d)),
+            out['open_step'] = {'step': now.opened, 'actions': [], **way_back(now.opened), 'next': 'nothing on Railway: do none of the actions that are not done yet. It is too late (' + now.late['code'] + '). ' + now.late['how']} if now.late is not None else {
+                'step': now.opened, 'actions': actions_of(now.opened, kind_of[0]), **way_back(now.opened), 'next': next_of(now.opened, writer_word(chain, d)),
                 **({'before_you_commit': NO_COMMIT_HERE if nothing_to_commit(types.SimpleNamespace(chain=chain), now.opened) else note_the_time(now.opened)} if now.opened in COMMITTED_STEPS else {})}
         # Round 12 (rt-inquisitor claim-falsified:1927): the run line only for a run whose every check READ as valid:
         # the registry VALID and, for an admission run, the sitting-1 binding VALID (never while either is BUSY).
@@ -3555,6 +3586,7 @@ def expected_staged(step_name):
 STAGED_EXTRA = {'closed-configuration': frozenset({'backup_first_due_utc_seconds', 'converged_export',
                                                    'converged_values'}),  # round 12/13
                 'control-activation': CONTROL_KEYS,  # captured_at: STAGED_KEYS (round 17)
+                'owner-limits': frozenset({'ledger_deployment_status'}),  # round 29 (R28-CF3): it deploys the Ledger, and its file names no deployment
                 **{'owner-activation:' + o: OWNER_HEALTH_KEYS for o in OWNER_ORDER if o != 'seo'}}
 # The steps whose staged readback also carries health: its capture refusal keeps its documented code, HEALTH_NOT_FRESH.
 HEALTH_STEPS = ('control-activation', *('owner-activation:' + o for o in OWNER_ORDER))
@@ -4099,6 +4131,10 @@ def converge_roles(diffs):
     """The roles with at least one difference: those that must be staged (recorded at begin)."""
     return sorted({x.split(':', 1)[0] for x in diffs})
 
+def never_deployed_and_equal(ev, diffs):
+    """Round 29 (rt-inquisitor R28-INQ-3): the services of closed-configuration without any deployment for which the export shows nothing to change. Names only: whether a value differs, no export says."""
+    return sorted({s['service']['name'] for s in ev['services'] if s['latestDeployment'] is None} & expected_staged('closed-configuration') - set(converge_roles(diffs)))
+
 def converge_table(diffs, model, expected, frozen):
     """The begin screen: one row per entry of the SAME diff list, service | field | current | target (names only), then
     per role the variables the frozen plan stages (values are not in an export, so all are staged again)."""
@@ -4325,8 +4361,12 @@ def deployments_rule(run, step, rows, redeployed):
         need(type(r['deployment_created_at']) is str and ISO_INSTANT.fullmatch(r['deployment_created_at']) is not None,
              'DEPLOYMENT_CREATED_AT_INVALID:' + name)
     ids_are_what_they_say([('deployment', n, r['deployment_id'], r['deployment_created_at']) for n, r in sorted(rows.items())], run)
-    return ''.join(['; ' + x for x in for_each(sorted(rows), lambda n: deployment_rule(
-        run, step, n, rows[n]['deployment_id'], rows[n]['deployment_created_at'], rows[n]['captured_at'], None if redeployed is None else n in redeployed), step) if x])
+    def judge(n):
+        line = deployment_rule(run, step, n, rows[n]['deployment_id'], rows[n]['deployment_created_at'], rows[n]['captured_at'], None if redeployed is None else n in redeployed)
+        if step != 'crash-notification':  # its deployment must have crashed (D09)
+            status_runs(n, rows[n]['deployment_status'])
+        return line
+    return ''.join(['; ' + x for x in for_each(sorted(rows), judge, step) if x])
 
 DEPLOY_AGAIN = ('DEPLOYMENT_NOT_AFTER_THE_COMMIT:', 'DEPLOYMENT_NOT_AFTER_BEGIN:', 'NOT_DEPLOYED_SINCE:', 'NOT_DEPLOYED:', 'DEPLOYMENT_GONE:', 'READBACK_REPLAYED:', 'DEPLOYMENT_NOT_THE_ONE_SEEN_LAST:',
                 'DEPLOYMENT_OLDER_THAN_THE_ONE_SEEN_LAST:', 'SERVICE_NOT_RUNNING:')  # what one more deployment of the service clears
@@ -4521,14 +4561,38 @@ def last_changes(frozen, run):
             out.update({n: (step, changed_at(run, step, n)) for n in services_changed(frozen, run, step)})
     return out
 
-def runs_now(ev, name, status):
-    """The status Railway shows is one of a running service (freeze_plan.DEPLOYMENT_STATUSES); the refusal says what to do."""
+def status_runs(name, status, sleeps=True, may_have_ended=()):
+    """Round 29 (rt-counterfeit R28-CF1, 3, 4): the ONE rule for the status of a deployment that a file shows: one of a running service (freeze_plan.DEPLOYMENT_STATUSES), or a word of may_have_ended, where the plan itself says
+    that this service cannot run yet. Compliance has a table of its own (compliance_may_be_known). The refusal says what to do."""
+    known = type(status) is str and status in freeze_plan.DEPLOYMENT_STATUSES
+    need(known, 'DEPLOYMENT_STATUS_NOT_KNOWN:' + name + ':' + credential_plan.outside(status) + ':ASK_THE_COORDINATOR')
     state = freeze_plan.DEPLOYMENT_STATUSES[status]
-    if state == 'asleep':
-        deploy = next(s['config']['deploy'] for s in ev['services'] if s['service']['name'] == name)
-        state = 'running' if deploy.get('sleepApplication') is True else 'down'
     need(state != 'passing', 'SERVICE_NOT_RUNNING_YET:' + name + ':' + status + ':WAIT_AND_EXPORT_AGAIN')
-    need(state == 'running', 'SERVICE_NOT_RUNNING:' + name + ':' + status + ':REDEPLOY_AND_EXPORT_AGAIN')
+    need(state == 'running' or state == 'asleep' and sleeps or status in may_have_ended, 'SERVICE_NOT_RUNNING:' + name + ':' + status + ':REDEPLOY_AND_EXPORT_AGAIN')
+
+def runs_now(ev, name, status):
+    """status_runs of a service in an export: one that sleeps must be set to."""
+    status_runs(name, status, sleeps=next(s['config']['deploy'] for s in ev['services'] if s['service']['name'] == name).get('sleepApplication') is True)
+
+def the_four_run(ev):
+    """new-resources and closed-configuration change none of the four services that run today; the export of their close shows them."""
+    for_each(sorted(pt.REPO_SOURCED), lambda n: [runs_now(ev, n, s['latestDeployment']['status']) for s in ev['services'] if s['service']['name'] == n and s['latestDeployment'] is not None])
+
+def ledger_runs(ev):
+    """ledger-switch and owner-limits deploy the Ledger, and their files name no deployment: the word that Railway shows beside its newest one."""
+    for_each(['ledger'], lambda n: status_runs(n, ev['ledger_deployment_status']))
+    return '; the newest deployment of the Ledger: ' + ev['ledger_deployment_status'] + ' as read back'
+
+def started_as_far_as_it_can(ev, name):
+    """closed-configuration deploys roles whose secrets the writer sets only afterwards. While this export shows that one lacks a name of the credential plan, its process may have ended (CRASHED); one with a health check may
+    be called FAILED for that too. FAILED without a health check, SKIPPED, REMOVED: Railway never had it running. Returns the word for the note."""
+    row = next(s for s in ev['services'] if s['service']['name'] == name)
+    status = row['latestDeployment']['status']
+    without = any([s == name and n not in row['variableNames'] for s, n in credential_plan.REQUIRED])
+    ended = ('CRASHED', *(['FAILED'] if row['config']['deploy'].get('healthcheckPath') else [])) if without else ()
+    if name != 'compliance':  # judged already, by its table
+        status_runs(name, status, sleeps=row['config']['deploy'].get('sleepApplication') is True, may_have_ended=ended)
+    return '%s (%s%s)' % (name, status, ', which is no proof that it works: its secrets are not there yet' if status in ended else '')
 
 def made_after(ev, name, step, begun):
     """The deployment an export shows of `name`: there is one, with its status, created after `begun` (the begin of `step`)."""
@@ -4901,6 +4965,7 @@ def _verify_kind(kind, ev, d, frozen, step, ctx, evidence_sha, now):
         # Round 17: client-portal EMPTY (D01) is checked by export_for on every export (ADOPT_PORTAL_NOT_EMPTY here).
         note = proven_export(ev, frozen, 'new-resources', run, begun['at'], now, 'ADOPT', 'ADOPT_INCOMPLETE')
         t = plan_target(frozen)
+        the_four_run(ev)
         return ('adopted 5 services and 3 volumes; against the plan\'s state after the repoint: ' + note, {'services': {n: t['services'][n] for n in freeze_plan.NEW},
                                               'volumes': {n: t['volumes'][n] for n in freeze_plan.NEW_VOLUMES}})
     if kind == 'converge':
@@ -4939,7 +5004,8 @@ def _verify_kind(kind, ev, d, frozen, step, ctx, evidence_sha, now):
                                    'CONVERGED', 'CONVERGE_INCOMPLETE', skew_after=True)
             need(evidence_identity(ev['converged_export']) != begun['evidence_sha256'], 'CONVERGED_SAME_AS_BEGIN')
             # Round 23 (N14): every service of the phase, not only those the file lists as staged: the runner knows itself that all of them change (all variables again).
-            ran = for_each(must_run(step, expected_staged(step)), lambda n: '%s (%s)' % (n, made_after(ev['converged_export'], n, step, changed_at(run, step, n))['status']), step)
+            ran = for_each(must_run(step, expected_staged(step)), lambda n: made_after(ev['converged_export'], n, step, changed_at(run, step, n)) and started_as_far_as_it_can(ev['converged_export'], n), step)
+            the_four_run(ev['converged_export'])
             converge_values(ev['converged_values'], frozen, due, begun['at'], now)
             if 'own_start_commands' in ev:
                 note += own_start_commands(ev['own_start_commands'], ev['converged_export'])
@@ -4963,7 +5029,7 @@ def _verify_kind(kind, ev, d, frozen, step, ctx, evidence_sha, now):
         if extra == OWNER_HEALTH_KEYS:
             need(ev['native_health'] == 'healthy' and ev['control_authentication'] == 'PASS', 'OWNER_NOT_HEALTHY')
             return note + '; native health and control authentication PASS as read back', None
-        return note, None
+        return note + (ledger_runs(ev) if step == 'owner-limits' else ''), None
     if kind == 'seo_activation':
         # R3-Q2 (Andre, 2026-12-20 19:07 PT): seo also needs native health and control authentication.
         need(type(ev) is dict and set(ev) == STAGED_KEYS | {'seo_capabilities_by_env'}  # R10-Q2 (captured_at: STAGED_KEYS)
@@ -4975,7 +5041,7 @@ def _verify_kind(kind, ev, d, frozen, step, ctx, evidence_sha, now):
         need(ev['native_health'] == 'healthy' and ev['control_authentication'] == 'PASS', 'OWNER_NOT_HEALTHY')
         return note + '; native health and control authentication PASS and seo audits killed by env (D16) as read back', None
     if kind == 'ledger_switch':
-        need(type(ev) is dict and set(ev) == STAGED_KEYS | {'compliance_variable_names',
+        need(type(ev) is dict and set(ev) == STAGED_KEYS | {'compliance_variable_names', 'ledger_deployment_status',
                                                                     'compliance_names_captured_at'}, 'STAGED_SCHEMA')
         note = staged_check({k: v for k, v in ev.items() if k in STAGED_KEYS}, 'ledger-switch')
         names = name_list(ev['compliance_variable_names'], VARIABLE_NAME, 'LEDGER_SWITCH_SCHEMA')
@@ -4985,7 +5051,7 @@ def _verify_kind(kind, ev, d, frozen, step, ctx, evidence_sha, now):
         expected = expected_compliance_names(run_of(d, ctx))
         need({n for n in names if not n.startswith('RAILWAY_')} == expected, 'LEDGER_SWITCH_COMPLIANCE_NAMES')
         return (note + '; Compliance names read back exactly as expected (' + str(len(expected))
-                + '), LEDGER_SERVICE_URL absent'), None
+                + '), LEDGER_SERVICE_URL absent' + ledger_runs(ev)), None
     if kind == 'routing':
         need(type(ev) is dict and set(ev) == STAGED_KEYS | {'services'}, 'STAGED_SCHEMA')
         note = staged_check({k: v for k, v in ev.items() if k != 'services'}, 'routing')
@@ -5134,7 +5200,7 @@ CRASH_KEYS = frozenset({'service', 'deployment_id', 'deployment_created_at', 'de
 
 # Routing redeploys these three (D07); the Ledger is image-sourced after ledger-switch (see questions file).
 ROUTING_REDEPLOYED = ('detection', 'orchestrator', 'stripe-gateway')
-LEDGER_READBACK_FIELDS = frozenset({'source', 'image_sha256', 'deployment_id', 'deployment_created_at', 'captured_at'})  # round 8/19
+LEDGER_READBACK_FIELDS = frozenset({'source', 'image_sha256', 'deployment_id', 'deployment_created_at', 'deployment_status', 'captured_at'})  # round 8/19/29
 # Q3 (Andre, 2026-12-20): routing also reads back the Ledger, which ledger-switch moved to the owner image.
 
 def ledger_owner_digest():
@@ -5221,7 +5287,7 @@ def after_the_one_shot(run, row):
 # Round 28 (item 51; practice project, 2026-12-25): a Redeploy runs the start command of the deployment it repeats, and the settings, so every export, show the new one all the same. Where a step changed a start
 # command its close therefore asks what the page of that ONE deployment shows, and compares it with the plan's (freeze_plan.plan_expect: the three admin roles; the owners have none).
 SCHEDULE_KEYS = frozenset({'cron', 'trigger_launch_enabled', 'first_due_utc_seconds', 'captured_at'})
-TRIGGER_RUNS = frozenset({'deployment_id', 'deployment_created_at', 'start_command', 'captured_at'})
+TRIGGER_RUNS = frozenset({'deployment_id', 'deployment_created_at', 'deployment_status', 'start_command', 'captured_at'})
 
 ADMIN_ROLES = freeze_plan.plan_expect()['start_command']
 
@@ -5257,7 +5323,8 @@ def trigger_runs(run, row, read_at):
         raise refused_with('TRIGGER_NOT_DEPLOYED_AFTER_THE_READBACK', [{'the_deployment_you_gave': credential_plan.shortened(str(e), 200)}]) from None  # never the advice `redeploy it`: the newest one may be the crash
     need(canonical_instant(row['deployment_created_at']) > canonical_instant(read_at), 'TRIGGER_NOT_DEPLOYED_AFTER_THE_READBACK')
     runs_the_plans_command(CRASH_TARGET, row['start_command'])
-    return '; deployed after that readback, and its page shows the plan\'s start command'
+    for_each([CRASH_TARGET], lambda n: status_runs(n, row['deployment_status']))
+    return '; deployed after that readback, ' + row['deployment_status'] + ' on Railway, and its page shows the plan\'s start command'
 
 def attest_checks(step_name):
     """R4-Q4 (Andre, 2026-12-21): an attestation step's exact named checks, taken from its own action text (each
@@ -6697,7 +6764,7 @@ def read_doubt(run, file):
         return None, 'it is empty'
     try:
         r = strict_json(data, 'RECORD')[1]
-        ours = (set(r) == DOUBT_KEYS and mac_ok(run.key, r) and r['schema'] == DOUBT_SCHEMA and r['run_id'] == run.m['run_id'] and r['n'] == int(DOUBT_FILE.fullmatch(file).group(1))
+        ours = (set(r) - ({'the_step_was'} if r.get('kind') == 'HAND_DEPLOYMENT' else set()) == DOUBT_KEYS and r.get('the_step_was', 'begun') in ('begun', NOT_BEGUN_THEN) and mac_ok(run.key, r) and r['schema'] == DOUBT_SCHEMA and r['run_id'] == run.m['run_id'] and r['n'] == int(DOUBT_FILE.fullmatch(file).group(1))
                 and r['kind'] in DOUBT_KINDS and (r['step'] in BY_NAME if r['kind'] == 'HAND_DEPLOYMENT' else BY_NAME[r['step']]['pre'] in GUARD_KINDS or r['kind'] == 'ASKED' and r['step'] in EXPORT_AND_NO_GUARD) and type(r['facts']) is list and set(r['facts']) <= set(DOUBT_PHRASES)
                 and (bool(r['facts']) == (r['kind'] == 'ASKED') or r['kind'] == 'UNJUDGED')
                 and all(canonical_instant(x) for x in (r['at'], r['guard_captured_at']) if x is not None))
@@ -6981,7 +7048,7 @@ def first_record_of(name):
 
 def trace_in(n, data, name):
     """What the file n with these bytes says of the one-time step: 'begun', 'damaged' (it could be a record of it, and nobody can read it) or None. Round 28 (rt-revenant REV-3, rt-labyrinth LAB-3): EVERY trace counts, not
-    only the step's own record: a later step that was begun, evidence used for it, the state of the writer, the finding of its own close. A file that is no copy of ours says nothing."""
+    only the step's own record: a later step that was begun, evidence used for it, the state of the writer, the finding of its own close (one that does not say when it was asked counts as that). A file that is no copy of ours says nothing."""
     try:
         r = strict_json(data or b'', 'RECORD')[1]
     except (Refused, RecursionError):
@@ -6995,7 +7062,7 @@ def trace_in(n, data, name):
         return 'damaged' if 'step' not in r and seq is not None and int(seq) >= first_record_of(name) else None
     if step != name:
         return 'begun' if SITTING_STEPS.index(step) > SITTING_STEPS.index(name) and r.get('status') != 'STOP' else None
-    return 'begun' if 'WRITER_UNFINISHED' in str(r.get('facts')) + str(r.get('note')) or r.get('status') in ('UNKNOWN', 'PASS', 'FAIL') or r.get('kind') == 'HAND_DEPLOYMENT' or set(r) == {'run_id', 'step', 'n', 'prev'} else None
+    return 'begun' if 'WRITER_UNFINISHED' in str(r.get('facts')) + str(r.get('note')) or r.get('status') in ('UNKNOWN', 'PASS', 'FAIL') or r.get('kind') == 'HAND_DEPLOYMENT' and r.get('the_step_was') != NOT_BEGUN_THEN or set(r) == {'run_id', 'step', 'n', 'prev'} else None
 
 def prepared_here(d):
     """The bytes that a cut-off begin prepared in this directory: a copy of the run that shows the same ones knows no more than the run itself (round 28, rt-usurper R27-USURPER-2)."""
@@ -7433,11 +7500,31 @@ def registry_is_sound(ks):
     raise refused_with(code + ':NOTHING_WAS_WRITTEN', registry_line())
 
 def begin(d, name, frozen_path, binding=None, evidence=None, export=None):
-    with Command(d, name) as seen:
-        try:
-            return _begin(d, name, frozen_path, binding, evidence, seen, export)
-        except Interrupted:
-            raise Refused('INTERRUPTED_NOTHING_BEGUN') from None
+    try:
+        with Command(d, name) as seen:
+            try:
+                return _begin(d, name, frozen_path, binding, evidence, seen, export)
+            except Interrupted:
+                raise Refused('INTERRUPTED_NOTHING_BEGUN') from None
+    except Refused as e:
+        raise while_staged(name, e)
+
+# Round 29 (rt-inquisitor R28-INQ-1): the begin of compliance-commission is asked while the one-shot is staged, and Railway's Deploy commits everything that is staged. An order to deploy
+# in a refusal there would start the one-shot before its begin is recorded, and it runs once. So every refusal of that begin says this line first, and orders no Deploy before the discard.
+ONE_SHOT_IS_STAGED = ('the one-shot may be staged on Compliance now: the button Deploy would start it, and it can run only once. Press no Deploy and no Redeploy while it is staged. If a line '
+                      'below asks for one: discard the staged changes first, look that nothing is staged any more, then do what the line says, look at Compliance and the Ledger again, stage LEDGER_SERVICE_URL and '
+                      'the start command again, make both files new and give this command again')
+AFTER_THE_DISCARD = 'only after you discarded the staged changes, as the first line says: '
+
+def while_staged(name, error):
+    """The refusal of a begin as it is said while the one-shot is staged."""
+    text = str(error)
+    if name != 'compliance-commission' or text.startswith(tuple(LANDED.values())):
+        return error
+    lines = credential_plan.with_how(text, list(getattr(error, 'more', ())))
+    said = [{k: AFTER_THE_DISCARD + v if type(v) is str and 'deploy' in v.casefold() and k in ORDERS else v for k, v in x.items()} for x in lines]
+    error.more = [{'before_anything_else': ONE_SHOT_IS_STAGED}, *said]
+    return error
 
 def step_ready(run, frozen, kind, name, now):
     """Every check begin makes on the order, the plan, the decisions and the clock, before any evidence (round 18: ONE
@@ -7611,6 +7698,21 @@ def first_due_shown(now):
 CAPACITY_MEASURED = ('measured_at', 'stores')
 CAPACITY_CLOSE = {'sitting': (*CAPACITY_MEASURED, 'end_state_export', 'portal_health_read_from'), 'admission': CAPACITY_MEASURED}
 
+BACK_FROM = ('routing', 'owner-limits', *('owner-activation:' + o for o in OWNER_ORDER))
+
+def way_back(name):
+    """Round 29 (rt-inquisitor R28-INQ-2): what the begin, the FAIL and `status` say of the way back of a step. After ledger-switch the rollback of one step alone sends the callers to an address where no Ledger answers: so the
+    whole way stands there, the latest step first. It holds as long as no backup runs (control-activation starts them)."""
+    own = {'rollback': BY_NAME[name]['rollback']}
+    at, switch = SITTING_STEPS.index(name) if name in SITTING_STEPS else -1, SITTING_STEPS.index('ledger-switch')
+    if at <= switch:
+        return own
+    if name not in BACK_FROM:
+        return {**own, 'further_back': 'this rollback is for this step only. Do not go back further than that by yourself: from control-activation on, backups stop and start the services. Contact the coordinator'}
+    return {**own, 'the_whole_way_back': [{'step': s, 'rollback': BY_NAME[s]['rollback']} for s in reversed(SITTING_STEPS[switch:at + 1])],
+            'about_the_way_back': 'to go back behind this step, do all of these, from the first to the last, and leave none out. After the rollback of routing the callers look for the Ledger at its old address, and it answers there only '
+                                  'after the rollback of ledger-switch: do that one at once. Nobody has tried yet whether the old image starts on a volume that the new one has used: look at the log and the health of the Ledger after it. Not sure whether to go back at all: change nothing and contact the coordinator'}
+
 def actions_of(name, kind):
     """The actions of a step as this kind of run does them."""
     if name == 'capacity' and kind == 'admission':
@@ -7622,7 +7724,7 @@ def begin_screen(name, kind, head, pre):
     """What every begin shows before its typed confirmation: the step's actions and rollback, word for word."""
     s = BY_NAME[name]
     return {'step': name, 'run_kind': kind, 'chain_head': head, 'actions': actions_of(name, kind) + ((ADMISSION_RUN_NOTE,) if kind == 'admission' else ()),
-            'rollback': s['rollback'], 'pre_check': pre, 'forbidden_during_sitting': list(FORBIDDEN_DURING_SITTING),
+            **way_back(name), 'pre_check': pre, 'forbidden_during_sitting': list(FORBIDDEN_DURING_SITTING),
             **({'starts_only_once': STARTS_ONLY_ONCE} if name in ONE_TIME_STEPS else {}),
             **({'before_you_commit': note_the_time(name)} if name in COMMITTED_STEPS else {}), **must_run_first(name),
             **({'first_due': first_due_shown(dt.datetime.now(dt.timezone.utc))} if name == 'closed-configuration' else {}),
@@ -7681,6 +7783,11 @@ def _begin(d, name, frozen_path, binding, evidence, seen, export=None):
             # Round 13 (rt-puppeteer): the readable begin screen, one row per difference (current vs target).
             begun = converge_begin(pre_ev, frozen, run, dt.datetime.now(dt.timezone.utc))
             say(d, run, name, converge_table(*begun, frozen))
+            idle = never_deployed_and_equal(pre_ev, begun[0])
+            if idle:
+                say(d, run, name, json.dumps({'may_have_nothing_to_deploy': idle, 'how': 'look at this BEFORE you type the phrase, nothing is begun yet. These services never had a deployment, and this export shows no difference '
+                                              'for them. If their values are the plan\'s already, nothing is staged for them. Nobody has tried whether Railway deploys them then, and without a new deployment of each this step cannot be closed. '
+                                              'You cannot see on Railway that each of them can be deployed: do not type the phrase, contact the coordinator'}))
             pre_facts = {**pre_facts, 'converge_roles': converge_roles(begun[0])}
     else:
         need(evidence is None, 'STEP_TAKES_NO_PRE_EVIDENCE')
@@ -8014,7 +8121,7 @@ class Rehearsal:
             e = self.state['services'][n]
             out[n] = {'source_repo': e['source'].get('repo'), 'source_branch': e['source'].get('branch'),
                       'deployment_commit': PRODUCTION_COMMIT_FULL, 'image_sha256': images[n],
-                      'deployment_id': e['latestDeployment']['id'], 'deployment_created_at': e['latestDeployment']['at'],
+                      'deployment_id': e['latestDeployment']['id'], 'deployment_created_at': e['latestDeployment']['at'], 'deployment_status': e['latestDeployment']['status'],
                       'captured_at': at}
         return out
 
@@ -8083,7 +8190,7 @@ class Rehearsal:
                 n: {'source_repo': self.state['services'][n]['source'].get('repo'),
                     'source_branch': self.state['services'][n]['source'].get('branch'),
                     'branch_head_commit': PRODUCTION_COMMIT_FULL, 'deployment_commit': PRODUCTION_COMMIT_FULL,
-                    'image_sha256': sha(n.encode()), 'deployment_id': running[n]['id'], 'deployment_created_at': running[n]['at'],
+                    'image_sha256': sha(n.encode()), 'deployment_id': running[n]['id'], 'deployment_created_at': running[n]['at'], 'deployment_status': running[n]['status'],
                     'before': {'deployment_commit': PRODUCTION_COMMIT_FULL, **claimed[n]}} for n in pt.REPO_SOURCED},
                 'ledger': {'volume_id': v['id'], 'volume_mount_path': v['mountPath'], 'ledger_log_path': plan_ledger_path(self.frozen),
                            'variable_names': self.names('ledger'), 'restart_policy_before': policy,
@@ -8109,14 +8216,14 @@ class Rehearsal:
                     'passes': [{**row, 'existing_store': False}, {**row, 'existing_store': True}]}
         if kind == 'ledger_switch':
             staged = self.staged(self.apply(name))
-            return {**staged, 'compliance_variable_names': self.names('compliance'), 'compliance_names_captured_at': self.tick()}
+            return {**staged, 'ledger_deployment_status': self.state['services']['ledger']['latestDeployment']['status'], 'compliance_variable_names': self.names('compliance'), 'compliance_names_captured_at': self.tick()}
         if kind == 'routing':
             staged = self.staged(self.apply(name))
             self.redeploy((*ROUTING_REDEPLOYED, 'ledger'))
             e = self.state['services']['ledger']
             return {**staged, 'services': {**self.deployed(ROUTING_REDEPLOYED), 'ledger': {
                 'source': 'image', 'image_sha256': e['source'].get('image', '').rsplit(':', 1)[-1],
-                'deployment_id': e['latestDeployment']['id'], 'deployment_created_at': e['latestDeployment']['at'],
+                'deployment_id': e['latestDeployment']['id'], 'deployment_created_at': e['latestDeployment']['at'], 'deployment_status': e['latestDeployment']['status'],
                 'captured_at': self.tick()}}}
         if kind in ('staged', 'seo_activation'):
             return self.staged_step(name)
@@ -8134,7 +8241,7 @@ class Rehearsal:
             self.now += dt.timedelta(seconds=1)
             self.redeploy([CRASH_TARGET])  # after the readback, as the step says
             e = self.state['services'][CRASH_TARGET]
-            return {**read, 'trigger_runs': {'deployment_id': e['latestDeployment']['id'], 'deployment_created_at': e['latestDeployment']['at'], 'start_command': e['deploy']['startCommand'], 'captured_at': self.tick()}}
+            return {**read, 'trigger_runs': {'deployment_id': e['latestDeployment']['id'], 'deployment_created_at': e['latestDeployment']['at'], 'deployment_status': e['latestDeployment']['status'], 'start_command': e['deploy']['startCommand'], 'captured_at': self.tick()}}
         if kind == 'capacity':
             portal = self.state['services']['client-portal']  # the two values the plan leaves open, as they could come back
             if portal['source'].get('image') == PORTAL_UNKNOWN['image']:
@@ -8164,7 +8271,7 @@ class Rehearsal:
             return self.staged(touched, control_health='healthy', control_authentication='PASS',
                                alert_delivery_receipt_id='rehearsal-receipt')
         if name != 'closed-configuration':
-            return self.staged(touched)
+            return self.staged(touched, **({'ledger_deployment_status': self.state['services']['ledger']['latestDeployment']['status']} if name == 'owner-limits' else {}))
         export, read = self.export(), self.tick()
         out = self.staged(touched, converged_export=export)
         due = first_due_for(self.checked_at())
@@ -8850,7 +8957,7 @@ def _close_locked(run, frozen, name, result, evidence, confirmed, reason=None, t
         raise Interrupted(sig)
     if result == 'FAIL':
         halt(run, name, 'OPERATOR_FAIL' if reason is None else 'WRITER_UNFINISHED', reason or '')
-        run.later.append(({'step': name, 'status': 'FAIL', 'stop': True, 'rollback': s['rollback']}, 1))
+        run.later.append(({'step': name, 'status': 'FAIL', 'stop': True, **way_back(name)}, 1))
     else:
         run.append(name, 'PASS', evidence_sha=ev_sha, note=note, facts=with_parts(facts, parts))
         run.passed = name

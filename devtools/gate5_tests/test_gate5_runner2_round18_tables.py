@@ -115,7 +115,7 @@ class TestsDoNotAskTheCode(unittest.TestCase):
     # function -> why it may. Nothing else may.
     ALLOWED = {**{n: why for why, names in {
         "two answers of the code are compared with each other (that comparison is the test)": """
-            test_capacity_report_reads_what_the_runner_reads test_what_was_read_in_a_log_makes_no_other_export
+            test_every_refusal_the_programs_have_a_sentence_for test_a_role_with_all_its_secrets_must_run test_capacity_report_reads_what_the_runner_reads test_what_was_read_in_a_log_makes_no_other_export
             test_681_facts_are_covered_by_the_record_hmac test_identity_treats_integral_floats_as_integers
             test_run_dir_key_folds_case_and_normalisation test_M82_identity_normalises_values
             test_different_instants_are_different_evidence test_identity_normalises_timestamps_by_value

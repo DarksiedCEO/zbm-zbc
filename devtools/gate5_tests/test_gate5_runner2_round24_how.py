@@ -174,7 +174,8 @@ class NotFresh(r19f.Files):
             for seconds, that_is in ((-31 * 60 - 5, "31 minutes ago"), (-3 * 3600 - 65, "3 hours 1 minute ago"), (600, "9 minutes ahead of the clock of this Mac: is that time in UTC?")):
                 with self.assertRaises(sr.Refused) as x, patch.object(sr, "open_blockers", lambda n: []):
                     self.call("begin", step, "--evidence", self.ev({**self.guard, "captured_at": rs.captured_at(seconds)}), "--production-export", self.ev(self.export))
-                line, = x.exception.more
+                *first, line = x.exception.more
+                self.assertEqual([list(k) for k in first], [["before_anything_else"]] if step == "compliance-commission" else [])  # round 29: the one-shot is staged there
                 self.assertEqual((str(x.exception), line["too_old"], line["that_is"]), ("GUARD_NOT_FRESH", "the guard", that_is))
                 self.assertTrue(line["it_may_be"].startswith("at most 30 minutes old, and read after the last record of this run ("), line)
                 self.assertEqual(set(line), {"too_old", "read_at", "that_is", "it_may_be", "how"})

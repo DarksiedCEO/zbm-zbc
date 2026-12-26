@@ -79,7 +79,7 @@ class Commands(r18.Base):
 
     def merge(self, now):
         """The next step, by its real commands: what the wrong record used to block."""
-        rows = {n: {"source_repo": "DarksiedCEO/zbm-zbc", "source_branch": "production", **now[n], "captured_at": rs.captured_at()} for n in FOUR}
+        rows = {n: {"source_repo": "DarksiedCEO/zbm-zbc", "source_branch": "production", "deployment_status": "SUCCESS", **now[n], "captured_at": rs.captured_at()} for n in FOUR}
         self.assertIsNone(refused(self.call, "begin", "merge"))
         for r in rows.values():
             r["captured_at"] = rs.captured_at()

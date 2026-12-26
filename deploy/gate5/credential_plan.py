@@ -515,7 +515,7 @@ HOW=(
  ('this deployment does not run the start command of the plan, whatever the settings show. If it was copied wrong, correct the file. Otherwise do not press Redeploy, it would repeat the same command. Look whether the settings show '
   'the right one and whether the change is staged, press Deploy for it and read the new deployment. If nothing is staged, contact the coordinator','START_COMMAND_NOT_THE_PLANS'),
  ('cron and launch of backup-trigger are only set, no deployment made after your readback (captured_at) runs them. Press Deploy for the staged changes and give that new deployment under trigger_runs, from its own page. If nothing is '
-  'staged any more: Redeploy on the row of its newest deployment only if its page shows the start command of admin_launcher.py trigger, otherwise contact the coordinator','TRIGGER_NOT_DEPLOYED_AFTER_THE_READBACK'),
+  'staged any more: no Redeploy, nobody knows whether it brings the cron. Contact the coordinator','TRIGGER_NOT_DEPLOYED_AFTER_THE_READBACK'),
  ('Compliance should end at config.load here, because it has no Legal URL yet. Change nothing on Railway and contact the coordinator','COMMISSION_COMPLIANCE_ENDED_ELSEWHERE'),
  ('Compliance still has the start command of the one-shot. Stage it back to none and press Deploy for that change (not Redeploy, not Restart), then read it back and give the same command with a new file','COMMISSION_START_COMMAND_NOT_RESTORED'),
  ('the digest of the log was copied from another place. Copy it from the output of the one-shot and give the same command again','COMMISSION_LOG_DIGEST_IS_ANOTHER_VALUE_OF_THIS_RUN'),

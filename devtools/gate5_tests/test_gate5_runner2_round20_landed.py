@@ -145,7 +145,7 @@ class Landed(r4.Base):
                         self.assertEqual((st["stopped"], self.status_of(step)), (False, "UNKNOWN"))
                         if step == "compliance-commission":  # round 21: and more (round21_texts.Advice)
                             st["open_step"]["next"] = st["open_step"]["next"].split(". If the one-shot")[0]
-                        self.assertEqual(st["open_step"], {"step": step, "actions": BY_NAME[step]["actions"], "rollback": BY_NAME[step]["rollback"],
+                        self.assertEqual(st["open_step"], {"step": step, "actions": BY_NAME[step]["actions"], **sr.way_back(step),
                                                            "next": "perform the actions that are not done yet, then close with evidence",
                                                            **({"before_you_commit": sr.NO_COMMIT_HERE if step == "secret-commit" else sr.NOTE_THE_TIME + ("" if step in ("compliance-commission", "portal") else sr.TIME_FOR_EACH)} if step in rs.COMMITTED else {})})
                         n += 1

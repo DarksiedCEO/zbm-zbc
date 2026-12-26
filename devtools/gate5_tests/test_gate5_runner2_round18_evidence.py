@@ -282,7 +282,7 @@ class Order(Base):
 
 COPIES = {
     # evidence: the parts of an object whose closed schema was checked just before, each handed to the check of that part
-    "stop_without_the_records": 3, "left_the_question": 1, "whose_stop": 2, "sitting1_is_stopped": 1, "_stop": 2, "need_the_latch": 1, "what_now": 1, "may_begin_until": 1, "not_begun_elsewhere": 1, "_close_locked": 1, "about_the_commit_time": 1, "clock_not_before": 1, "Command.how_it_stands": 4,  # what is printed
+    "while_staged": 1, "way_back": 2, "stop_without_the_records": 3, "left_the_question": 1, "whose_stop": 2, "sitting1_is_stopped": 1, "_stop": 2, "need_the_latch": 1, "what_now": 1, "may_begin_until": 1, "not_begun_elsewhere": 1, "_close_locked": 2, "about_the_commit_time": 1, "clock_not_before": 1, "Command.how_it_stands": 4,  # what is printed
     "write_doubt": 2, "unknown_row": 1, "guard_in_form": 3, "guard_fatal_first": 1, "unjudged": 1, "clock_was_ahead": 2, "newer_than_doubts": 1, "railway_version": 1, "nothing_by_hand": 1,  # a doubt file and lines of a refusal: the guard itself is not changed
     "onetime_not_lost": 1,  # the claims of one run, less those its prepared bytes account for
     "stop_sighted": 1,  # the names of markers, each once
@@ -292,7 +292,7 @@ COPIES = {
     "repoint_check": 4, "production_readback": 2,  # the rows, each with its instant, for the one deployment rule
     "with_ids": 2, "verify_facts": 3, "typed_commits": 1, "known_before": 1,  # facts, not evidence
     # not evidence: the plan, the model that check_baseline returned, records, constants and printed objects
-    "": 5, "limited": 1, "begin_screen": 1, "must_run_first": 1, "status": 1, "init": 2, "_begin": 7, "confirm_replaced": 1, "services_changed": 1, "_run_writer.on_ready": 1, "binding_check": 1, "expected_after": 1, "export_for": 2, "frozen_names": 1, "mac": 1,
+    "": 5, "limited": 1, "begin_screen": 1, "must_run_first": 1, "status": 2, "init": 2, "_begin": 7, "confirm_replaced": 1, "services_changed": 1, "_run_writer.on_ready": 1, "binding_check": 1, "expected_after": 1, "export_for": 2, "frozen_names": 1, "mac": 1,
     "phase_effects": 1, "plan_converges": 3, "with_parts": 1, "writer_budget": 1, "onetime_not_lost": 1,  # (the last: the claims of the registry; round 23, N16)
     # the rehearsal makes evidence; it takes none
     "Rehearsal.apply": 1, "Rehearsal.begin_evidence": 3, "Rehearsal.binding": 2, "Rehearsal.close_evidence": 1, "Rehearsal.closing": 8,

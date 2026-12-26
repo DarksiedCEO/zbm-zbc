@@ -605,7 +605,10 @@ class MutagenR4(r4.Base):
             return real_link(a, b, *k, **kw)
 
         with rs.disk(link=link), patch.object(sr, "open_blockers", lambda n: []):
-            r = self.try_call("begin", "decisions")
+            r = self.try_call("begin", "decisions")  # round 29: the head is taken back, so nothing was begun and nothing is stopped
+            self.assertEqual((str(r), (self.run / "STOP").exists()), ("NOT_DONE:OSError:TRY_AGAIN", False))
+            with patch.object(sr.Run, "_take_back", lambda run: False):  # it cannot be taken back: the intent stands
+                r = self.try_call("begin", "decisions")
         self.assertIn("STEP_FAILED_STOPPED", str(r))
         self.assertTrue((self.run / "STOP").exists())
 

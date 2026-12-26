@@ -81,7 +81,7 @@ class Reserved(proof.Once):
             if "rec-" in str(b):
                 raise OSError(errno.EIO, "x")
             return real(a, b)
-        with patch.object(sr, "link", link), patch.object(sr, "retry_wait", lambda s: True):
+        with patch.object(sr, "link", link), patch.object(sr, "retry_wait", lambda s: True), patch.object(sr.Run, "_take_back", lambda run: False):  # round 29: nor can the head be taken back
             code, screen = self.refusal(*self.files)
         self.assertEqual([p.name for p in self.run.glob("rec-*.json") if '"STOP"' in p.read_text()], [])
         self.assertNotIn("this_command", screen, code)

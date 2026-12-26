@@ -250,7 +250,7 @@ def claimed(frozen, images=None):
 def repoint_row(n, i, at, image=None, before=None):
     """One service of the close file of the repoint: what runs now, and what ran at the begin (the same, unless `before` is given)."""
     row = {'deployment_commit': PRODUCTION, 'image_sha256': image or IMAGES[n], 'deployment_id': i, 'deployment_created_at': at}
-    return {**row, 'source_repo': 'DarksiedCEO/zbm-zbc', 'source_branch': 'production', 'branch_head_commit': PRODUCTION, 'before': before or dict(row)}
+    return {**row, 'deployment_status': 'SUCCESS', 'source_repo': 'DarksiedCEO/zbm-zbc', 'source_branch': 'production', 'branch_head_commit': PRODUCTION, 'before': before or dict(row)}
 
 
 def images_before(frozen=None, **change):
@@ -1412,7 +1412,7 @@ def trigger_runs(ev):
     """The deployment that takes cron and launch over: made just after the readback of the file."""
     at = _dt.datetime.fromisoformat(ev["captured_at"].replace("Z", "+00:00"))
     stamp = lambda n: (at + _dt.timedelta(microseconds=n)).astimezone(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")  # noqa: E731
-    return {"deployment_id": deployment_id(), "deployment_created_at": stamp(1), "start_command": ADMIN_COMMANDS["backup-trigger"], "captured_at": stamp(2)}
+    return {"deployment_id": deployment_id(), "deployment_created_at": stamp(1), "deployment_status": "SUCCESS", "start_command": ADMIN_COMMANDS["backup-trigger"], "captured_at": stamp(2)}
 
 
 COMMITTED = ("closed-configuration", "secret-commit", "compliance-commission", "routing", "owner-activation:ledger", "owner-activation:legal", "owner-activation:compliance",

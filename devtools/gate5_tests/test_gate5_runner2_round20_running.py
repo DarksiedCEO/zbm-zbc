@@ -210,7 +210,7 @@ class Converged(Base):
     def test_the_note_names_each_with_its_status(self):
         note = self.note("closed-configuration", "staged", lambda ev: svc(ev["converged_export"], "compliance")["latestDeployment"].update(status="CRASHED"))[0]
         self.assertIn("deployed after this step began, with the status Railway shows: " + ", ".join(
-            n + (" (CRASHED)" if n == "compliance" else " (SUCCESS)") for n in SEVEN), note)
+            n + (" (CRASHED, which is no proof that it works: its secrets are not there yet)" if n == "compliance" else " (SUCCESS)") for n in SEVEN), note)
 
     def test_the_commit_of_the_names_says_which_it_did_not_see_deployed(self):
         note = self.note("secret-commit", "secret_commit")[0]
@@ -337,10 +337,10 @@ GUARD = {"compliance_deployments": SCREEN, "compliance_variable_names": SCREEN, 
 FORM = {
     "production_readback": {"services": "images", "result": SCREEN, "checked": SCREEN, "main_merge_commit": "git", "reviewed_head_commit": "git"},
     "adopt": "export", "converge": "export", "inventory": "export", "writer_export": "export", "commission_export": "export", "attest": {"result": SCREEN, "checked": SCREEN, "committed_at": TIME},
-    "staged": {**STAGED, "converged_export": "export", "converged_values": "output", "backup_first_due_utc_seconds": SCREEN, "native_health": SCREEN,
+    "staged": {**STAGED, "ledger_deployment_status": SCREEN, "converged_export": "export", "converged_values": "output", "backup_first_due_utc_seconds": SCREEN, "native_health": SCREEN,
                "control_authentication": SCREEN, "control_health": SCREEN, "alert_delivery_receipt_id": SCREEN, "own_start_commands": SCREEN},
     "secret_commit": {**STAGED, "services": "images", "staged_names": SCREEN, "live_variable_names": "export", "live_names_captured_at": TIME},
-    "ledger_switch": {**STAGED, "compliance_variable_names": "export", "compliance_names_captured_at": TIME},
+    "ledger_switch": {**STAGED, "ledger_deployment_status": SCREEN, "compliance_variable_names": "export", "compliance_names_captured_at": TIME},
     "routing": {**STAGED, "services": "images"},
     "seo_activation": {**STAGED, "native_health": SCREEN, "control_authentication": SCREEN, "seo_capabilities_by_env": SCREEN},
     "compliance_guard": GUARD, "commission_guard": {**GUARD, "unrelated_staged_changes": SCREEN, "staged_on_compliance": SCREEN},
@@ -410,7 +410,7 @@ class FormsBeforeTheRepoint(Base):
 
     def test_the_keys_of_a_row_read_back_later(self):
         """The rows of merge, secret-commit and routing hold nothing the export or the file of the begin did not already show."""
-        first = set(self.at("production-branch-repoint", "images_before")[0]["services"]["ledger"]) - {"deployment_status"}
+        first = set(self.at("production-branch-repoint", "images_before")[0]["services"]["ledger"])
         for step, kind in (("merge", "production_readback"), ("secret-commit", "secret_commit"), ("routing", "routing")):
             for name, row in self.at(step, kind)[0]["services"].items():
                 self.assertEqual(set(row) - first - {"captured_at"}, {"source"} if row.get("source") else {"source_repo", "source_branch"}, (step, name))

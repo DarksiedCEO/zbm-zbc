@@ -46,9 +46,10 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                             'unrelated_staged_changes']},
                     'DEPLOYMENT_ROW': {'set': ['deployment_commit', 'deployment_created_at', 'deployment_id', 'image_sha256']},
                     'REPOINT_FIELDS': {'set': ['before', 'branch_head_commit', 'deployment_commit', 'deployment_created_at',
-                                               'deployment_id', 'image_sha256', 'source_branch', 'source_repo']},
+                                               'deployment_id', 'deployment_status', 'image_sha256', 'source_branch',
+                                               'source_repo']},
                     'READBACK_FIELDS': {'set': ['captured_at', 'deployment_commit', 'deployment_created_at', 'deployment_id',
-                                                'image_sha256', 'source_branch', 'source_repo']},
+                                                'deployment_status', 'image_sha256', 'source_branch', 'source_repo']},
                     'LEDGER_FIELDS': {'set': ['ledger_log_path', 'restart_policy_after', 'restart_policy_before',
                                               'settings_changed', 'variable_names', 'volume_id', 'volume_mount_path']},
                     'GUARD_MALFORMED': 'GUARD_EVIDENCE_MALFORMED:NOTHING_BEGUN_CORRECT_THE_FILE_AND_GIVE_IT_AGAIN',
@@ -222,9 +223,9 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                              'variable names, restart policy and all other settings unchanged; '
                                                              'captured_at = the instant of this readback (after this begin, at '
                                                              'most 30 minutes old); record new rollback deployment IDs: per '
-                                                             'service deployment_id and deployment_created_at (round 19: '
-                                                             "Railway's own creation time; either the deployment the baseline "
-                                                             'export showed or a newer one)',
+                                                             'service deployment_id, deployment_status and '
+                                                             "deployment_created_at (round 19: Railway's own creation time; "
+                                                             'either the deployment the baseline export showed or a newer one)',
                                                              'Per service also `before`: the deployment that ran when you read '
                                                              'the file of this begin (id, creation time, commit, image '
                                                              'digest), read on Railway once more, not copied from the file of '
@@ -394,10 +395,10 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                              'service refuses, and each of the four that this commit staged '
                                                              'must show a deployment id not recorded at any earlier step '
                                                              '(READBACK_REPLAYED) nor shown by the begin export, created after '
-                                                             'this begin (deployment_created_at, round 19); a service the '
-                                                             'commit did not touch shows the deployment seen last, or a newer '
-                                                             'one (it is named); the ids are recorded; zero staged changes '
-                                                             'remain']}],
+                                                             'this begin (deployment_created_at, round 19) and run '
+                                                             '(deployment_status); a service the commit did not touch shows '
+                                                             'the deployment seen last, or a newer one (it is named); the ids '
+                                                             'are recorded; zero staged changes remain']}],
                                                  ['rollback',
                                                   'Do not discard: writes are durable. Reconcile names against '
                                                   'writer-state.json; redeploy recorded rollback deployments if a build '
@@ -407,7 +408,12 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                        {'dict': [['name', 'compliance-commission'], ['kind', 'operator'],
                                                  ['needs', {'tuple': ['secret-commit']}],
                                                  ['actions',
-                                                  {'tuple': ['Before begin, staged only (not committed): on Compliance, '
+                                                  {'tuple': ['First of all, while nothing is staged: the legacy Ledger runs '
+                                                             'production@569b029 with the committed compliance-py grant; '
+                                                             'redeploy its CURRENT deployment only if the commit did not '
+                                                             'restart it (D06). Once the one-shot is staged, no Deploy and no '
+                                                             'Redeploy before the GO of this step',
+                                                             'Before begin, staged only (not committed): on Compliance, '
                                                              'LEDGER_SERVICE_URL=http://ledger.railway.internal:8090 and start '
                                                              'command = the exact compliance_README one-shot; begin refuses '
                                                              'unless the staged readback shows both and nothing else, plus the '
@@ -418,9 +424,6 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                              'guard: both must show the same status and the same names of '
                                                              'Compliance. Take it before you stage the one-shot, or list the '
                                                              'staged name LEDGER_SERVICE_URL in stagedChanges (names only)',
-                                                             'Legacy Ledger runs production@569b029 with the committed '
-                                                             'compliance-py grant; redeploy its CURRENT deployment only if the '
-                                                             'commit did not restart it (D06)',
                                                              'Compliance: press Deploy for the staged one-shot and URL: that '
                                                              'commit starts it, once (restart NEVER). Do not press Redeploy or '
                                                              'Restart, and deploy nothing a second time. Capture the '
@@ -460,7 +463,9 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                              'Close evidence: staged services exactly ledger and compliance '
                                                              '(captured_at), plus the names-only Compliance variable readback '
                                                              'after the commit with its own compliance_names_captured_at; '
-                                                             'LEDGER_SERVICE_URL must be absent']}],
+                                                             'LEDGER_SERVICE_URL must be absent. And ledger_deployment_status: '
+                                                             'the word Railway shows beside the newest deployment of the '
+                                                             'Ledger; it must run (look at its health too)']}],
                                                  ['rollback',
                                                   'First way, the fastest, nothing is built: press Rollback on the recorded '
                                                   'legacy Ledger deployment (the newest one of before this step). Railway '
@@ -501,7 +506,8 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                              'Read back the Ledger: image-sourced, digest equal to the owner '
                                                              'image the ledger-switch phase set',
                                                              'All four deployments are new: created after this begin '
-                                                             '(deployment_created_at, round 19), ids never seen before']}],
+                                                             '(deployment_created_at, round 19), ids never seen before, and '
+                                                             'all four run (deployment_status)']}],
                                                  ['rollback',
                                                   'Restore recorded URL names to their pre-sitting references; redeploy '
                                                   'affected services.'],
@@ -511,10 +517,11 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                  ['actions',
                                                   {'tuple': ['Stage approved limits on ledger, legal, finance, seo; the '
                                                              'operator reads back effective byte limits (not checked by the '
-                                                             'runner: close evidence is the staged-services readback only); '
-                                                             'approve; press Deploy for the staged limits, never commit '
-                                                             'without deploying: nobody knows whether a later Redeploy brings '
-                                                             'limits']}],
+                                                             'runner: close evidence is the staged-services readback and '
+                                                             'ledger_deployment_status, the word Railway shows beside the '
+                                                             'newest deployment of the Ledger); approve; press Deploy for the '
+                                                             'staged limits, never commit without deploying: nobody knows '
+                                                             'whether a later Redeploy brings limits']}],
                                                  ['rollback',
                                                   'Put the limits back to the old side of the staged diff (recorded at '
                                                   'baseline as UNKNOWN unless exposed), then press Deploy for that.'],
@@ -634,8 +641,9 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                              'Close evidence: the readback, and trigger_runs: that new '
                                                              'deployment on its own page (Deployments, View logs, Details, '
                                                              'Configuration, Deploy, Start command): deployment_id, '
-                                                             'deployment_created_at (after captured_at), start_command as the '
-                                                             'page shows it, captured_at']}],
+                                                             'deployment_created_at (after captured_at), deployment_status as '
+                                                             'Railway shows it, start_command as the page shows it, '
+                                                             'captured_at']}],
                                                  ['rollback',
                                                   'Stage the trigger cron cleared and BACKUP_LAUNCH_ENABLED=0 on '
                                                   'backup-trigger, then press Deploy for that: without it the running trigger '
@@ -798,10 +806,10 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                                 'it, variable names, restart policy and all other settings '
                                                                 'unchanged; captured_at = the instant of this readback (after '
                                                                 'this begin, at most 30 minutes old); record new rollback '
-                                                                'deployment IDs: per service deployment_id and '
-                                                                "deployment_created_at (round 19: Railway's own creation time; "
-                                                                'either the deployment the baseline export showed or a newer '
-                                                                'one)',
+                                                                'deployment IDs: per service deployment_id, deployment_status '
+                                                                "and deployment_created_at (round 19: Railway's own creation "
+                                                                'time; either the deployment the baseline export showed or a '
+                                                                'newer one)',
                                                                 'Per service also `before`: the deployment that ran when you '
                                                                 'read the file of this begin (id, creation time, commit, image '
                                                                 'digest), read on Railway once more, not copied from the file '
@@ -986,10 +994,10 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                                 'service refuses, and each of the four that this commit staged '
                                                                 'must show a deployment id not recorded at any earlier step '
                                                                 '(READBACK_REPLAYED) nor shown by the begin export, created '
-                                                                'after this begin (deployment_created_at, round 19); a service '
-                                                                'the commit did not touch shows the deployment seen last, or a '
-                                                                'newer one (it is named); the ids are recorded; zero staged '
-                                                                'changes remain']}],
+                                                                'after this begin (deployment_created_at, round 19) and run '
+                                                                '(deployment_status); a service the commit did not touch shows '
+                                                                'the deployment seen last, or a newer one (it is named); the '
+                                                                'ids are recorded; zero staged changes remain']}],
                                                     ['rollback',
                                                      'Do not discard: writes are durable. Reconcile names against '
                                                      'writer-state.json; redeploy recorded rollback deployments if a build '
@@ -1000,7 +1008,12 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                           {'dict': [['name', 'compliance-commission'], ['kind', 'operator'],
                                                     ['needs', {'tuple': ['secret-commit']}],
                                                     ['actions',
-                                                     {'tuple': ['Before begin, staged only (not committed): on Compliance, '
+                                                     {'tuple': ['First of all, while nothing is staged: the legacy Ledger runs '
+                                                                'production@569b029 with the committed compliance-py grant; '
+                                                                'redeploy its CURRENT deployment only if the commit did not '
+                                                                'restart it (D06). Once the one-shot is staged, no Deploy and '
+                                                                'no Redeploy before the GO of this step',
+                                                                'Before begin, staged only (not committed): on Compliance, '
                                                                 'LEDGER_SERVICE_URL=http://ledger.railway.internal:8090 and '
                                                                 'start command = the exact compliance_README one-shot; begin '
                                                                 'refuses unless the staged readback shows both and nothing '
@@ -1012,9 +1025,6 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                                 'status and the same names of Compliance. Take it before you '
                                                                 'stage the one-shot, or list the staged name '
                                                                 'LEDGER_SERVICE_URL in stagedChanges (names only)',
-                                                                'Legacy Ledger runs production@569b029 with the committed '
-                                                                'compliance-py grant; redeploy its CURRENT deployment only if '
-                                                                'the commit did not restart it (D06)',
                                                                 'Compliance: press Deploy for the staged one-shot and URL: '
                                                                 'that commit starts it, once (restart NEVER). Do not press '
                                                                 'Redeploy or Restart, and deploy nothing a second time. '
@@ -1058,7 +1068,9 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                                 '(captured_at), plus the names-only Compliance variable '
                                                                 'readback after the commit with its own '
                                                                 'compliance_names_captured_at; LEDGER_SERVICE_URL must be '
-                                                                'absent']}],
+                                                                'absent. And ledger_deployment_status: the word Railway shows '
+                                                                'beside the newest deployment of the Ledger; it must run (look '
+                                                                'at its health too)']}],
                                                     ['rollback',
                                                      'First way, the fastest, nothing is built: press Rollback on the recorded '
                                                      'legacy Ledger deployment (the newest one of before this step). Railway '
@@ -1102,7 +1114,8 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                                 'Read back the Ledger: image-sourced, digest equal to the '
                                                                 'owner image the ledger-switch phase set',
                                                                 'All four deployments are new: created after this begin '
-                                                                '(deployment_created_at, round 19), ids never seen before']}],
+                                                                '(deployment_created_at, round 19), ids never seen before, and '
+                                                                'all four run (deployment_status)']}],
                                                     ['rollback',
                                                      'Restore recorded URL names to their pre-sitting references; redeploy '
                                                      'affected services.'],
@@ -1113,10 +1126,11 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                     ['actions',
                                                      {'tuple': ['Stage approved limits on ledger, legal, finance, seo; the '
                                                                 'operator reads back effective byte limits (not checked by the '
-                                                                'runner: close evidence is the staged-services readback only); '
-                                                                'approve; press Deploy for the staged limits, never commit '
-                                                                'without deploying: nobody knows whether a later Redeploy '
-                                                                'brings limits']}],
+                                                                'runner: close evidence is the staged-services readback and '
+                                                                'ledger_deployment_status, the word Railway shows beside the '
+                                                                'newest deployment of the Ledger); approve; press Deploy for '
+                                                                'the staged limits, never commit without deploying: nobody '
+                                                                'knows whether a later Redeploy brings limits']}],
                                                     ['rollback',
                                                      'Put the limits back to the old side of the staged diff (recorded at '
                                                      'baseline as UNKNOWN unless exposed), then press Deploy for that.'],
@@ -1246,8 +1260,9 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                                 'Close evidence: the readback, and trigger_runs: that new '
                                                                 'deployment on its own page (Deployments, View logs, Details, '
                                                                 'Configuration, Deploy, Start command): deployment_id, '
-                                                                'deployment_created_at (after captured_at), start_command as '
-                                                                'the page shows it, captured_at']}],
+                                                                'deployment_created_at (after captured_at), deployment_status '
+                                                                'as Railway shows it, start_command as the page shows it, '
+                                                                'captured_at']}],
                                                     ['rollback',
                                                      'Stage the trigger cron cleared and BACKUP_LAUNCH_ENABLED=0 on '
                                                      'backup-trigger, then press Deploy for that: without it the running '
@@ -1401,6 +1416,7 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                 'owner-activation:finance', 'owner-activation:seo', 'control-activation',
                                                 'portal', 'ledger-switch', 'owner-limits', 'crash-notification',
                                                 'schedule-activation', 'capacity']},
+                    'NOT_BEGUN_THEN': 'not begun',
                     'NO_COMMIT_HERE': 'nothing is staged: the names the writer set are live already. There is no commit in '
                                       'this step: leave committed_at out of the close file; deploy the services after this '
                                       'begin. If you do commit something here: note the time just before, with the seconds, '
@@ -1505,6 +1521,7 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                               ['control-activation',
                                                {'set': ['alert_delivery_receipt_id', 'control_authentication',
                                                         'control_health']}],
+                                              ['owner-limits', {'set': ['ledger_deployment_status']}],
                                               ['owner-activation:ledger', {'set': ['control_authentication', 'native_health']}],
                                               ['owner-activation:legal', {'set': ['control_authentication', 'native_health']}],
                                               ['owner-activation:compliance',
@@ -1809,8 +1826,8 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                     'CRASH_KEYS': {'set': ['captured_at', 'crashed_at', 'deployment_created_at', 'deployment_id',
                                            'deployment_status', 'matching_email_received', 'service']},
                     'ROUTING_REDEPLOYED': {'tuple': ['detection', 'orchestrator', 'stripe-gateway']},
-                    'LEDGER_READBACK_FIELDS': {'set': ['captured_at', 'deployment_created_at', 'deployment_id', 'image_sha256',
-                                                       'source']},
+                    'LEDGER_READBACK_FIELDS': {'set': ['captured_at', 'deployment_created_at', 'deployment_id',
+                                                       'deployment_status', 'image_sha256', 'source']},
                     'COMMISSION_LOG_RECORDS_MAX': 16,
                     'NOTHING_AFTER_THE_ONE_SHOT': 'COMMISSION_NOTHING_DEPLOYED_AFTER_THE_ONE_SHOT',
                     'AFTER_THE_ONE_SHOT': {'set': ['captured_at', 'deployment_created_at', 'deployment_id', 'log_ends_at',
@@ -1818,7 +1835,8 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                     'NEVER_AGAIN': 'do not redeploy and do not restart Compliance while its newest deployment is the one-shot: '
                                    'it would run again',
                     'SCHEDULE_KEYS': {'set': ['captured_at', 'cron', 'first_due_utc_seconds', 'trigger_launch_enabled']},
-                    'TRIGGER_RUNS': {'set': ['captured_at', 'deployment_created_at', 'deployment_id', 'start_command']},
+                    'TRIGGER_RUNS': {'set': ['captured_at', 'deployment_created_at', 'deployment_id', 'deployment_status',
+                                             'start_command']},
                     'ADMIN_ROLES': {'dict': [['coordinator',
                                               '/opt/venv/bin/python -I -B /opt/zbm-maintenance/admin_launcher.py coordinator'],
                                              ['observer',
@@ -1991,6 +2009,13 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                     'RECORD_GONE': 'ONE_TIME_STEP_WAS_BEGUN_ITS_RECORD_IS_GONE',
                     'SILENT_COMMAND_LINE': 'RAILWAY_COMMAND_LINE_DOES_NOT_ANSWER',
                     'NEEDS_THE_COMMAND_LINE': {'tuple': ['production-branch-repoint', 'closed-configuration']},
+                    'ONE_SHOT_IS_STAGED': 'the one-shot may be staged on Compliance now: the button Deploy would start it, and '
+                                          'it can run only once. Press no Deploy and no Redeploy while it is staged. If a line '
+                                          'below asks for one: discard the staged changes first, look that nothing is staged '
+                                          'any more, then do what the line says, look at Compliance and the Ledger again, '
+                                          'stage LEDGER_SERVICE_URL and the start command again, make both files new and give '
+                                          'this command again',
+                    'AFTER_THE_DISCARD': 'only after you discarded the staged changes, as the first line says: ',
                     'CLOCK_RULES': {'dict': [['sitting',
                                               {'dict': [['baseline for the repoint',
                                                          {'tuple': ['baseline', 'decisions', 'production-branch-repoint']}],
@@ -2083,6 +2108,9 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                  {'tuple': ['measured_at', 'stores', 'end_state_export',
                                                             'portal_health_read_from']}],
                                                 ['admission', {'tuple': ['measured_at', 'stores']}]]},
+                    'BACK_FROM': {'tuple': ['routing', 'owner-limits', 'owner-activation:ledger', 'owner-activation:legal',
+                                            'owner-activation:compliance', 'owner-activation:finance',
+                                            'owner-activation:seo']},
                     'ALL_NEW': 'each of these must show, in converged_export, a deployment made after your commit, also one '
                                'that you do not list in staged_services. Railway may deploy nothing for a service whose values '
                                'did not change. Then open its newest deployment (Deployments, View logs, Details, '
