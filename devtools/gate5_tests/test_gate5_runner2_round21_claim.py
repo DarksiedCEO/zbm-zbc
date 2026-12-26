@@ -79,7 +79,7 @@ class Commands(r18.Base):
 
     def merge(self, now):
         """The next step, by its real commands: what the wrong record used to block."""
-        rows = {n: {"source_repo": "DarksiedCEO/zbm-zbc", "source_branch": "production", "deployment_status": "SUCCESS", **now[n], "captured_at": rs.captured_at()} for n in FOUR}
+        rows = {n: {"source_repo": "DarksiedCEO/zbm-zbc", "source_branch": "production", **now[n], "captured_at": rs.captured_at()} for n in FOUR}
         self.assertIsNone(refused(self.call, "begin", "merge"))
         for r in rows.values():
             r["captured_at"] = rs.captured_at()
@@ -228,6 +228,12 @@ class EveryWrongFile(slips.Slips):
     without a deployment after the begin. Begin refuses, or the true close passes and asks about exactly the services that differ."""
     test_the_list_of_begin_files_is_complete = test_the_honest_files_finish = test_after_one_slip_the_right_files_finish = None
     test_a_wrong_time_of_a_deployment_the_run_had_not_seen = test_after_one_slip_in_a_close_file_the_right_files_finish = None
+
+    def production_beside(self, export, rows):
+        """The close files here are the truth, so production shows the same deployments."""
+        for n, i, at in rows:
+            next(s for s in export["services"] if s["service"]["name"] == n)["latestDeployment"].update(id=i, at=at)
+        return export
 
     def rows(self, n, truth, others, at):
         """name of the case -> (the row given for service n, does its digest differ from the truth)."""

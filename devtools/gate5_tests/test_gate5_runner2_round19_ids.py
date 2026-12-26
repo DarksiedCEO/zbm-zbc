@@ -233,7 +233,8 @@ class Unplanned(Walk):
 
     def test_every_evidence_that_shows_a_deployment_is_here(self):
         shows = {(s, k) for s, k, ev, _, _ in self.seen if "deployment_id" in str(ev) or "latestDeployment" in str(ev)}
-        self.assertEqual({x for x in shows if x not in UNPLANNED}, {
+        self.assertEqual({s for s, k in shows if k == "close_export"}, set(rs.TWO_FILES))
+        self.assertEqual({x for x in shows if x not in UNPLANNED and x[1] != "close_export"}, {
             ("production-branch-repoint", "images_before"), ("compliance-commission", "commission"), ("schedule-activation", "schedule"), ("baseline", "baseline"), ("new-resources", "adopt"), ("closed-configuration", "staged"), ("closed-configuration", "converge"),
             ("secret-provision", "inventory"), ("secret-commit", "writer_export"), ("compliance-commission", "commission_export"), ("capacity", "capacity")})
 
@@ -272,7 +273,10 @@ class Unplanned(Walk):
                 export = e if "services" in e else next(v for v in e.values() if type(v) is dict and "services" in v)
                 st, i, created = self.last(run, service)[-1]
                 new = {"id": str(uuid.uuid4()), "at": stamp(dt.datetime.fromisoformat(created) + dt.timedelta(milliseconds=1)), "status": "SUCCESS"}
-                if kind == "capacity":  # round 20 (H5): the end state shows that each service runs the plan
+                if kind == "close_export":  # round 30: the file beside it names the same new one, or none
+                    run = copy.copy(run)
+                    run.rows = [r for r in run.rows if r[0] != service]
+                if kind in ("capacity", "close_export"):  # round 20 (H5): the end state shows that each service runs the plan
                     new = {"id": new["id"], "at": export["captured_at"], "status": "SUCCESS"}
                 next(s for s in export["services"] if s["service"]["name"] == service)["latestDeployment"] = new
                 note, facts = self.note(step, kind, e, run, now)
@@ -282,7 +286,7 @@ class Unplanned(Walk):
                 n += 1
             if kind in ("inventory", "writer_export"):  # nothing was deployed since the export before it
                 self.assertNotIn("redeployed since", before)
-        self.assertEqual(n, 7 * 4)
+        self.assertEqual(n, (7 + 16) * 4)
 
     def test_what_a_wrong_build_leaves_is_repaired_by_a_redeploy(self):
         """A rebuild has another image: refused; the recorded image deployed again is a new deployment, and passes."""
@@ -334,7 +338,7 @@ class EveryId(Walk):
 
 
 INSTANT = {  # kind -> {key of the evidence: where its instant is}; '=' the key is an instant; text in brackets: why it needs none
-    "baseline": "captured_at", "adopt": "captured_at", "converge": "captured_at", "inventory": "captured_at", "writer_export": "captured_at", "commission_export": "captured_at",
+    "baseline": "captured_at", "close_export": "captured_at", "adopt": "captured_at", "converge": "captured_at", "inventory": "captured_at", "writer_export": "captured_at", "commission_export": "captured_at",
     "images_before": "captured_at", "decisions": "(typed at this terminal)", "writer_state": "(the writer's own file)", "attest": "(a statement, not a readback)",
     "repoint": "captured_at", "seo_activation": "captured_at", "schedule": {"trigger_runs": "?trigger_runs.captured_at", "*": "captured_at"}, "compliance_guard": "captured_at",
     "commission_guard": "captured_at", "crash": "captured_at", "capacity": {"end_state_export": "?end_state_export.captured_at", "*": "measured_at"}, "routing": {"services": "services.*.captured_at", "*": "captured_at"},

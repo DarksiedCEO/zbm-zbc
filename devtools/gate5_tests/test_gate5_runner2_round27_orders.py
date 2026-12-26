@@ -2,6 +2,7 @@
 begin, go on, by hand, all the same) may stand un-negated only where they are written down here by hand; and what the screens state beside an order (under any key that is no order) must hold the words written down here.
 Synthetic data only."""
 import ast
+import collections
 import functools
 import re
 import sys
@@ -35,13 +36,13 @@ PERMITTED = {
                   "closed-configuration operations remove", "DELETE only for the frozen plan's delete operations", "delete targets", "delete only approved restore targets", "Remove portal domain and service after founder inspection",
                   "Delete exactly this and nothing else", "take it out of variableNames there", "take the others out and give the same command again"),
     "put back": ("Go back to the reviewed checkout", "Go back to a clean checkout",
-                 "Restore recorded URL names", "First put back whatever made the crash", "Put the limits back to the old side of the staged diff", "Then put everything back to the old side of the kept staged diff", "Until you put them back", "restore to approved empty isolated targets",
+                 "put the recorded URL names back to their pre-sitting references", "First put back whatever made the crash", "Put the limits back to the old side of the staged diff", "Then put everything back to the old side of the kept staged diff", "Until you put them back", "restore to approved empty isolated targets",
                  "delete only approved restore targets", 
                  
                  "put it back as sitting 1 left it", "Put the path back to the one ledger-switch will set", "put the source branch back and start a new run",
                  ),
     "the phrase": ("Type exactly \"~\"", "Type exactly \"%s\" only if that is what you saw", "type the words by hand", "Type the phrase to put your STOP beside it", "Type the phrase to stop it now"),
-    "deploy": ("this page shows", "which staged change you press Deploy for", "if that one has the image of the table", "repeats the start command shown there", "press Deploy for that", "press Deploy for these staged changes", "would repeat the start command of the crash",
+    "deploy": ("this page shows", "press Deploy for it.", "press Redeploy on the row of the newest deployment of each service named here", "which staged change you press Deploy for", "if that one has the image of the table", "repeats the start command shown there", "press Deploy for that", "press Deploy for these staged changes", "would repeat the start command of the crash",
                "Redeploy its recorded healthy deployment", "on ~, press Deploy for it", "press Deploy for it (not Redeploy)", "press Deploy for the staged limits, never commit without deploying", "then press Redeploy on that row", "then press Deploy", "and any Deploy or Redeploy would start the Ledger with PORT 27001",
                "press Deploy for the staged changes, never commit without deploying", "only this Deploy starts the owner image", "press Deploy for the staged changes", "Press Deploy for the staged changes and give that new deployment",
                "the button Deploy would start it", "press Deploy for it and read the new deployment",  # round 28, item 51
@@ -50,18 +51,21 @@ PERMITTED = {
                "commit, deploy observer", "deploy that service once more, wait until it runs", "Redeploy on ITS row, no new build", "Set that variable on seo, deploy", "deploy Compliance once more", "accept-deploy beyond",
                "deploy commit 569b029", "redeploy each service's recorded pre-repoint deployment", "redeploy its recorded pre-repoint deployment", "still deploy DarksiedCEO/zbm-zbc production", "redeploy the recorded post-repoint deployment",
                "redeploy recorded rollback deployments", "redeploy its CURRENT deployment only if", "Redeploy CURRENT deployments of orchestrator",
-               "redeploy affected services", "deploy each after this begin", "deploy the coordinator, look at it", "commit and deploy the observer with its alerts",
+               "by Redeploy on its row, as the first line says", "the button Deploy would bring them to life before this step is begun", "press Redeploy on the row of the newest deployment of that service", "a Redeploy leaves out what is only staged",
+               "deploy each after this begin", "deploy the coordinator, look at it", "commit and deploy the observer with its alerts",
                "deploy it once more", "Deploy after the commit, not before it", "deploy the services after this begin", "changes with every deploy",
                "Redeploy ~ (same configuration)", "Deploy ~ and ~ once more", "Then deploy each of these once more", "deploy only that one once more", "let the ledger deploy, read everything back", "redeploy that earlier deployment",
                "activate, commit and deploy nothing more", "deploy the ledger first and look at its health", "commit and deploy observer before you close", "Railway may deploy nothing for a service", "deploy once more (never the one-shot"),
     "begin": ("the button Deploy would start it", "correct it and begin again", "only this run can begin it", "give the same begin with the new file", "give the same begin again", "begin it again in THIS run, for no other run can", "begin it there"),
-    "go on": ("the settings go on showing the new ones", "the settings go on showing the new values", "Go on only as the coordinator says", "go on with nothing in this run", "Go on with nothing in it, put nothing back"),
+    "go on": ("if it shows this run, go on", "the callers would go on asking the new address", "When he says that the step may go on", "the settings go on showing the new ones", "the settings go on showing the new values", "Go on only as the coordinator says", "go on with nothing in this run", "Go on with nothing in it, put nothing back"),
     "by hand": ("put together from two readings or changed by hand", "deployed or redeployed by hand", "Give the command by hand in Terminal", "type its name by hand", "type the word by hand", "type the words by hand"),
     "a made-up value": (),
-    "all the same": ("The stop holds all the same", "the stop holds all the same", "This run is lost all the same")}
+    "all the same": ("The stop holds all the same", "the stop holds all the same", "This run is lost all the same", "Whether it ran on Railway all the same, nobody can see here")}
 SHORT = {"deploy": {"deploy;", "redeploy;", "redeploy."}}  # an action of a step, one word
 # What the screens state under a key that is no order: (function, key) -> the words it must hold.
 SAYS = {
+    ("nothing_by_hand", "the_step_was"): "only that the runner had not begun it|tell the coordinator", ("(module)", "initialised"): "do not give init again|Nothing is begun in it",
+    ("(module)", "secret-commit"): "by Redeploy on its row",
     ("nothing_by_hand", "why"): "the answer was not that nothing was done by hand", ("nothing_by_hand", "recorded_as"): "the answer was not that nothing was done by hand",
     ("damaged", "what_it_means"): "nothing goes on while it lasts", ("registry_line", "what_it_means"): "Which of the two is right cannot be told here. Nothing goes on while it lasts", ("need_the_latch", "its_directory"): "is proven to be its own",
     ("all_damage", "it_is"): "not what the runner wrote", ("all_damage", "the_key_store"): "it is older than the files",
@@ -211,6 +215,50 @@ REVERSED = (
     ("capacity_report", "more than 32 files. Delete nothing.", "more than 32 files. Delete the largest ones."), ("capacity_report", "do NOT enlarge the volume", "enlarge the volume"))
 
 
+FIRST_WORD = re.compile(r"[^A-Za-z]*(?:(?:but|then|and|so|first|now|also) )*([A-Za-z']+)(?: ([A-Za-z]+))?", re.I)
+# Round 30 (rt-counterfeit, logged since round 28 as CF-4): the reader above knows ten kinds of orders. An order in a word that it does not know ("Erase", "Reset") is seen here: by its first word.
+# What a clause may order, and how many clauses do so in all sources. A count that changes: read the new clause ("change", "exchange" and "touch" are always "nothing").
+ACTIONS = """
+    activate:2 add:4 adopt:1 apply:2 approve:5 begin:17 change:41 close:21 commit:12 confirm:1 connect:1 correct:14 create:2 delete:5 deploy:15 discard:6 enable:1 enter:1 exchange:3 freeze:2 init:2
+    install:2 launch:2 merge:2 move:3 open:22 press:22 publish:1 put:16 redeploy:9 remove:2 replace:1 restart:1 restore:1 reuse:1 revert:1 run:4 set:4 squash:1 stage:16 start:2 stop:13 take:17 touch:2
+    turn:1 type:11 unlock:2 use:2 write:6
+"""
+# Every other first word of a clause: no order that changes anything on Railway, on this Mac or in the record.
+OTHER_FIRST_WORDS = """
+    a accept acceptance additional admin admission adopted after again against ago alert all always an and andre another answer any anything approval approved asked asking at authenticated authority b
+    backup baseline before binding both bound branch but by call capacity capture captured chain changed changes check checked checklist client closed committed committing compare compared compliance
+    config contact control converge converged coordinator copy crashed created credential credentialplan cron custody d darksiedceo decision decisions dedicated default deferred deployed deploying
+    deployment deployments detection did differences do docs does due durable each either empty end equal every evidence exact exactly existing explicitly export exporting fail fetch find follow for
+    founder free fresh from frozen get git give giving go growth here hidden hold how https if image images import in inspect inventory is it its keep key last later leave ledger legacy legal less
+    limitations log logout look macos main main's make matching may measure measured more most names native nearly neither never new no nobody none not note nothing null observer of on once one only
+    oom operator or otherwise p package packages past paste path per perform port portal pre prepare preservation private production project provision provisioning pst public r railway railway's re
+    read readback reading reconcile record refused rehearsed removed repointed report required result retain reviewed right rollout round row s same save say schedule schedules second secret see seed
+    send seo separate separately service settings signal since sitting sleeping some something source staged stagedchanges status steps still stopped synthetic sys taken tell term that the then there
+    these they this three time timeout to today's too trigger true two typed types unexpected until up usr utc values variable variablenames verify wait waiting warning was way what when where whether
+    which while who why with within without words writer writes writing written x you your zero
+"""
+
+
+def first_words(sources):
+    """{first word of a clause: how often}, and of the clauses that begin with change, exchange or touch what is not "nothing"."""
+    found, more = collections.Counter(), []
+    for source in sources.values():
+        for text in read(source)[0]:
+            for clause in re.split(r"(?<=[.;:])\s|, (?=but|then|and)", text):
+                m = FIRST_WORD.match(clause)
+                if m:
+                    found[m[1].lower()] += 1
+                    if m[1].lower() in ("change", "exchange", "touch") and (m[2] or "").lower() != "nothing":
+                        more.append(clause)
+    return found, more
+
+
+def word_faults(sources):
+    found, more = first_words(sources)
+    actions = {w: int(n) for w, n in (x.split(":") for x in ACTIONS.split())}
+    return more + sorted(set(found) - set(actions) - set(OTHER_FIRST_WORDS.split())) + [(w, n, found[w]) for w, n in actions.items() if found[w] != n]
+
+
 class Orders(unittest.TestCase):
     maxDiff = None
 
@@ -240,6 +288,17 @@ class Orders(unittest.TestCase):
                         silent.append((name, source[m.start():m.start() + 70]))
         self.assertGreater(n, 15)
         self.assertEqual(silent, [])
+
+    def test_every_first_word(self):
+        self.assertEqual(word_faults(SOURCES), [])
+
+    def test_an_order_in_a_new_word_is_seen(self):
+        """Orders that no form of ORDERS knows, in the place of a harmless one."""
+        for words, opposite in (("Change nothing on Railway", "Erase it on Railway"), ("Change nothing on Railway", "Change it on Railway"), ("Look at the activity", "Reset the activity"), ("Look at the activity", "Unlock the activity")):
+            name = next(n for n, s in SOURCES.items() if words in s)
+            changed = {**SOURCES, name: SOURCES[name].replace(words, opposite, 1)}
+            with self.subTest(opposite=opposite):
+                self.assertNotEqual(word_faults(changed), [])
 
 
 if __name__ == "__main__":

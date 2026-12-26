@@ -106,11 +106,11 @@ class Unplanned(Base):
         self.call("begin", "merge")
         images = sr.chain_facts(sr.open_run(self.run, self.plan)[0].chain, "production-branch-repoint")["images"]
         rows = rs.merge_evidence({n: {"source_repo": "DarksiedCEO/zbm-zbc", "source_branch": "production", "deployment_commit": "569b02960dc0d2eb6b6901c6ab4cb2e43f8d161a",
-                                      "image_sha256": images[n], "deployment_id": i, "deployment_created_at": at, "deployment_status": "SUCCESS", "captured_at": rs.captured_at()}
+                                      "image_sha256": images[n], "deployment_id": i, "deployment_created_at": at, "captured_at": rs.captured_at()}
                                   for n, (i, at) in rs.running(self.frozen).items()})
         new, now = str(uuid.uuid4()), dt.datetime.now(dt.timezone.utc)
         rows["services"]["detection"].update(deployment_id=new, deployment_created_at=now.isoformat(), captured_at=rs.captured_at())
-        got, said = self.printed("close", "merge", "--result", "PASS", "--evidence", self.ev(rows))
+        got, said = self.printed("close", "merge", "--result", "PASS", "--evidence", self.ev(rows), "--production-export", self.ev(rs.close_export(self.frozen, self.run, "merge", rows)))
         self.assertIsNone(got)
         line = "detection was redeployed since production-branch-repoint, not by this step (deployment " + new + ")"
         self.assertIn(line, said)

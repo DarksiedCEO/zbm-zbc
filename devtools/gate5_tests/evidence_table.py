@@ -62,7 +62,11 @@ def files_of(seen, steps):
 def table(seen, steps):
     """seen: what test_gate5_runner2_round19_ids.walk gives; steps: the runner's STEPS."""
     lines = ["| Step | File | Keys |", "|---|---|---|"]
+    takes_a_second = {step for step, kind, _, _, _ in seen if kind == "close_export"}  # round 30
+    rows = []
     for step, slot, ev in files_of(seen, steps):
+        rows += [(step, slot, ev), *([(step, "close `--production-export`", next(e for s, k, e, _, _ in seen if (s, k) == (step, "close_export")))] if step in takes_a_second and slot.startswith("close") else [])]
+    for step, slot, ev in rows:
         lines.append("| %s | %s | %s |" % (step, slot, keys(ev)))
     # Round 21 (rt-inquisitor J8): the admission run, whose capacity takes no export and whose attestation names the run.
     first = {(step, kind): ev for step, kind, ev, _, _ in reversed(seen)}

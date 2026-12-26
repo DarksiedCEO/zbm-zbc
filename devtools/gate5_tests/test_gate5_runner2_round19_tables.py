@@ -39,6 +39,7 @@ WHY_NOT = {  # table -> (how many of its entries no case notices, why)
     "sitting_runner.GUARD_TABLE": (23, "UNKNOWN is also the answer for what is not in the table, and past config.load is FATAL beside any word: round26_guard has every word at every place through the real begin"),
     "sitting_runner.GUARD_PLACES": (4, "what each accepted word says, on a screen; that it is accepted: round26_guard"),
     "sitting_runner.DOUBT_KEYS": (12, "the keys of a doubt file: round26_guard.test_files_that_are_no_doubt"),
+    "sitting_runner.WHILE_STAGED": (6, "what a refusal says while something is staged: round29_staged, round30_crew.WhileStaged"),
     "sitting_runner.DECLINED": (3, "what a declined question says, on a screen: round27_questions has every question"),
     "sitting_runner.DOUBT_KINDS": (4, "the kinds of a doubt file: round26_guard.test_files_that_are_no_doubt"),
     "sitting_runner.NOT_JUDGED": (1, "one line on a screen: round26_guard.test_a_file_that_is_no_clean_text"),
@@ -60,7 +61,8 @@ WHY_NOT = {  # table -> (how many of its entries no case notices, why)
     "sitting_runner._CORE": (8, "names on a screen: the row of backup-proof in MUST_RUN_FIRST"),
     "sitting_runner.STOP_EXIT": (2, "the exit status of the real `stop`: test_gate5_runner2_round22_state.StopAlwaysWorks"),
     "sitting_runner.DEPLOY_AGAIN": (9, "which refusals name every service at once: test_gate5_runner2_round22_time.OneCommitPerService, test_gate5_runner2_round23b_all"),
-    "sitting_runner.EVIDENCE_KINDS": (14, "captured_at of four exports, of writer_export, of commission_export, and of the exports inside the staged and the capacity file: export_for checks the same instant itself; code and ids "
+    "sitting_runner.CANNOT_RUN": (7, "the same table by hand, and every step walked with it: test_gate5_runner2_round30_one_rule"),
+    "sitting_runner.EVIDENCE_KINDS": (15, "captured_at of five exports (round 30: that of a close too), of writer_export, of commission_export, and of the exports inside the staged and the capacity file: export_for checks the same instant itself; code and ids "
                                           "of decisions, writer_state and attest: empty or unused, these kinds have no instant and no id"),
 }
 
