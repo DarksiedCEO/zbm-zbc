@@ -1428,7 +1428,7 @@ def stop_sighted(d, where, decided=False, found=(), who=None, of=None):
 # be proven here (a size, an age and a name prove nothing), and an order that was followed gave a one-time step its GO twice, two rounds in a row. The runner still takes the exact bytes when they
 # are there; to lay them there is the coordinator's act, by a page of his own.
 NOTHING_BACK = ('put nothing back and take nothing away: not in this directory, not in the record of used evidence, not in the keychain, and no copy of them. Look on Railway what was done last, change nothing '
-                'there, and contact the coordinator with this screen')
+                'there, and contact the coordinator with this screen (his page: docs/deploy/gate5-coordinator-page.md)')
 
 def damaged(name):
     """What the operator does about a file of the run that is not what the runner wrote (round 22). The commands say it of ALL files at once (all_damage)."""
@@ -6041,6 +6041,8 @@ def show_facts(facts):
         if k not in bookkeeping:
             show(json.dumps({'will_be_recorded': k, 'value': v}))
 
+# Round 27 (coordinator, 2026-12-25): which copy is the newest can be found out later only if there are copies.
+COPY_NOW = 'before the next command: copy the run directory and the record of used evidence to the other disk, with the command under "The copy after every step" in the checklist'
 LANDED = {'PASS': 'PASS_COMMITTED_THEN_', 'UNKNOWN': 'STEP_IS_BEGUN_THEN_'}
 SEE_STATUS = {'the_step_is_begun': 'do not begin it again: status --run <run> shows its actions and what comes next'}
 SEE_CLOSED = {'the_step_is_closed': 'it is closed PASS and stays so: do not give this command again. status --run <run> shows what comes next'}
@@ -6519,7 +6521,7 @@ def reservation_says(stopped, late):
     """Round 27 (rt-nemesis R26-NEM-4, rt-inquisitor R26-INQ-4): what a one-time step that a run holds without having begun it can still become. The ONE sentence of status, `stop` and every refusal."""
     if stopped is True or late:
         return ('it was reserved for this run and never started. This run ' + ('is stopped' if stopped is True else 'can no longer be completed') + ', so the step can never begin here, and no other run can begin it either. '
-                'Change nothing and contact the coordinator')
+                'Change nothing and contact the coordinator (his page: docs/deploy/gate5-coordinator-page.md)')
     if stopped is not False:
         return 'it is reserved for this run and not begun. Whether this run is stopped is not known now: give `status` again before anything else'
     return 'a begin was cut off before its record. It is not begun, and only this run can begin it'
@@ -8283,7 +8285,7 @@ def _close_locked(run, frozen, name, result, evidence, confirmed, reason=None, t
     else:
         run.append(name, 'PASS', evidence_sha=ev_sha, note=note, facts=with_parts(facts, parts))
         run.passed = name
-        out = {'step': name, 'status': 'PASS', 'note': note}
+        out = {'step': name, 'status': 'PASS', 'note': note, 'copy_now': COPY_NOW}
         if name == 'closed-configuration':
             # Round 11b (D12): the control/schedule-activation deadline, printed when the first due is recorded.
             out['control_schedule_activation_deadline'] = first_due_deadline((facts or {}).get('first_due_utc_seconds'))

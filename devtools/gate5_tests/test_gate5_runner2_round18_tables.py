@@ -123,7 +123,7 @@ class TestsDoNotAskTheCode(unittest.TestCase):
         "what the run itself recorded or printed is read back: that is the answer under test, no table of the code (round 26)": """
             test_through_the_real_begin test_an_admission_run test_their_number_is_bounded_and_a_fact_is_still_kept test_any_other_place_is_unknown_beside_every_word
             test_a_file_that_is_no_clean_text test_a_secret_is_never_shown_or_kept asks_what_matters_first test_a_fact_in_a_file_of_another_form_is_not_judged_and_not_lost
-            test_a_damaged_file_is_refused_whatever_it_says screen_of states test_no_order_in_any_state test_what_counts_as_an_order test_every_pair test_every_open_step test_an_old_baseline_before_the_repoint test_the_keys_of_capacity""",
+            test_a_damaged_file_is_refused_whatever_it_says screen_of states test_no_order_in_any_state test_what_counts_as_an_order test_every_pair test_every_open_step test_an_old_baseline_before_the_repoint test_the_keys_of_capacity test_they_name_each_other""",
         "the evidence identity has no literal (it names whatever the test built); its own rules are tested apart": """
             test_the_file_is_read_once one_unjudged test_a_guard_older_than_a_doubt test_every_fault_of_the_export_is_a_plain_refusal test_declared_places_only
             test_an_order_without_meaning_is_no_difference""",
