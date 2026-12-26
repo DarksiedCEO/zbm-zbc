@@ -3,7 +3,7 @@
 Private fields contain sensitive in-memory objects: opaque repr is accidental
 logging protection, not isolation from code running in the same Python process.
 """
-import argparse,errno,fcntl,hashlib,json,os,re,sys
+import argparse,errno,fcntl,hashlib,json,os,re,stat,sys
 from dataclasses import dataclass
 
 class Refused(ValueError):pass
@@ -37,6 +37,54 @@ def outside(x,then='NOT_OUR_WORDS'):
   if len(shown)+len(one)>80:return '"'+shown+'"[CUT:%d]:'%len(text)+then
   shown+=one
  return '"'+shown+'":'+then
+# Round 28 (rt-labyrinth R27-LAB-4): the program's own JSON files, by their keys. Given as evidence they looked like files with a secret (their commits and digests), and the order was to delete them.
+PROGRAM_FILES={
+ 'approved_decisions.json':'authority budget_policy memory_units new_volumes pid_policy production_applied resources schedule schema usage_policy usage_remaining_percent usage_reserve_percent workspace_monthly_budget_usd',
+ 'capacity_profile.json':'approval capture_limits container_resources growth manual_warning_percent measurement_required policy production_applied schema',
+ 'open_decisions.json':'decisions rule schema status',
+ 'release_images.json':'admin_roles client_portal images platform schema',
+ 'rollout_manifest.json':'apply_strategy capacity_profile executable failure_policy image_manifest image_source_commit new_roles owner_start_order owner_stop_order phases production_access schema status unresolved',
+ 'topology_plan.json':'additional_external_consumers capture_limits coordination evidence executable external_inventory_complete external_inventory_evidence roles routing schedule schema source_sha start_order stop_order stripe_private_name',
+}
+def program_file(obj):
+ return next((n for n,keys in PROGRAM_FILES.items() if set(obj)==set(keys.split())),None) if type(obj)is dict else None
+# Round 28 (rt-puppeteer R27-PUP-1): the ONE version of the Railway command line that the writer and the readback take: their contract was read with it.
+RAILWAY_CLI='5.71.0'
+def railway_cli(said):
+ """None, or the refusal (code, what to do) for what `railway --version` printed (None: it gave no answer). It names both versions."""
+ if type(said)is str and re.fullmatch('railway '+re.escape(RAILWAY_CLI)+r'\n?',said):return None
+ how='install the Railway command line in version '+RAILWAY_CLI+' exactly, a newer one is not taken either; look with `railway --version` in this same terminal; then give the same command again. If you cannot, or it stays so: do not go on, and contact the coordinator'
+ if said is None:return 'RAILWAY_COMMAND_LINE_DOES_NOT_ANSWER',{'needed':RAILWAY_CLI,'how':'`railway --version` gave no answer in this terminal. '+how[0].upper()+how[1:]}
+ return 'RAILWAY_COMMAND_LINE_OF_ANOTHER_VERSION',{'found':outside(said.strip()),'needed':RAILWAY_CLI,'how':how}
+# Round 28 (rt-blackout R27-BLACKOUT-1, rt-siphon R27-SIPHON-4, rt-gremlin R27-GREMLIN-4): the rules for the file that a side program writes (freeze_plan, writer_binding, converged_values_readback), written once.
+def output_place(out,private):
+ """None, or the refusal for an output path, before any work: absolute and below the private directory, its folder is there and can be looked at, a name every disk takes, and nothing at it."""
+ out=os.fspath(out);folder,name=os.path.split(out);root=os.path.realpath(private);parent=os.path.realpath(folder)
+ if not os.path.isabs(out) or not (parent+'/').startswith(root+'/'):return 'OUT_MUST_BE_PRIVATE'
+ if len(os.fsencode(name))>200:return 'OUT_NAME_TOO_LONG'
+ try:
+  if not stat.S_ISDIR(os.stat(folder).st_mode):return 'OUT_FOLDER_IS_NOT_THERE'
+  try:os.lstat(out)
+  except FileNotFoundError:return None
+  return 'OUT_EXISTS'
+ except (FileNotFoundError,NotADirectoryError):return 'OUT_FOLDER_IS_NOT_THERE'
+ except OSError as e:return 'OUT_FOLDER_CANNOT_BE_LOOKED_AT:'+errno.errorcode.get(e.errno,'NO_NUMBER')+':LOOK_AT_THE_DISK_AND_GIVE_THE_SAME_COMMAND_AGAIN'
+def disk_refused(e,out):
+ """What stands behind THIS_DISK_DID_NOT_TAKE_THE_<file>: when the disk did not take the output file: the kind of the error, and whether the file is there (it is linked to its name only when it is complete)."""
+ try:os.lstat(out);there=True
+ except FileNotFoundError:there=False
+ except OSError:there=None
+ return ':'+errno.errorcode.get(e.errno,'NO_NUMBER')+(
+  ':THE_FILE_IS_COMPLETE_BUT_ITS_NAME_MAY_NOT_BE_ON_THE_DISK:GIVE_THE_SAME_COMMAND_WITH_ANOTHER_NAME' if there else
+  ':NOBODY_KNOWS_WHETHER_IT_IS_THERE:LOOK_AT_THE_DISK_AND_GIVE_THE_SAME_COMMAND_WITH_ANOTHER_NAME' if there is None else
+  ':NOTHING_IS_AT_THE_FINAL_NAME:'+('MAKE_ROOM' if e.errno in (errno.ENOSPC,errno.EDQUOT) else 'LOOK_AT_THE_DISK')+'_AND_GIVE_THE_SAME_COMMAND_AGAIN')
+# Round 28 (rt-gremlin R27-GREMLIN-3): a pasted line NAME=value. Known by the name alone, so a value that holds a = is none.
+PASTED_NAMES=('BACKUP_B2_KEY_ID','BACKUP_B2_APPLICATION_KEY','BACKUP_RESEND_API_KEY','BACKUP_RESTIC_PASSWORD')
+def pasted_line(value,name):
+ """Whether a value begins with its variable's own name, or one of the four an operator enters, whole or without its first words (RESTIC_PASSWORD, API_KEY), and a =."""
+ names={'_'.join(w[i:]) for w in (n.split('_') for n in (name,*PASTED_NAMES)) for i in range(len(w)-1)}
+ found=re.match(r'\s*(?:export\s+)?["\']?([A-Za-z0-9_]+)["\']?\s*=',value) if type(value)is str else None
+ return found is not None and found.group(1).upper() in names
 QUOTED=re.compile(r'"[^"]*"(?:\[CUT:[0-9]+\])?(?::[A-Z_]+)?')  # a word of outside(), whole
 def shortened(text,most):
  """Round 22, rule 45: a text of at most `most` characters. What is cut is said where it was, and the end always stays (80 characters, or half of a short
@@ -133,7 +181,7 @@ def decode(raw):
  need(type(value)is dict and len(value)<=128);return value
 
 def token(value,role):
- need(type(value)is str and '${{' not in value)
+ need(type(value)is str and '${{' not in value and not pasted_line(value,role[1]))
  if role[1] in ('BACKUP_B2_KEY_ID','BACKUP_B2_APPLICATION_KEY','BACKUP_RESEND_API_KEY','BACKUP_RESTIC_PASSWORD'):
   need(1<=len(value)<=4096 and all(33<=ord(c)<=126 for c in value))
   if role[1]=='BACKUP_RESTIC_PASSWORD':need(32<=len(value)<=128)
@@ -291,6 +339,25 @@ def check_entry(slot,value):
  rules({slot:value},REQUIRED-{slot})
  return value
 
+# Round 28 (red team 27: rt-inquisitor INQ-2, rt-revenant REV-1): what a one-time step leaves on production that nothing else puts there. Always the name ON its service: 20 names of this plan stand on production before the
+# writer, and LEDGER_SERVICE_URL on four other services. secret-provision: the FIRST write of the writer (it writes in sorted order), so no writer that wrote anything lacks it. compliance-commission: the one-shot refuses without
+# this name, before it touches its store; ledger-switch takes it away again, and only ledger-switch gives the Ledger an image.
+WITNESS={'secret-provision':('backup-trigger','BACKUP_COORD_TOKEN'),'compliance-commission':('compliance','LEDGER_SERVICE_URL')}
+
+def witness_in(export,step):
+ """What an export of production shows of a one-time step that ran, in words, or None. Asked before the export's form is checked: another form shows nothing."""
+ rows=export.get('services') if type(export)is dict else None
+ of={}
+ for s in rows if type(rows)is list else ():
+  who=s.get('service') if type(s)is dict else None
+  if type(who)is dict and type(who.get('name'))is str:of[who['name']]=s
+ service,name=WITNESS[step]
+ names=of.get(service,{}).get('variableNames')
+ if type(names)is list and name in names:return 'the variable '+name+' on the service '+service
+ config=of.get('ledger',{}).get('config');source=config.get('source') if type(config)is dict else None
+ if step=='compliance-commission' and type(source)is dict and source.get('image'):return 'an image as the source of the service ledger (ledger-switch set it, after this step)'
+ return None
+
 def writer_asks(names,readable=frozenset()):
  """Round 15 (Nemesis list-and-confirm; ONE function for the writer's preflight and the runner's custody list): the
  hidden entries the writer asks for, given {service: [variable names]} and the slots whose value a read returned.
@@ -335,12 +402,12 @@ HOW=(
  ('the file is not plain UTF-8 text: it was saved in another form (UTF-16, or a dash or an accent of Windows). Open it, save it as plain UTF-8 text without a byte order mark, and give the same command again',
   'EVIDENCE_NOT_UTF8 BASELINE_NOT_UTF8 BINDING_NOT_UTF8 PLAN_NOT_UTF8 INPUT_NOT_UTF8'),
  ('this file is one of the runner\'s own, not the evidence of a step. Do not delete or change it. Give the same command again with the evidence file of this step','THIS_IS_A_FILE_OF_THE_RUNNER'),
- ('the file begins with an invisible mark that some editors write. Save it as plain UTF-8 text without a byte order mark and give the same command again','EVIDENCE_HAS_A_BYTE_ORDER_MARK INPUT_HAS_A_BYTE_ORDER_MARK'),
+ ('the file begins with an invisible mark that some editors write. Save it as plain UTF-8 text without a byte order mark and give the same command again','EVIDENCE_HAS_A_BYTE_ORDER_MARK INPUT_HAS_A_BYTE_ORDER_MARK PLAN_HAS_A_BYTE_ORDER_MARK'),
  ('the guard shows a deployment of Compliance that is not decided yet: Railway still works on it, or it was just deployed. Wait a few minutes, read the guard and the export again and give the same command with the new files',
   'COMPLIANCE_IS_STILL_STARTING'),
  ('the guard says what must not be: Compliance ran past config.load, or railway config apply was used, and that was typed. Change nothing on Railway and call the '
   'coordinator','COMPLIANCE_STARTED_PAST_CONFIG_LOAD RAILWAY_CONFIG_APPLY_USED'),
- ('the guard file is not in its form. docs/deploy/gate5-examples holds a right one for this step: correct the file from what Railway shows and give the same command again',
+ ('the guard file is not in its form. docs/deploy/gate5-examples holds a right one for this step. Read the guard on Railway once more, write it in that form with the time of this reading as captured_at, and give the same command with the new file',
   'GUARD_EVIDENCE_MALFORMED'),
  ('the names in the guard are not the ones Compliance must have at this point. Read the variable names of compliance on Railway again; if they are really like that, change nothing and call the coordinator',
   'COMPLIANCE_LEGAL_TOKENS_ABSENT COMPLIANCE_LEGAL_URL_PRESENT COMMISSION_GUARD_COMPLIANCE_NAMES'),
@@ -437,7 +504,12 @@ HOW=(
  ('the output of the one-shot does not prove that it ended as it must (COMMISSIONED_CLOSED). Do NOT start it again. Compare the file with its output once more; if the output is really like that, call '
   'the coordinator','COMMISSION_NOT_CLOSED COMMISSION_RESTART_PROOF'),
  ('the state of the deployment is no proof here. Take deployment_status out of the file and give what the one-shot printed, then the same command again','DEPLOYMENT_STATUS_IS_NOT_PROOF'),
- ('Compliance still has the start command of the one-shot. Take it away as the step says, read it back and give the same command with a new file','COMMISSION_START_COMMAND_NOT_RESTORED'),
+ ('the start command is back to none in the settings only. The newest deployment of Compliance is still the one-shot, and a Redeploy would run it again. Press Deploy for the change of the start command, wait until that '
+  'deployment has ended at config.load, and give it under after_the_one_shot','COMMISSION_NOTHING_DEPLOYED_AFTER_THE_ONE_SHOT'),
+ ('this deployment still runs the one-shot. Do not redeploy or restart Compliance. Look whether the start command in the settings is empty and staged, press Deploy for it and give the new deployment. If it is empty and '
+  'nothing is staged, contact the coordinator','COMMISSION_ONE_SHOT_WOULD_RUN_AGAIN'),
+ ('Compliance should end at config.load here, because it has no Legal URL yet. Change nothing on Railway and contact the coordinator','COMMISSION_COMPLIANCE_ENDED_ELSEWHERE'),
+ ('Compliance still has the start command of the one-shot. Stage it back to none and press Deploy for that change (not Redeploy, not Restart), then read it back and give the same command with a new file','COMMISSION_START_COMMAND_NOT_RESTORED'),
  ('the digest of the log was copied from another place. Copy it from the output of the one-shot and give the same command again','COMMISSION_LOG_DIGEST_IS_ANOTHER_VALUE_OF_THIS_RUN'),
  # --- health, alerts, schedules
  ('the health or the login check of this service is not good. Commit nothing more. Look at its log on Railway; when it is healthy, check again and give the same command with a new file. If it does not '
@@ -487,7 +559,7 @@ HOW=(
  ('the run is stopped and stays stopped; nothing can be begun or closed in it. `status` shows what holds the stop and, where the run could still write it down, what caused it '
   '(stopped_because). Go on only as the coordinator says','RUN_STOPPED RUN_STOPPED_DURING_RECORD '
   'RUN_STOPPED_DURING_COMMAND RUN_STOPPED_BEFORE_WRITER RECORD_LINK_ERROR_RUN_STOPPED WRITER_STATE_WITHOUT_LATCH_RUN_STOPPED STOP_DURING_WRITER'),
- ('the run is stopped for good. Do nothing more on Railway for this step. Give `stop` on this run until it answers 0 (it writes what may still be missing, the FAIL of a begun step too), then call the coordinator',
+ ('the run is stopped for good. Do nothing more on Railway for this step. Give `stop` on this run until it answers 0 (it writes what may still be missing, the FAIL of a begun step too), then call the coordinator. If it has not answered 0 after three tries, do not repeat it: the stop holds all the same',
   'STEP_FAILED_STOPPED STOP_NOT_ANCHORED'),
  ('no place took the stop, so a later command may not know of it. Give no other command on this run. Make room on the disk and unlock the keychain, then give `stop` again','STOP_NOT_WRITTEN'),
  ('it could not be read whether this run is stopped. Look whether the disk is connected and give the same command again','STOP_FILE_UNREADABLE'),
@@ -508,7 +580,7 @@ HOW=(
  ('there is no directory at the path given with --run. Check the path, and whether its disk is connected. If the directory was moved or is gone: put nothing there, also no copy, and call the coordinator','RUN_DIR_MISSING'),
  ('the run directory could not be read. Look whether its disk is connected and whether the directory is still yours, then give the same command again','RUN_DIR_UNREADABLE RUN_STATE_UNREADABLE'),
  ('this is not the run\'s own directory: it is a copy, another one, or one that was moved. Go on with nothing in it, put nothing back, take nothing away, and call the coordinator','RUN_DIR_NOT_BOUND_TO_MANIFEST'),
- ('there is something in the run directory that the runner did not write. Move it out, delete nothing, and give the same command again. For a new run take an empty directory',
+ ('there is something in the run directory that the runner does not know. Change nothing in it and contact the coordinator. For a new run take an empty directory',
   'RUN_DIR_UNEXPECTED_ENTRY RUN_DIR_NOT_EMPTY'),
  ('this directory cannot take a new run any more. Make a new, empty directory below ~/.codex/private and give init with it','RUN_DIR_ANCHORED INIT_HALF_DONE_USE_A_NEW_RUN_DIRECTORY '
   'RUN_STOPPED:USE_A_NEW_RUN_DIRECTORY'),
@@ -586,7 +658,9 @@ HOW=(
  ('the output must be written below ~/.codex/private, with its full path. Give the same command again with such a path','OUT_MUST_BE_PRIVATE'),
  ('one of the three input files could not be read or is no JSON; the word behind the code says which. Look at that file, make it again if it is cut, and give the same command again',
   'INPUT_NOT_READ INPUT_IS_NO_JSON INPUT_NOT_AN_OBJECT'),
- ('the disk did not take the binding file. The words behind the code say why and whether it is there. Do what they say and give the same command again','THIS_DISK_DID_NOT_TAKE_THE_BINDING'),
+ ('the disk did not take the file that this command writes. The words behind the code say why, and whether the file is there. Do what they say',
+  'THIS_DISK_DID_NOT_TAKE_THE_PLAN THIS_DISK_DID_NOT_TAKE_THE_VALUES THIS_DISK_DID_NOT_TAKE_THE_BINDING'),
+ ('the disk gave no answer about the folder of the output path. Nothing is wrong with the other files of the command. Look whether the disk is connected and has room, and give the same command again','OUT_FOLDER_CANNOT_BE_LOOKED_AT'),
  ('the folder of the output path is not there, or a part of the path is no folder. Look for a typing slip in the path. If the folder is to be new, make it first (mkdir -m 700 <folder>). Then give the same '
   'command again','OUT_FOLDER_IS_NOT_THERE'),
  ('the file name of the output is too long. Give a shorter one and the same command again','OUT_NAME_TOO_LONG'),
@@ -595,6 +669,9 @@ HOW=(
  ('the program ended because of something nobody foresaw. Give `status` on the run: it says what was recorded and what comes next. Send the whole screen to the coordinator before you go on','UNEXPECTED'),
  ('the program ended because of something nobody foresaw. Use no plan and no binding file of this command. Change nothing on Railway and send the whole screen to the coordinator','PLAN_NOT_MADE '
   'BINDING_NOT_MADE'),
+ # --- the Railway command line (round 28)
+ ('the Railway command line of this terminal is not the one version that the program takes: the line above names both. Install that version. If you cannot, contact the coordinator before you go on',
+  'RAILWAY_COMMAND_LINE_OF_ANOTHER_VERSION RAILWAY_COMMAND_LINE_DOES_NOT_ANSWER'),
  # --- the readback of the values (converged_values_readback.py)
  ('the plan, or what Railway answered, is not of zbm-zbc production and its services. Check the path after --plan and that railway is signed in to that project. If both are right, call the coordinator',
   'NOT_THE_AUTHORIZED_TARGET NOT_THE_PLAN_SERVICE'),
@@ -623,9 +700,16 @@ HOW=(
  ('the name of the run directory holds a character that nobody sees. Make a new directory, type its name by hand with plain letters, and give the command with it',
   'RUN_DIR_NAME_CANNOT_BE_READ_AGAIN'),
  ('the guard file says something that would end this run. Look at Railway again: correct the file, or contact the coordinator','THE_GUARD_SAYS_WHAT_MUST_NOT_BE'),
+ # --- round 28
+ ('there is too little room on the disk of this Mac for a step that starts once. Make room, but touch nothing below ~/.codex/private, and give the same command again','TOO_LITTLE_ROOM_ON_THE_DISK'),
+ ('the export says something of Compliance that must not be. Look at Railway again: correct the file, or contact the coordinator','THE_EXPORT_SAYS_WHAT_MUST_NOT_BE'),
+ ('this export was read before a file that said what must not be, so it proves nothing against that one. Look at Compliance on Railway, take a new export, and give the same command with it','EXPORT_OLDER_THAN_A_DOUBT'),
+ ('the file says that Compliance runs and that its log has ended. Only one can be right: look at both again','COMPLIANCE_RUNS_AND_ITS_LOG_ENDS'),
+ ('this step starts once per production, and the steps from here to schedule-activation need more time than is left. Do not begin it: activate, commit and deploy nothing more, and contact the coordinator','TOO_LITTLE_TIME_FOR_THE_STEPS_AHEAD'),
  # --- round 27
- ('a record in another directory below ~/.codex/private says that this step was begun there. It starts once per production. Put nothing back, take nothing away, look on Railway what it did, and call the coordinator',
+ ('a file in another directory below ~/.codex/private says that this step was begun there. It starts once per production. Put nothing back, take nothing away, look on Railway what it did, and call the coordinator',
   'ONE_TIME_STEP_BEGUN_IN_ANOTHER_DIRECTORY'),
+ ('production itself shows that this step was started before. It starts once per production, whatever this Mac remembers of it. Change nothing on Railway and contact the coordinator','THIS_STEP_WAS_STARTED_BEFORE'),
  ('another directory below ~/.codex/private could not be read, or a record in it is damaged, so nobody can say whether this step was begun there. The line above names it and says what to do','ONE_TIME_STEP_NOT_KNOWN_FROM_ANOTHER_DIRECTORY'),
  # --- round 26
  ('this guard was read before another file that this run doubted or could not judge, so it proves nothing against that one. Read the guard and the export again now and give the same command with the new files','GUARD_OLDER_THAN_A_DOUBT'),
@@ -662,7 +746,7 @@ STANDS={'nothing':'it recorded nothing: no step was begun or closed by it','begu
 # Before what a command wrote although no step came of it (sitting_runner: Run.wrote).
 NO_STEP_BUT='no step was begun or closed by it. But: '
 # After the typed phrase of `stop`, when something then failed.
-STOP_TYPED='it took your stop, and then something failed: not everything of the stop is written down. Give `stop` again until it answers 0; go on with nothing in this run'
+STOP_TYPED='it took your stop, and then something failed: not everything of the stop is written down. Give `stop` again until it answers 0; go on with nothing in this run. If it has not answered 0 after three tries, do not repeat it: contact the coordinator'
 
 def how_of(text):
  """The sentence for a refusal's text, or None. PASS_COMMITTED_THEN_ and the like: what stands behind them is looked up, unless the whole has a row of its own."""

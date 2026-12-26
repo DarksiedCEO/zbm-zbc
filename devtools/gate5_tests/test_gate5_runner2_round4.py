@@ -1224,6 +1224,10 @@ class CliEndToEnd(R3Base):
         self.crun.mkdir(mode=0o700)
         self.cplan = self.priv / "plan.json"
         self.cplan.write_text(json.dumps(self.frozen))
+        tool = self.home / "bin/railway"  # round 28: init of a sitting asks for its version
+        tool.parent.mkdir()
+        tool.write_text("#!/bin/sh\necho railway 5.71.0\n")
+        tool.chmod(0o755)
 
     def cli(self, *argv, fault="", answer=True):
         import pty
@@ -1232,7 +1236,7 @@ class CliEndToEnd(R3Base):
         master, slave = pty.openpty()
         p = subprocess.Popen([*ISOLATED, "-c", DRIVER, str(GATE5 / "sitting_runner.py"), *map(str, fds), fault,
                               json.dumps(list(argv))], stdin=slave, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                             pass_fds=fds, env={"PATH": "/usr/bin:/bin", "HOME": str(self.home)})
+                             pass_fds=fds, env={"PATH": str(self.home / "bin") + ":/usr/bin:/bin", "HOME": str(self.home)})
         os.close(slave)
         out = b""
         try:
@@ -1279,10 +1283,11 @@ class CliEndToEnd(R3Base):
         self.assertIn("SITTING_REFUSED", err)
         self.assertNotIn("Traceback", err)
         rc, out, _ = self.cli(*self.args("status"))
-        self.assertEqual(rc, 2)
+        # Round 28 (rt-splitsecond R27-SPLIT-1): the first head is that of the manifest. The signal waits, the last look before the record finds it: nothing is begun, and the same begin goes on.
+        self.assertIn("INTERRUPTED_NOTHING_BEGUN", err)
         st = json.loads(out)
-        self.assertTrue(st["stopped"])
-        self.assertIn(st["steps"][0]["status"], ("NOT_STARTED", "FAIL"))
+        self.assertEqual((rc, st["stopped"], st["steps"][0]["status"]), (0, False, "NOT_STARTED"))
+        self.assertEqual(self.cli(*self.args("begin", "baseline"))[0], 0)
 
     def test_wiped_directory_refuses_in_the_cli(self):
         self.assertEqual(self.cli(*self.args("begin", "baseline"))[0], 0)

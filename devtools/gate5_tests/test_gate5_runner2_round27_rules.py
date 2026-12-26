@@ -146,7 +146,8 @@ class WhoMayBeginIt(proof.Once):
                 self.cut_off(step)
                 copy = self.root / "a-copy"
                 shutil.copytree(self.run, copy)
-                patches = patch.object(sr, "lost_by_time", lambda run, now=None: "FIRST_DUE_IN_PAST") if state == "late" else contextlib.nullcontext()
+                its = json.loads((self.run / "manifest.json").read_text())["run_id"]
+                patches = patch.object(sr, "lost_by_time", lambda run, now=None, its=its: "FIRST_DUE_IN_PAST" if run.m["run_id"] == its else None) if state == "late" else contextlib.nullcontext()
                 out = io.StringIO()
                 if state == "stopped":
                     with patch.object(sr, "confirm", lambda p: None), contextlib.redirect_stdout(out):
@@ -160,7 +161,7 @@ class WhoMayBeginIt(proof.Once):
                 with self.subTest(step=step, state=state):
                     self.assertEqual((held["steps"], held["can_begin_here"]), ([step], state == "open"))
                     self.assertEqual(told["its_directory"], str(self.run))  # not the copy, whose name comes first
-                    self.assertEqual(told["only_copies_of_it"], [str(copy)])
+                    self.assertEqual(told["copies_of_it"], [str(copy)])
                     self.assertIn(held["what_it_means"], told["how"])
                     self.assertEqual("So begin it there" in told["how"], state == "open")
                     if state != "open":
@@ -178,7 +179,7 @@ class WhoMayBeginIt(proof.Once):
             with tempfile.TemporaryDirectory() as away:
                 self.run.rename(Path(away) / "run")
                 self.run.mkdir(mode=0o700)  # an empty one at its place
-                own, others = sr.directories_of(json.loads((copy / "manifest.json").read_text())["run_id"])
+                own, _, others, _ = sr.directories_of(json.loads((copy / "manifest.json").read_text())["run_id"])
                 self.assertEqual((own, others), (None, [str(copy)]))
                 self.run.rmdir()
                 (Path(away) / "run").rename(self.run)
@@ -540,11 +541,36 @@ class Copies(unittest.TestCase):
     """Coordinator, 2026-12-25: the copy after every step. The reminder, the order in the checklist and the page name each other."""
     DOCS = TESTS.parents[1] / "docs/deploy"
 
+    def test_the_command_as_it_stands(self):
+        """Round 28 (rt-counterfeit R27-CF5): run here as the checklist has it (on a Mac: dry run). A damaged copy, a run directory typed with a "/", one without used evidence, and a disk that does not take it all."""
+        text = (self.DOCS / "gate5-sitting-checklist.md").read_text()
+        order = text[text.index('  R="${RUN%/}"'):].split("```")[0].replace("<step>", "baseline")
+        home = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, home, True)
+        used, run, copies = home / ".codex/private/.gate5-evidence-used", home / ".codex/private/run", home / "disk"
+        run.mkdir(parents=True)
+        for n in ("manifest.json", "rec-0001.json"):
+            (run / n).write_bytes(b"x" * 9000)
+        bad = home / "bin"
+        bad.mkdir()
+        (bad / "cp").write_text('#!/bin/sh\n/bin/cp "$@"\nfor f in "$COPIES"/*/run/manifest.json; do echo cut > "$f"; done\nexit 0\n')  # it says that all went well
+        (bad / "cp").chmod(0o755)
+        for slash, evidence, path, good in (("", True, "", True), ("/", True, "", True), ("", False, "", True), ("", True, str(bad) + ":", False)):
+            shutil.rmtree(copies, True)
+            shutil.rmtree(used, True)
+            if evidence:
+                used.mkdir()
+                (used / ("a" * 64)).write_text("{}")
+            got = subprocess.run(["bash", "-c", order], env={"HOME": str(home), "RUN": str(run) + slash, "COPIES": str(copies), "PATH": path + os.environ["PATH"]}, capture_output=True, text=True, timeout=30)
+            with self.subTest(slash=slash, evidence=evidence, good=good):
+                self.assertEqual(got.stdout.splitlines()[-1], "COPY IS GOOD" if good else "NO GOOD COPY", got)
+                self.assertEqual(sorted(p.name for p in next(copies.iterdir()).iterdir()), [".gate5-evidence-used", "run"] if evidence else ["run"])
+
     def test_they_name_each_other(self):
         text = (self.DOCS / "gate5-sitting-checklist.md").read_text()
         self.assertIn("The copy after every step", sr.COPY_NOW)
         order = text[text.index("**The copy after every step**"):][:1800]
-        self.assertIn('cp -Rp "$RUN" ~/.codex/private/.gate5-evidence-used "$C"/', order)
+        self.assertIn('cp -Rp "$R" "$C"/', order)
         self.assertIn("must NOT be below `~/.codex/private`", order)
         for where in (order, sr.NOTHING_BACK, sr.reservation_says(True, None)):
             self.assertIn("docs/deploy/gate5-coordinator-page.md", where)
@@ -556,7 +582,7 @@ class Copies(unittest.TestCase):
     def test_the_command(self):
         """As it stands in the checklist, in a real shell, with a home and a disk of its own; also where no evidence was used yet."""
         text = (self.DOCS / "gate5-sitting-checklist.md").read_text()
-        line = next(x.strip() for x in text.splitlines() if x.strip().startswith('C="$COPIES/')).replace("<step>", "merge")
+        line = text[text.index('  R="${RUN%/}"'):].split("```")[0].replace("<step>", "merge")
         for used in (True, False):
             with tempfile.TemporaryDirectory() as home:
                 private, run = Path(home) / ".codex/private", Path(home) / ".codex/private/run 1"
@@ -566,7 +592,7 @@ class Copies(unittest.TestCase):
                     (private / ".gate5-evidence-used").mkdir()
                     (private / ".gate5-evidence-used/x").write_text("y")
                 r = subprocess.run(["bash", "-c", line], env={"HOME": home, "PATH": os.environ["PATH"], "RUN": str(run), "COPIES": home + "/disk 2"}, capture_output=True, text=True, timeout=30)
-                self.assertEqual((r.stdout.split("\n"), r.stderr == ""), ([*([".gate5-evidence-used"] if used else []), "run 1", ""], used))
+                self.assertEqual((r.stdout, r.stderr), ("COPY IS GOOD\n", ""))
                 copy, = (Path(home) / "disk 2").iterdir()
                 self.assertRegex(copy.name, r"^[0-9]{8}-[0-9]{6}-merge$")
                 self.assertEqual(sorted(str(p.relative_to(copy)) for p in copy.rglob("*") if p.is_file()), [*([".gate5-evidence-used/x"] if used else []), "run 1/rec-0001.json"])

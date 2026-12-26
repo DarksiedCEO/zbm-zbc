@@ -18,7 +18,7 @@ LOST_RUNS = (  # (what happens, the test that shows it)
      "or a key store that cannot be looked at for 2 seconds, or a removal of the prepared bytes or a directory sync that fails four times in 3.5 seconds. The writer starts once per project, "
      "whatever happened (R6-Q1).", "test_gate5_runner2_round21_looks.Looks.test_the_sync_of_the_begin_record"),
     ("compliance-commission: the one-shot was started and did not print COMMISSIONED_CLOSED (the Ledger did not answer, the service was stopped). Its store is no "
-     "longer empty, so it refuses `EMPTY_STORE_REQUIRED` for ever. Do NOT run it again: close FAIL and contact the coordinator. "
+     "longer empty, so it refuses `EMPTY_STORE_REQUIRED` for ever. Do NOT run it again, and a Redeploy or a Restart of that deployment IS running it again: close FAIL and contact the coordinator. "
      "Before you start it: the Ledger runs and is healthy.", "test_gate5_runner2_round21_texts.Advice.test_a_commissioning_that_did_not_finish"),
     ("Ctrl-C, TERM or HUP while a step is begun, also at the typed question of a close: close the terminal only when no command runs.",
      "test_gate5_runner2_round21_texts.Lost.test_ctrl_c_at_the_question_of_a_close"),

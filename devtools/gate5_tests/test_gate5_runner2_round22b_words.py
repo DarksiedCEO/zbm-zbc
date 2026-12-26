@@ -67,14 +67,14 @@ KEYS = "a key every export must have"
 FIELDS = "question, resolution or decided_by"
 # {program: {what is said, as in the source: why its last part, which is computed, may stand there}}.
 PROGRAMS = {
-    "writer_binding.py": {"json.dumps(line)": LINES, "'ID_MISMATCH:' + name": ROLE, "'STAGED_CHANGES_PRESENT:' + name": ROLE, "'NAMES:' + name": ROLE,
+    "writer_binding.py": {"json.dumps(line)": LINES, "'THIS_DISK_DID_NOT_TAKE_THE_BINDING' + op.c.disk_refused(e, out)": "a kind of error and fixed words of ours (credential_plan.disk_refused)", "'ID_MISMATCH:' + name": ROLE, "'STAGED_CHANGES_PRESENT:' + name": ROLE, "'NAMES:' + name": ROLE,
                           "'NEW_IDS_' + str(e)": MODEL, "'INVENTORY_' + str(e)": MODEL},
-    "converged_values_readback.py": {"'NOT_THE_PLAN_SERVICE:' + role": ROLE, "'VALUE_MISSING:' + role + '.' + n": "a name our templates set: plan_names reads no other",
+    "converged_values_readback.py": {"'THIS_DISK_DID_NOT_TAKE_THE_VALUES' + _load('credential_plan').disk_refused(e, a.out)": "a kind of error and fixed words of ours (credential_plan.disk_refused)", "str(e)": "the refusal of provision_operator.CLI.version, a code of ours", "'NOT_THE_PLAN_SERVICE:' + role": ROLE, "'VALUE_MISSING:' + role + '.' + n": "a name our templates set: plan_names reads no other",
                                      "json.dumps(line)": LINES, "'STOP: ' + safe_text(e)": "one of the refusals above", "'STOP: ' + safe_text(type(e).__name__)": KIND},
-    "provision_operator.py": {"json.dumps({'how': how})": LINES, "json.dumps(result)": "the result, not a refusal: names of the credential plan, on stdout",
+    "provision_operator.py": {"json.dumps(line)": LINES, "no[0]": "a code of credential_plan.railway_cli", "json.dumps(result)": "the result, not a refusal: names of the credential plan, on stdout",
                               "COUNT_READ % len(first)": "how many characters were read, and more of our words behind it"}, "binding_proposal.py": {}, "capacity_report.py": {}, "credential_plan.py": {}, "provisioning_session.py": {},
     "sitting_runner.py": {
-        "KEYCHAIN_MAY_ASK % self.HEAD_WRITE_SECONDS": SECONDS,
+        "KEYCHAIN_MAY_ASK % self.HEAD_WRITE_SECONDS": SECONDS, "no[0]": "a code of credential_plan.railway_cli", "ITS_TRACE_IS_ON_PRODUCTION + ':' + name": "the name of a one-time step",
         "'THE_EARLIER_STOP_HOLDS:' + code.split('_')[0]": "the first word of one of our refusals: NOT, INTERRUPTED or TERMINAL",
         **dict.fromkeys((
             "'ADMISSION_BLOCKED_BY_DECISIONS:' + ','.join(blocking)",
@@ -212,7 +212,7 @@ PROGRAMS = {
             "json.dumps(line)",
         ), LINES),
     },
-    "freeze_plan.py": {
+    "freeze_plan.py": {"'THIS_STEP_WAS_STARTED_BEFORE:PRODUCTION_SHOWS_IT:' + step": "a step's name", "'THIS_DISK_DID_NOT_TAKE_THE_PLAN' + credential_plan.disk_refused(e, out)": "a kind of error and fixed words of ours (credential_plan.disk_refused)",
         **dict.fromkeys((
             "'BASELINE_INCONSISTENT:VOLUME_MOUNTS:' + n",
             "'OWNER_START_COMMAND_PRESENT:' + name",
@@ -277,6 +277,7 @@ def said(tree):
 
 
 class TheSource(unittest.TestCase):
+    maxDiff = None
     PASSED_ON = {"code", "text", "BY_HAND"}  # a parameter handed on by need, require, announce: its callers are judged
 
     def computed(self, source):
@@ -382,7 +383,7 @@ class Screens(r14.ReadbackHelper):
                 (b / ids[n]).write_text(raw if raw is not None and n == role else json.dumps(d))
             self.n += 1
             return self.program("converged_values_readback.py", "--plan", str(self.plan), "--out", str(self.private / ("v%d.json" % self.n)), path=str(b) + ":")
-        for what, r, last in (("the version", run(version="railway 5.71.0\n" + HOSTILE), "Refused"), ("a service's name", run(change=lambda d: d.update(RAILWAY_SERVICE_NAME=HOSTILE)), ":legal"),
+        for what, r, last in (("the version", run(version="railway 5.71.0\n" + HOSTILE), "RAILWAY_COMMAND_LINE_OF_ANOTHER_VERSION"), ("a service's name", run(change=lambda d: d.update(RAILWAY_SERVICE_NAME=HOSTILE)), ":legal"),
                               ("no JSON", run(raw=HOSTILE), "JSONDecodeError"), ("a name missing", run(change=lambda d: d.pop("PORT")), ":legal.PORT"),
                               ("nested", run(raw="[" * 100000), "RecursionError")):
             self.assertOurRefusal(r, what, last)

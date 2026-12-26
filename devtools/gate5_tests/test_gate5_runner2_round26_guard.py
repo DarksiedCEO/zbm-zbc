@@ -453,7 +453,9 @@ class Judge(r19f.Files):
             self.assertEqual(json.loads(self.files_of_doubts()[0].read_text())["guard_captured_at"], read_at[:-1] + ".000000Z")
             self.assertEqual(self.give(step, {**self.guard, "captured_at": at(-60)}), "GUARD_OLDER_THAN_A_DOUBT:READ_THE_GUARD_AGAIN")
             self.assertOpen(step, True, "")
-            self.assertNotEqual(self.give(step, {**self.guard, "captured_at": at(-1)}), "GUARD_OLDER_THAN_A_DOUBT:READ_THE_GUARD_AGAIN")
+            # round 28: read at the same time as the doubted one is not read after it: a doubt counts from the moment the runner wrote it
+            self.assertEqual(self.give(step, {**self.guard, "captured_at": at(-1)}), "GUARD_OLDER_THAN_A_DOUBT:READ_THE_GUARD_AGAIN")
+            self.assertNotEqual(self.give(step, {**self.guard, "captured_at": sr.dt.datetime.now(sr.dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")}), "GUARD_OLDER_THAN_A_DOUBT:READ_THE_GUARD_AGAIN")
 
     def test_a_doubted_file_with_a_time_far_ahead_closes_nothing(self):
         step = self.STEPS[0]

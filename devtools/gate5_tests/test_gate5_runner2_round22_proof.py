@@ -323,7 +323,7 @@ class Proof(r18.Base):
         self.assertIsNone(refused(self.call, "close", "decisions", "--result", "PASS"), note)
 
     def test_a_record_past_the_head_that_is_not_this_runs(self):
-        """L7: another run's record, an empty file, a link, one past the head; looked at, moved away, and the run goes on. The advice deletes nothing."""
+        """L7: another run's record, an empty file, a link, one past the head. Round 28: nobody is told to move or delete it (it may be all that is left of a step); where the coordinator proved it foreign and it is gone, the run goes on."""
         self.new_run("baseline", "decisions", "production-branch-repoint")
         other = (self.run / "rec-0004.json").read_bytes()
         for what in ("another run's", "empty", "a link"):
@@ -332,7 +332,7 @@ class Proof(r18.Base):
             f.symlink_to("nowhere") if what == "a link" else f.write_bytes(other if what.startswith("another") else b"")
             st = self.status()[1]
             self.assertEqual(st["stopped"], "UNKNOWN", what)
-            self.assertIn("do not delete it", json.dumps(st.get("repair", "do not delete it")))
+            self.assertIn("do not delete it" if what == "a link" else "take nothing away", json.dumps(st.get("repair", "do not delete it, take nothing away")))
             f.unlink()
             self.assertNothingHappened(what)
 

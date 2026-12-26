@@ -24,10 +24,10 @@ CONFIRM = sr.confirm  # the real one: the fixtures replace it
 STEPS = [s["name"] for s in K.sitting_runner.STEPS if s["name"] != "admission"]
 BY_HAND = "NOTHING WAS DONE BY HAND"
 FINDING = "HAND_DEPLOYMENT:NOT_RULED_OUT:CALL_THE_COORDINATOR"
-WITH_A_COMMIT = {"closed-configuration", "secret-commit", "compliance-commission", "routing", "owner-activation:ledger", "owner-activation:legal", "owner-activation:compliance", "owner-activation:finance",
+WITH_A_COMMIT = {"production-branch-repoint", "ledger-switch", "owner-limits", "crash-notification", "schedule-activation", "closed-configuration", "secret-commit", "compliance-commission", "routing", "owner-activation:ledger", "owner-activation:legal", "owner-activation:compliance", "owner-activation:finance",
                  "owner-activation:seo", "control-activation", "portal"}
 # Every place that asks a person: function -> how many questions, and where its "no" is followed.
-QUESTIONS = {("_begin", "confirm"): 1, ("_begin", "confirm_custody"): 1, ("_begin", "confirm_decisions"): 1, ("_close_locked", "confirm"): 1, ("_close_locked", "confirm_decisions"): 1, ("_close_locked", "confirm_replaced"): 1,
+QUESTIONS = {("_begin", "nothing_by_hand"): 1, ("export_first", "guard_doubt"): 1, ("_begin", "confirm"): 1, ("_begin", "confirm_custody"): 1, ("_begin", "confirm_decisions"): 1, ("_close_locked", "confirm"): 1, ("_close_locked", "confirm_decisions"): 1, ("_close_locked", "confirm_replaced"): 1,
              ("_close_locked", "nothing_by_hand"): 1, ("nothing_by_hand", "confirm"): 1, ("confirm_custody", "confirm"): 1, ("confirm_replaced", "confirm"): 1, ("confirm_replaced", "ask"): 1, ("confirm", "ask"): 1,
              ("confirm_decisions", "read_fingerprint"): 1, ("read_fingerprint", "input"): 1, ("ask", "input"): 1, ("guard_doubt", "ask"): 1, ("guard_first", "guard_doubt"): 1, ("_stop", "confirm"): 1,
              ("stop_without_the_records", "confirm"): 1}

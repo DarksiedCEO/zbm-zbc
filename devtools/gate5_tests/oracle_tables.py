@@ -134,6 +134,7 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                     '_BOUND': {'dict': []},
                     'SECRETISH': {'re': '[0-9a-fA-F]{32,}|(sk|rk|pk|whsec|re)_[A-Za-z0-9_]{8,}|-----BEGIN|\\$\\{\\{|gh[oprsu]_[A-Za-z0-9]{16}|github_pat_[A-Za-z0-9_]{16}|(?<![A-Za-z0-9])A[KS]IA[0-9A-Z]{16}',
                                   'flags': 32},
+                    'THE_PAGE': 'Deployments, View logs, Details, Configuration, Deploy, Start command',
                     'STEPS': {'list': [{'dict': [['name', 'baseline'], ['kind', 'operator'], ['needs', {'tuple': []}],
                                                  ['actions',
                                                   {'tuple': ['Read-only inventory of zbm-zbc/production, every field of the '
@@ -409,18 +410,28 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                              'Legacy Ledger runs production@569b029 with the committed '
                                                              'compliance-py grant; redeploy its CURRENT deployment only if the '
                                                              'commit did not restart it (D06)',
-                                                             'Compliance: commit the staged one-shot and URL; deploy once '
-                                                             '(restart NEVER); capture COMMISSIONED_CLOSED output; stage start '
-                                                             'command back to none; commit without deploying (D11). '
-                                                             'LEDGER_SERVICE_URL stays until ledger-switch',
+                                                             'Compliance: press Deploy for the staged one-shot and URL: that '
+                                                             'commit starts it, once (restart NEVER). Do not press Redeploy or '
+                                                             'Restart, and deploy nothing a second time. Capture the '
+                                                             'COMMISSIONED_CLOSED output',
+                                                             'Then stage the start command back to none and press Deploy for '
+                                                             'that as well (D11). This new deployment runs the normal command '
+                                                             'and ends at config.load: that is right, the Legal URL comes at '
+                                                             'routing. Open it on Railway: Deployments, View logs, Details, '
+                                                             'Configuration, Deploy, Start command: it must show none. That '
+                                                             'page shows what this deployment runs; the settings of the '
+                                                             'service do not. LEDGER_SERVICE_URL stays until ledger-switch',
                                                              'Close evidence is the COMMISSIONED_CLOSED output object exactly '
                                                              'as compliance_commission.py prints it (both passes, same '
                                                              'proposal id, log_sha256) plus start_command_readback: null (D11 '
                                                              'restored) and its start_command_captured_at, read after the last '
-                                                             'commit of this step, and committed_at (round 22: it is null '
-                                                             'before the one-shot too); Railway deployment status is never '
-                                                             "proof. The guard's Compliance names at begin are the WHOLE list "
-                                                             '(round 19)']}],
+                                                             'commit of this step, and after_the_one_shot: that second '
+                                                             'deployment: deployment_id, deployment_created_at (after '
+                                                             'committed_at), start_command null as its own page shows it, '
+                                                             'log_ends_at "config.load", captured_at; and committed_at (round '
+                                                             '22: it is null before the one-shot too); Railway deployment '
+                                                             "status is never proof. The guard's Compliance names at begin are "
+                                                             'the WHOLE list (round 19)']}],
                                                  ['rollback',
                                                   'Stop Compliance; leave store untouched for inspection; legacy Ledger '
                                                   'unchanged.'],
@@ -612,10 +623,12 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                              'The end state must show, for every service, a deployment created '
                                                              'after the begin of the last step that changed it (round 20). '
                                                              'NOT_DEPLOYED, NOT_DEPLOYED_SINCE, SERVICE_NOT_RUNNING, '
-                                                             'DEPLOYMENT_GONE or an OLDER deployment names the service: '
-                                                             'redeploy its current configuration (a removed one too), look at '
-                                                             'its health again, take a fresh export and close again; for '
-                                                             'SERVICE_NOT_RUNNING_YET only wait and export again. SLEEPING '
+                                                             'DEPLOYMENT_GONE or an OLDER deployment names the service: deploy '
+                                                             'it once more (Redeploy on the row of its newest deployment, a '
+                                                             "removed one too: it takes today's variables and that "
+                                                             "deployment's own start command, so look at that command first), "
+                                                             'look at its health again, take a fresh export and close again; '
+                                                             'for SERVICE_NOT_RUNNING_YET only wait and export again. SLEEPING '
                                                              'counts as running only where app sleeping is on. No earlier step '
                                                              'is closed again: what it proved is recorded and compares nothing '
                                                              'with the later deployment']}],
@@ -928,18 +941,29 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                                 'Legacy Ledger runs production@569b029 with the committed '
                                                                 'compliance-py grant; redeploy its CURRENT deployment only if '
                                                                 'the commit did not restart it (D06)',
-                                                                'Compliance: commit the staged one-shot and URL; deploy once '
-                                                                '(restart NEVER); capture COMMISSIONED_CLOSED output; stage '
-                                                                'start command back to none; commit without deploying (D11). '
-                                                                'LEDGER_SERVICE_URL stays until ledger-switch',
+                                                                'Compliance: press Deploy for the staged one-shot and URL: '
+                                                                'that commit starts it, once (restart NEVER). Do not press '
+                                                                'Redeploy or Restart, and deploy nothing a second time. '
+                                                                'Capture the COMMISSIONED_CLOSED output',
+                                                                'Then stage the start command back to none and press Deploy '
+                                                                'for that as well (D11). This new deployment runs the normal '
+                                                                'command and ends at config.load: that is right, the Legal URL '
+                                                                'comes at routing. Open it on Railway: Deployments, View logs, '
+                                                                'Details, Configuration, Deploy, Start command: it must show '
+                                                                'none. That page shows what this deployment runs; the settings '
+                                                                'of the service do not. LEDGER_SERVICE_URL stays until '
+                                                                'ledger-switch',
                                                                 'Close evidence is the COMMISSIONED_CLOSED output object '
                                                                 'exactly as compliance_commission.py prints it (both passes, '
                                                                 'same proposal id, log_sha256) plus start_command_readback: '
                                                                 'null (D11 restored) and its start_command_captured_at, read '
-                                                                'after the last commit of this step, and committed_at (round '
-                                                                '22: it is null before the one-shot too); Railway deployment '
-                                                                "status is never proof. The guard's Compliance names at begin "
-                                                                'are the WHOLE list (round 19)']}],
+                                                                'after the last commit of this step, and after_the_one_shot: '
+                                                                'that second deployment: deployment_id, deployment_created_at '
+                                                                '(after committed_at), start_command null as its own page '
+                                                                'shows it, log_ends_at "config.load", captured_at; and '
+                                                                'committed_at (round 22: it is null before the one-shot too); '
+                                                                "Railway deployment status is never proof. The guard's "
+                                                                'Compliance names at begin are the WHOLE list (round 19)']}],
                                                     ['rollback',
                                                      'Stop Compliance; leave store untouched for inspection; legacy Ledger '
                                                      'unchanged.'],
@@ -1152,8 +1176,10 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                                 'created after the begin of the last step that changed it '
                                                                 '(round 20). NOT_DEPLOYED, NOT_DEPLOYED_SINCE, '
                                                                 'SERVICE_NOT_RUNNING, DEPLOYMENT_GONE or an OLDER deployment '
-                                                                'names the service: redeploy its current configuration (a '
-                                                                'removed one too), look at its health again, take a fresh '
+                                                                'names the service: deploy it once more (Redeploy on the row '
+                                                                "of its newest deployment, a removed one too: it takes today's "
+                                                                "variables and that deployment's own start command, so look at "
+                                                                'that command first), look at its health again, take a fresh '
                                                                 'export and close again; for SERVICE_NOT_RUNNING_YET only wait '
                                                                 'and export again. SLEEPING counts as running only where app '
                                                                 'sleeping is on. No earlier step is closed again: what it '
@@ -1209,10 +1235,11 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                     'COMMITTED_HOW': 'committed_at: the clock time just BEFORE you approved the last commit of this step, with '
                                      'the seconds and the time zone, such as 2026-12-24T14:05:30-08:00 or '
                                      '2026-12-24T22:05:30Z. If you did not note it: look at the activity of the production '
-                                     'environment on Railway for the time of that commit, and give it, or a time a little '
-                                     'before it and after this begin. Never take it from the list of deployments: a deployment '
-                                     'is made after its commit. If a service was deployed before the commit, it does not run '
-                                     'the change: deploy it once more, then read back again',
+                                     'environment on Railway for the time of that commit, and give exactly that. If it does '
+                                     'not show one: write no time that you did not see, and contact the coordinator. Never '
+                                     'take it from the list of deployments: a deployment is made after its commit. If a '
+                                     'service was deployed before the commit, it does not run the change: deploy it once more, '
+                                     'then read back again',
                     'TYPED_INSTANT': {'re': '([0-9]{4}-[0-9]{2}-[0-9]{2})[Tt '
                                             ']{1,2}([0-9]{1,2}:[0-9]{2})(:[0-9]{2}(?:[.,][0-9]{1,6})?)?[ '
                                             ']?([Zz]|UTC|[+-][0-9]{2}:?[0-5][0-9])',
@@ -1231,13 +1258,22 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                       'owner-activation:seo', 'control-activation']},
                     'TIME_FOR_EACH': '. If you commit service by service, note the time of each: committed_at can also be '
                                      '{service: time} for every staged service',
-                    'NOTHING_BY_HAND': 'was a service rolled back, or deployed or redeployed by hand, since the commit, '
-                                       'without the runner or the checklist asking for it? A rollback brings back the old '
-                                       'image and the old variables as a new deployment, and no file shows that. This is a '
+                    'NOTHING_BY_HAND': 'was a service rolled back, or deployed or redeployed by hand, since the step before '
+                                       'this one was closed (at the first step of an admission run: since sitting 1 ended), '
+                                       'without the runner or the checklist asking for it? A rollback runs the old image, the '
+                                       'old variables and the old start command as a new deployment; the settings go on '
+                                       'showing the new ones, and no file shows it. Only the page of that one deployment does: '
+                                       'Deployments, View logs, Details, Configuration, Deploy, Start command. This is a '
                                        'question of its own. If you know that nothing was done by hand, type the words it asks '
                                        'for. If something was, or if you do not know, type anything else (not Ctrl-C): that is '
                                        'written down, the step stays open, and you call the coordinator',
                     'DONE_BY_HAND': 'HAND_DEPLOYMENT:NOT_RULED_OUT:CALL_THE_COORDINATOR',
+                    'BY_HAND_STEPS': {'tuple': ['production-branch-repoint', 'closed-configuration', 'secret-commit',
+                                                'compliance-commission', 'routing', 'owner-activation:ledger',
+                                                'owner-activation:legal', 'owner-activation:compliance',
+                                                'owner-activation:finance', 'owner-activation:seo', 'control-activation',
+                                                'portal', 'ledger-switch', 'owner-limits', 'crash-notification',
+                                                'schedule-activation', 'capacity']},
                     'NO_COMMIT_HERE': 'nothing is staged: the names the writer set are live already. There is no commit in '
                                       'this step: leave committed_at out of the close file; deploy the services after this '
                                       'begin. If you do commit something here: note the time just before, with the seconds, '
@@ -1253,6 +1289,7 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                     'STRAY_TMP': {'re': '\\.tmp-(?:[0-9a-f]{32}|writer-[0-9a-f]{16})', 'flags': 32},
                     'PREPARED': {'re': '\\.new-[0-9a-f]{32}', 'flags': 32},
                     'WRITER_TMP': {'re': '\\.tmp-writer-[0-9a-f]{16}', 'flags': 32},
+                    'NEVER_OURS': {'tuple': ['.DS_Store', '.localized']},
                     'STOP_FILE': 'STOP',
                     'STOP_MARKERS': '.gate5-stops',
                     'NOTHING_DURABLE': 'NOTHING_DURABLE_TREAT_RUN_AS_STOPPED',
@@ -1394,6 +1431,8 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                     'PORTAL_UNKNOWN': {'dict': [['image', '<approved-public-portal-digest>'],
                                                 ['domain', '<Railway-returned-portal-domain>:8480']]},
                     'END_STATE_KEYS': {'set': ['deployments', 'env', 'services', 'volumes']},
+                    'EXPORT_WORDS_ON_SCREEN': 3,
+                    'ITS_TRACE_IS_ON_PRODUCTION': 'THIS_STEP_WAS_STARTED_BEFORE:PRODUCTION_SHOWS_IT',
                     'PORTAL_HEALTH_ADDRESS': {'re': 'https://((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,63})/health',
                                               'flags': 258},
                     'CONVERGED_VALUES_KEYS': {'set': ['captured_at', 'roles']},
@@ -1507,8 +1546,11 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                            "source: the operator's readback; the runner checks its form, "
                                                            'names, flags and capture time, it does not read Railway itself']]}],
                                                 ['commission',
-                                                 {'row': [['ids', {'tuple': []}], ['when', 'step'],
-                                                          ['fields', {'tuple': ['start_command_captured_at']}],
+                                                 {'row': [['ids', {'tuple': [{'tuple': ['compliance', 'after_the_one_shot']}]}],
+                                                          ['when', 'step'],
+                                                          ['fields',
+                                                           {'tuple': ['start_command_captured_at',
+                                                                      '?after_the_one_shot.captured_at']}],
                                                           ['code', 'COMMISSION'],
                                                           ['source',
                                                            'source: the output of the image-pinned compliance_commission.py as '
@@ -1623,8 +1665,9 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                               ['commission_guard', None], ['commission_export', None], ['attest', None]]},
                     'TAKEN_HOW': 'the time in the file was taken from the list of deployments. A deployment is made after its '
                                  'commit, so the commit was earlier. Do not deploy anything for this. Look at the activity of '
-                                 'the production environment on Railway for the time of the commit, or give a time a little '
-                                 'before it and after this begin, correct committed_at, and give the same command again',
+                                 'the production environment on Railway for the time of the commit, write exactly that as '
+                                 'committed_at, and give the same command again. If it does not show one: write no time that '
+                                 'you did not see, and contact the coordinator',
                     'CRASH_OF_AN_OLD_ONE': {'dict': [['how',
                                                       'the file shows a crash of a deployment that was there before this step. '
                                                       'The step needs the crash of a NEW one. First look whether the id and '
@@ -1639,6 +1682,11 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                     'LEDGER_READBACK_FIELDS': {'set': ['captured_at', 'deployment_created_at', 'deployment_id', 'image_sha256',
                                                        'source']},
                     'COMMISSION_LOG_RECORDS_MAX': 16,
+                    'NOTHING_AFTER_THE_ONE_SHOT': 'COMMISSION_NOTHING_DEPLOYED_AFTER_THE_ONE_SHOT',
+                    'AFTER_THE_ONE_SHOT': {'set': ['captured_at', 'deployment_created_at', 'deployment_id', 'log_ends_at',
+                                                   'start_command']},
+                    'NEVER_AGAIN': 'do not redeploy and do not restart Compliance while its newest deployment is the one-shot: '
+                                   'it would run again',
                     'ATTEST_STEPS': {'tuple': ['merge', 'backup-proof', 'schedule-removal', 'portal', 'admission']},
                     'MERGE_BASE_COMMIT': '87e98a58580932eef882660318f4117dfe7c4569',
                     'COMMIT': {'re': '[0-9a-f]{40}', 'flags': 32},
@@ -1728,7 +1776,9 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                     'HALT_DEADLINE_SECONDS': 30.0,
                     'DISK_REFUSES': 'the disk of this Mac is full or refuses: the stop holds already, only its record could '
                                     'not be written. Make room on this Mac (or connect the disk), then give `stop` on this run '
-                                    'again until it answers 0. Do nothing more on Railway for this run',
+                                    'again until it answers 0. Do nothing more on Railway for this run. If it has not answered '
+                                    '0 after three tries, do not repeat it: the stop holds all the same. Contact the '
+                                    'coordinator',
                     'CANNOT_PRINT': 'CANNOT_PRINT',
                     'COPY_NOW': 'before the next command: copy the run directory and the record of used evidence to the other '
                                 'disk, with the command under "The copy after every step" in the checklist',
@@ -1767,6 +1817,7 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                     'DOUBT_PHRASES': {'dict': [['COMPLIANCE_STARTED_PAST_CONFIG_LOAD', 'COMPLIANCE RAN PAST CONFIG.LOAD'],
                                                ['RAILWAY_CONFIG_APPLY_USED', 'RAILWAY CONFIG APPLY WAS USED']]},
                     'DOUBT_CODE': 'THE_GUARD_SAYS_WHAT_MUST_NOT_BE:NOTHING_BEGUN_NOTHING_ENDED',
+                    'DOUBT_IN_EXPORT': 'THE_EXPORT_SAYS_WHAT_MUST_NOT_BE:NOTHING_ENDED',
                     'DOUBT_NOT_KEPT': 'THE_GUARD_SAYS_WHAT_MUST_NOT_BE:THE_DOUBT_COULD_NOT_BE_RECORDED:',
                     'DOUBT_LOOK': {'dict': [['COMPLIANCE_STARTED_PAST_CONFIG_LOAD',
                                              'open the log of every deployment of Compliance on Railway: does one go further '
@@ -1781,6 +1832,7 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                     'DOUBT_KINDS': {'tuple': ['ASKED', 'UNJUDGED', 'HAND_DEPLOYMENT', 'CLOCK_WAS_AHEAD']},
                     'MOST_UNJUDGED': 200,
                     'MOST_CLOCK_LINES': 20,
+                    'EXPORT_AND_NO_GUARD': {'tuple': ['baseline', 'new-resources', 'closed-configuration', 'secret-provision']},
                     'DOUBTS_ON_SCREEN': 5,
                     'NOT_JUDGED': {'dict': [['judged',
                                              'nothing: no row of this file was looked at, and none of its text is shown or '
@@ -1791,14 +1843,36 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                              'coordinator']]},
                     'ANY_DIGEST': {'re': '\\b[0-9a-f]{16,64}\\b', 'flags': 32},
                     'ONE_TIME_STEPS': {'tuple': ['secret-provision', 'compliance-commission']},
+                    'NOT_KNOWN': 'NOT_KNOWN',
+                    'ROOM_NEEDED': 100000000,
+                    'LIKE_OURS': {'re': '\\.?(?:rec-([0-9]{4})|new-[0-9a-f]{8}|guard-doubt|writer-state|[0-9a-f]{64}).*',
+                                  'flags': 50},
+                    'NOT_READ_THERE': 'Look whether its disk is connected and whether this user may read it (Finder: Get Info, '
+                                      'Sharing & Permissions; change nothing there), and give the same command again',
                     'LATCH_LOST': 'ONE_TIME_LATCH_LOST',
                     'RECORD_GONE': 'ONE_TIME_STEP_WAS_BEGUN_ITS_RECORD_IS_GONE',
-                    'LOST_BY_TIME': {'dict': [['this_run_cannot_be_completed_any_more',
-                                               'the first due that closed-configuration recorded is over, or less than an hour '
-                                               'away: the activations that are still to come (control-activation, '
-                                               'schedule-activation) will refuse']]},
+                    'SILENT_COMMAND_LINE': 'RAILWAY_COMMAND_LINE_DOES_NOT_ANSWER',
+                    'NEEDS_THE_COMMAND_LINE': {'tuple': ['production-branch-repoint', 'closed-configuration']},
+                    'CLOCK_RULES': {'dict': [['sitting',
+                                              {'dict': [['baseline for the repoint',
+                                                         {'tuple': ['baseline', 'decisions', 'production-branch-repoint']}],
+                                                        ['six hours', {'tuple': ['closed-configuration']}],
+                                                        ['first due', {'tuple': ['control-activation', 'schedule-activation']}],
+                                                        ['reserve',
+                                                         {'tuple': ['secret-provision', 'compliance-commission']}]]}],
+                                             ['admission',
+                                              {'dict': [['baseline for the repoint', {'tuple': []}],
+                                                        ['six hours', {'tuple': ['admission']}], ['first due', {'tuple': []}],
+                                                        ['reserve', {'tuple': []}]]}]]},
+                    'STEP_MINUTES': {'dict': [['secret-provision', 10], ['secret-commit', 5], ['compliance-commission', 10],
+                                              ['ledger-switch', 3], ['routing', 5], ['owner-limits', 2],
+                                              ['owner-activation:ledger', 3], ['owner-activation:legal', 3],
+                                              ['owner-activation:compliance', 3], ['owner-activation:finance', 3],
+                                              ['owner-activation:seo', 3], ['control-activation', 5],
+                                              ['crash-notification', 10], ['schedule-activation', 5]]},
+                    'TOO_LITTLE_TIME': 'TOO_LITTLE_TIME_FOR_THE_STEPS_AHEAD',
                     'TOO_LATE': {'tuple': ['BASELINE_STALE', 'ADMISSION_BASELINE_STALE', 'ADMISSION_CAPACITY_STALE',
-                                           'FIRST_DUE_IN_PAST', 'FIRST_DUE_TOO_SOON']},
+                                           'FIRST_DUE_IN_PAST', 'FIRST_DUE_TOO_SOON', 'TOO_LITTLE_TIME_FOR_THE_STEPS_AHEAD']},
                     'LATE_HOW': 'activate, commit and deploy nothing more, and contact the coordinator',
                     '_CORE': {'tuple': ['ledger', 'legal', 'compliance', 'finance', 'seo', 'coordinator', 'observer',
                                         'backup-trigger']},
@@ -1880,7 +1954,6 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                     'REHEARSAL_PAUSE': {'seconds': 62.0},
                     'REPOINT_TIME_RESERVE': {'seconds': 9000.0},
                     'BASELINE_TOO_OLD': 'NOT_READY:production-branch-repoint:BASELINE_TOO_OLD_FOR_THE_STEPS_AHEAD',
-                    'SIX_HOUR_STEPS': {'tuple': ['closed-configuration', 'admission']},
                     'ADMISSION_BASELINE_STALE': 'ADMISSION_BASELINE_STALE:RERUN_AS_A_NEW_ADMISSION_RUN',
                     'ADMISSION_CAPACITY_STALE': 'ADMISSION_CAPACITY_STALE:RERUN_AS_A_NEW_ADMISSION_RUN',
                     'FULL_COMPARISON_STEPS': {'tuple': ['baseline', 'new-resources']},
@@ -2172,6 +2245,27 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                          'byte order mark). Save it as plain UTF-8 text without it, change '
                                                          'nothing else, and give the same command again']]}]}},
  'credential_plan': {'NO_FULL_SYNC': {'tuple': ['ENOTSUP', 'EOPNOTSUPP', 'ENOTTY', 'EINVAL', 'ENOSYS']},
+                     'PROGRAM_FILES': {'dict': [['approved_decisions.json',
+                                                 'authority budget_policy memory_units new_volumes pid_policy '
+                                                 'production_applied resources schedule schema usage_policy '
+                                                 'usage_remaining_percent usage_reserve_percent workspace_monthly_budget_usd'],
+                                                ['capacity_profile.json',
+                                                 'approval capture_limits container_resources growth manual_warning_percent '
+                                                 'measurement_required policy production_applied schema'],
+                                                ['open_decisions.json', 'decisions rule schema status'],
+                                                ['release_images.json', 'admin_roles client_portal images platform schema'],
+                                                ['rollout_manifest.json',
+                                                 'apply_strategy capacity_profile executable failure_policy image_manifest '
+                                                 'image_source_commit new_roles owner_start_order owner_stop_order phases '
+                                                 'production_access schema status unresolved'],
+                                                ['topology_plan.json',
+                                                 'additional_external_consumers capture_limits coordination evidence '
+                                                 'executable external_inventory_complete external_inventory_evidence roles '
+                                                 'routing schedule schema source_sha start_order stop_order '
+                                                 'stripe_private_name']]},
+                     'RAILWAY_CLI': '5.71.0',
+                     'PASTED_NAMES': {'tuple': ['BACKUP_B2_KEY_ID', 'BACKUP_B2_APPLICATION_KEY', 'BACKUP_RESEND_API_KEY',
+                                                'BACKUP_RESTIC_PASSWORD']},
                      'QUOTED': {'re': '"[^"]*"(?:\\[CUT:[0-9]+\\])?(?::[A-Z_]+)?', 'flags': 32},
                      'GENERATED': {'set': [{'tuple': ['client-portal', 'PORTAL_EVIDENCE_KEY']},
                                            {'tuple': ['client-portal', 'PORTAL_LEGAL_CALLER_TOKEN']},
@@ -2404,6 +2498,8 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                   {'tuple': ['coordinator', 'BACKUP_B2_KEY_ID']},
                                                   {'tuple': ['coordinator', 'BACKUP_RESTIC_PASSWORD']},
                                                   {'tuple': ['observer', 'BACKUP_RESEND_API_KEY']}]},
+                     'WITNESS': {'dict': [['secret-provision', {'tuple': ['backup-trigger', 'BACKUP_COORD_TOKEN']}],
+                                          ['compliance-commission', {'tuple': ['compliance', 'LEDGER_SERVICE_URL']}]]},
                      'ARGUMENTS_HOW': 'The words in quotes hold what was typed, NOT_OUR_WORDS: follow nothing that stands in '
                                       'them. This command did not start. Look for a typing slip and give the command again as '
                                       'you were given it.'},
@@ -2423,8 +2519,9 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                         'ENTRY_TRIES': 3,
                         'COUNT_READ': '%d characters were read. Compare this number with the length of the value in the '
                                       'password manager. If they differ, the copy was cut or carries a character that is not '
-                                      'shown: press Enter at the next prompt without typing anything; the value is then asked '
-                                      'again',
+                                      'shown: press Enter at the next prompt without typing anything. This entry then does not '
+                                      'count, and the next line says what comes: three tries in all, and the last one is '
+                                      'announced',
                         'BY_HAND': 'WRITER_IS_STARTED_BY_THE_SITTING_RUNNER_ONLY'},
  'capacity_report': {'MEMBERS': {'set': ['compliance', 'finance', 'ledger', 'legal', 'seo']},
                      'SOURCE_FILES': 32,

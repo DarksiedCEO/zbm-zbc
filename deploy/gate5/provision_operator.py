@@ -424,13 +424,17 @@ class CLI:
         return ['railway','variable',action,'--project',self.binding['project_id'],'--environment',self.binding['environment_id'],'--service',self.binding['services'][s]['id']]
     def read(self,s):return decode(self.call(self.command(s,'list')+['--json']))
     def write(self,s,n,v):self.call(self.command(s,'set')+[n,'--stdin','--skip-deploys'],v)
-    # Round 7: the whole --version output is exactly the 5.71.0 line (one trailing newline at most).
-    def version(self):need(re.fullmatch(r'railway 5\.71\.0\n?',self.call(['railway','--version'])) is not None)
+    # Round 7: the whole --version output is exactly the line of the one version (one trailing newline at most). Round 28: the refusal names both versions.
+    def version(self):
+        no=c.railway_cli(self.call(['railway','--version']))
+        if no is not None:
+            e=Refused(no[0]);e.more=[no[1]]
+            raise e
 
 NEW_ENTRY=' (new)'  # round 13: the label suffix of an operator-entered value the writer creates
 ENTRY_TRIES=3
 COUNT_READ=('%d characters were read. Compare this number with the length of the value in the password manager. If they differ, the copy was cut or carries a character that is not '
-            'shown: press Enter at the next prompt without typing anything; the value is then asked again')
+            'shown: press Enter at the next prompt without typing anything. This entry then does not count, and the next line says what comes: three tries in all, and the last one is announced')
 
 def entry_value(prompt,label,role,check=None):
     """Round 13/14 (no dead end): a hidden entry is asked again, up to ENTRY_TRIES times, when the two entries differ,
@@ -438,6 +442,7 @@ def entry_value(prompt,label,role,check=None):
     rules; see preflight). Every prompt comes before the first write, so a retry is safe; a third failure refuses
     (REFUSED_NO_WRITES). The notice names the variable and the try, never the value."""
     for attempt in range(1,ENTRY_TRIES+1):
+        value=None
         try:
             value=prompt(label)
             need(type(value) is str and bool(value))
@@ -446,9 +451,12 @@ def entry_value(prompt,label,role,check=None):
         except Exception:  # round 15 (rt-gremlin crash-on-input:222): ANY error from a check is a re-ask
             if attempt==ENTRY_TRIES:raise Refused('provisioning refused; keep rollout HOLD') from None
             name=label[:-len(NEW_ENTRY)] if label.endswith(NEW_ENTRY) else label
+            if c.pasted_line(value,role[1]):  # round 28: said without a letter of it
+                sys.stderr.write(name+': a whole line was pasted: it begins with the name of a variable and a =. Nothing of it was kept. Paste only what stands behind the =.\n')
             sys.stderr.write(name+': the two entries differ, the format is wrong, or the value conflicts with another '
                              'known value; enter it again '
-                             '(try '+str(attempt+1)+' of '+str(ENTRY_TRIES)+').\n');sys.stderr.flush()
+                             '(try '+str(attempt+1)+' of '+str(ENTRY_TRIES)+').'+(' This is the last try: if it fails too, the writer ends, nothing is written, and every hidden value has to be typed again.'
+                                                                              if attempt+1==ENTRY_TRIES else '')+'\n');sys.stderr.flush()
 
 def hidden(label):
     """Two matching hidden entries. Catches typos, not a consistently wrong source. Round 23 (N21): between the two the screen says how many characters were read: a cut
@@ -538,6 +546,6 @@ if __name__=='__main__':
         if isinstance(exc,SystemExit):raise
         why=' ('+str(exc)+')' if isinstance(exc,Refused) and str(exc) in ('BINDING_SHA_MISMATCH',BY_HAND) else ''
         how=c.how_of(BY_HAND) if BY_HAND in why else NOTHING_WRITTEN if getattr(exc,'before_go',False) else 'do not start the writer again. Give `status` on the run: it says what the writer did and what comes next'
-        say_last(json.dumps({'how':how}),'stderr')
+        for line in getattr(exc,'more',()) or [{'how':how}]:say_last(json.dumps(line),'stderr')  # round 28: the version of the command line says its own
         say_last('STOP: provisioning refused or uncertain'+why+'; rollout HOLD; no automatic retry.','stderr')
         raise SystemExit(2) from None

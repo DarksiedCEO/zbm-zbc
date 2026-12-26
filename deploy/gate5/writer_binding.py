@@ -16,7 +16,7 @@ import sys
 # would make the sitting runner refuse CODE_UNLISTED mid-sitting), however this script is launched. Set before any
 # gate5 module is imported.
 sys.dont_write_bytecode = True
-import errno, json, os  # noqa: E402
+import json, os  # noqa: E402
 from pathlib import Path  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent
@@ -117,19 +117,15 @@ def main(argv=None):
     ap.add_argument('original'); ap.add_argument('new_ids'); ap.add_argument('inventory'); ap.add_argument('out')
     a = ap.parse_args(argv)
     out = Path(a.out)
-    need(out.is_absolute() and str(out.resolve()).startswith(str(Path.home() / '.codex' / 'private') + '/'), 'OUT_MUST_BE_PRIVATE')
-    fp.out_place(out)
-    need(not os.path.lexists(out), 'OUT_EXISTS:GIVE_ANOTHER_NAME_OR_MOVE_THAT_FILE_AWAY')
+    code = op.c.output_place(out, Path.home() / '.codex' / 'private')
+    need(code is None, code)
     binding = build(*[load(what, getattr(a, what)) for what in ('original', 'new_ids', 'inventory')])
     data = (json.dumps(binding, indent=1, sort_keys=True) + '\n').encode()
     # Round 23 (N19, rt-blackout q2_binding_torn): complete or not at all, and a refusal that says that it was the disk.
     try:
         fp.write_once(out, data, '.tmp-binding-')
     except OSError as e:
-        there = os.path.lexists(out)
-        raise Refused('THIS_DISK_DID_NOT_TAKE_THE_BINDING:' + errno.errorcode.get(e.errno, 'NO_NUMBER') + (
-            ':THE_FILE_IS_COMPLETE_BUT_ITS_NAME_MAY_NOT_BE_ON_THE_DISK:REMOVE_IT_AND_GIVE_THE_SAME_COMMAND_AGAIN' if there else
-            ':NOTHING_IS_AT_THE_FINAL_NAME:' + ('MAKE_ROOM' if e.errno in (errno.ENOSPC, errno.EDQUOT) else 'LOOK_AT_THE_DISK') + '_AND_GIVE_THE_SAME_COMMAND_AGAIN')) from None
+        raise Refused('THIS_DISK_DID_NOT_TAKE_THE_BINDING' + op.c.disk_refused(e, out)) from None
     # Round 15 (rt-puppeteer untrusted-content-unseparated:65, brief item 4): every provider-derived string is printed
     # through safe_text (json.dumps escapes control characters too; both, so no print path depends on one rule).
     print(safe_text(json.dumps({'status': 'BINDING_WRITTEN', 'services': sorted(binding['services']),

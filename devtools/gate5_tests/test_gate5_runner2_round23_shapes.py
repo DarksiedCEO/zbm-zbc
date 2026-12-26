@@ -46,13 +46,13 @@ def another_shape(b):
     of["client-portal"]["config"].update(build={})
     for n in ("legal", "finance", "seo", "ledger", "detection", "orchestrator", "coordinator", "observer"):
         names(n, "EXTRA_ONE")
-    names("compliance", "COMPLIANCE_CALLER_TOKENS", "LEDGER_SERVICE_URL", "RAILWAY_DOCKERFILE_PATH")
+    names("compliance", "COMPLIANCE_CALLER_TOKENS", "RAILWAY_DOCKERFILE_PATH")
     names("legal", "LEGAL_COMPLIANCE_URL", "RAILWAY_DOCKERFILE_PATH")
     names("seo", "SEO_COMPLIANCE_URL")
     names("finance", "FIN_COMPLIANCE_URL")
     names("coordinator", "BACKUP_B2_KEY_ID", "BACKUP_B2_APPLICATION_KEY", "BACKUP_RESTIC_PASSWORD")
     names("ledger", "RAILWAY_DOCKERFILE_PATH", "LEDGER_DATA_DIR")
-    names("backup-trigger", "BACKUP_COORD_TOKEN")
+    # round 28: never BACKUP_COORD_TOKEN here, nor LEDGER_SERVICE_URL on compliance: a one-time step was started then (credential_plan.WITNESS)
     names("detection", "DETECTION_LEDGER_TOKEN")
     return b
 

@@ -94,7 +94,7 @@ ROWS = {  # step -> (kind, services it must have deployed, services it did not t
 class Deployments(Walk):
     def test_the_table_names_every_kind_that_shows_a_deployment(self):
         self.assertEqual({(s, k) for s, k, ev, _, _ in self.seen if "deployment_id" in str(ev)},
-                         {(s, row[0]) for s, row in ROWS.items()} | {("production-branch-repoint", "images_before")})  # its rows: round 20
+                         {(s, row[0]) for s, row in ROWS.items()} | {("production-branch-repoint", "images_before"), ("compliance-commission", "commission")})  # their rows: round 20, round 28
 
     def test_the_honest_rows_pass(self):
         for step, (kind, _, _) in ROWS.items():
@@ -227,7 +227,7 @@ class Unplanned(Walk):
     def test_every_evidence_that_shows_a_deployment_is_here(self):
         shows = {(s, k) for s, k, ev, _, _ in self.seen if "deployment_id" in str(ev) or "latestDeployment" in str(ev)}
         self.assertEqual({x for x in shows if x not in UNPLANNED}, {
-            ("production-branch-repoint", "images_before"), ("baseline", "baseline"), ("new-resources", "adopt"), ("closed-configuration", "staged"), ("closed-configuration", "converge"),
+            ("production-branch-repoint", "images_before"), ("compliance-commission", "commission"), ("baseline", "baseline"), ("new-resources", "adopt"), ("closed-configuration", "staged"), ("closed-configuration", "converge"),
             ("secret-provision", "inventory"), ("secret-commit", "writer_export"), ("compliance-commission", "commission_export"), ("capacity", "capacity")})
 
     def test_readbacks(self):
@@ -337,7 +337,7 @@ INSTANT = {  # kind -> {key of the evidence: where its instant is}; '=' the key 
                "*": "captured_at"},
     "secret_commit": {"services": "services.*.captured_at", "live_variable_names": "live_names_captured_at", "live_names_captured_at": "=", "*": "captured_at"},
     "ledger_switch": {"compliance_variable_names": "compliance_names_captured_at", "compliance_names_captured_at": "=", "*": "captured_at"},
-    "commission": {"start_command_readback": "start_command_captured_at", "start_command_captured_at": "=",
+    "commission": {"after_the_one_shot": "?after_the_one_shot.captured_at", "start_command_readback": "start_command_captured_at", "start_command_captured_at": "=",
                    "*": "(the program's output: it carries no capture time; the one-shot runs once per store)"}}
 
 

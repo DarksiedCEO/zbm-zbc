@@ -66,7 +66,8 @@ class Files(r18.Base):
                 continue
             self.assertOpen("secret-commit", open_, (a, b))
             if open_:  # and the right files then begin the step
-                self.assertIsNone(self.begin_step("secret-commit", file["guard"], file["export"]), (a, b))
+                again = self.ev({**self.guard, "captured_at": rs.captured_at(0)}) if a == "damaged" else file["guard"]  # round 28: after a file that left a record the guard is read again
+                self.assertIsNone(self.begin_step("secret-commit", again, file["export"]), (a, b))
 
     def test_the_one_file_step(self):
         for what, code, open_ in (("export", NO_GUARD, True), ("damaged", "EVIDENCE_MALFORMED", True), ("guard", None, True)):

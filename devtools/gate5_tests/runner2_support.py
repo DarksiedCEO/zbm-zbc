@@ -26,7 +26,7 @@ def fixture_patches():
     # still fails, and the disk is not waited for (250,000 calls).
     # Round 21: the pauses between the looks for a head and between the tries of a sync (their real values: round21_looks).
     return [patch.object(sr.Run, "LOOK_AGAIN_SECONDS", (0, 0, 0)), patch.object(sr.Run, "SYNC_RETRY_SECONDS", (0, 0, 0)),
-            patch.object(sr, "WRITER_SETTLE_SECONDS", 0.01), patch.object(os, "fsync", lambda fd: os.fstat(fd) and None)]
+            patch.object(sr, "WRITER_SETTLE_SECONDS", 0.01), patch.object(sr, "railway_version", lambda: "railway 5.71.0\n"), patch.object(os, "fsync", lambda fd: os.fstat(fd) and None)]
 
 
 def shown(label):
@@ -1379,7 +1379,11 @@ def with_converge_evidence(argv, frozen_path, write):
             return argv
         if begun and type(ev) is dict and "committed_at" not in ev:
             at = _dt.datetime.fromisoformat(begun[-1]) + _dt.timedelta(microseconds=1)
-            argv = argv[:i] + [write({**ev, "committed_at": at.astimezone(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")})] + argv[i + 1:]
+            stamp = lambda n: (at + _dt.timedelta(microseconds=n)).astimezone(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")  # noqa: E731
+            ev = {**ev, "committed_at": stamp(0)}
+            if argv[1] == "compliance-commission" and "passes" in ev:  # round 28 (D11): the deployment that empties the start command
+                ev = {"after_the_one_shot": {"deployment_id": deployment_id(), "deployment_created_at": stamp(1), "start_command": None, "log_ends_at": "config.load", "captured_at": captured_at()}, **ev}
+            argv = argv[:i] + [write(ev)] + argv[i + 1:]
     return argv
 
 

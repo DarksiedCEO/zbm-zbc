@@ -810,7 +810,7 @@ Do these in order. Nothing in the repository creates anything; each step is your
    D07 the ledger, detection, orchestrator and stripe-gateway use `PRODUCTION_BRANCH`, see the note at the top) and waits
    for its CI checks. `golive-deploy` is a work-in-progress branch: it goes through review (and AEGIS review of the
    stripe-gateway change) before it is merged.
-2. **Tools.** Install the Railway CLI, version 5.42.1 or newer (`railway --version`), and Node 22. Railway plan:
+2. **Tools.** Install the Railway CLI, version 5.71.0 exactly (`railway --version`; the programs of the Gate 5 sitting take no other, also no newer one), and Node 22. Railway plan:
    Hobby or Pro (volumes; the "Always" restart policy is not needed). Run `railway login`.
 3. **Project.** In the Railway dashboard create an empty project (name `zbm-zbc`) and give Railway's GitHub app access
    to `DarksiedCEO/zbm-zbc`. In your checkout: `railway link` (pick the project and the `production` environment).

@@ -57,7 +57,7 @@ class Binding(unittest.TestCase):
     def test_a_disk_with_room(self):
         self.assertEqual(self.run_it()[0], 0)
         self.whole()
-        self.assertEqual(self.run_it(), (2, "BINDING_REFUSED: OUT_EXISTS:GIVE_ANOTHER_NAME_OR_MOVE_THAT_FILE_AWAY; rollout HOLD."))
+        self.assertEqual(self.run_it(), (2, "BINDING_REFUSED: OUT_EXISTS; rollout HOLD."))
         self.whole()
 
     def test_a_disk_that_fails(self):

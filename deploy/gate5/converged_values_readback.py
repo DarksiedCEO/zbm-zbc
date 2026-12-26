@@ -144,7 +144,14 @@ class ReadOnlyCLI:
         self._cli.env = {k: v for k, v in os.environ.items() if k in ('PATH', 'HOME', 'USER', 'LANG', 'LC_ALL')}
 
     def version(self):
-        self._cli.version()
+        try:
+            self._cli.version()
+        except ValueError as e:
+            if not getattr(e, 'more', ()):
+                raise
+            no = Refused(str(e))  # round 28: both versions
+            no.more = e.more
+            raise no from None
 
     def read(self, role):
         return self._cli.read(role)
@@ -204,15 +211,39 @@ def read_plan(path):
     return data
 
 
+def decode_plan(raw):
+    """Round 28 (rt-gremlin R27-GREMLIN-5): as strict as the runner and writer_binding."""
+    def once(pairs):
+        out = {}
+        for k, v in pairs:
+            need(k not in out, 'PLAN_DUPLICATE_KEY')
+            out[k] = v
+        return out
+
+    def no_constant(_):
+        raise Refused('PLAN_NON_FINITE_NUMBER')
+    try:
+        text = raw.decode('utf-8')
+    except UnicodeDecodeError:
+        raise Refused('PLAN_NOT_UTF8') from None
+    need(not text.startswith('\ufeff'), 'PLAN_HAS_A_BYTE_ORDER_MARK')
+    try:
+        return json.loads(text, object_pairs_hook=once, parse_constant=no_constant)
+    except Refused:
+        raise
+    except (ValueError, RecursionError):
+        raise Refused('PLAN_MALFORMED') from None
+
+
 def safe_text(s):
     """Round 16 (rt-puppeteer info): printable ASCII kept, everything else backslash-escaped."""
     return str(s).encode('unicode_escape').decode('ascii')
 
 
-def tell(code):
+def tell(code, more=()):
     """Round 25: the sentence beside a refusal, as the runner's (credential_plan.screen)."""
     try:
-        lines = _load('credential_plan').screen('FROZEN_PLAN' if code == 'PLAN' else code, ())
+        lines = _load('credential_plan').screen('FROZEN_PLAN' if code == 'PLAN' else code, more)
     except Exception:  # noqa: BLE001 - the one file with the sentences gives no answer
         lines = [{'how': 'a file of the program beside this one could not be read. Exchange nothing and give the same command again. If it stays so, look whether the disk is connected; then call the coordinator'}]
     for line in lines:
@@ -225,12 +256,16 @@ def main(argv=None):
     ap.add_argument('--plan', required=True)
     ap.add_argument('--out', required=True)
     a = ap.parse_args(argv)
-    raw = read_plan(a.plan)
-    frozen = json.loads(raw)
+    code = _load('credential_plan').output_place(a.out, PRIVATE_ROOT)  # round 28: before anything of production is read
+    need(code is None, code)
+    frozen = decode_plan(read_plan(a.plan))
     cli = ReadOnlyCLI(frozen)
     cli.version()
     out = readback(frozen, cli.read)
-    write_private(a.out, out)
+    try:
+        write_private(a.out, out)
+    except OSError as e:
+        raise Refused('THIS_DISK_DID_NOT_TAKE_THE_VALUES' + _load('credential_plan').disk_refused(e, a.out)) from None
     print('converged_values: %d values for %d roles written (names only on screen)'
           % (sum(len(v) for v in out['roles'].values()), len(out['roles'])))
     return 0
@@ -240,7 +275,7 @@ if __name__ == '__main__':
     try:
         raise SystemExit(main())
     except Refused as e:
-        tell(str(e))
+        tell(str(e), getattr(e, 'more', ()))
         print('STOP: ' + safe_text(e), file=sys.stderr)
         raise SystemExit(2)
     except (Exception, KeyboardInterrupt) as e:  # noqa: BLE001 - never a traceback that could carry a value

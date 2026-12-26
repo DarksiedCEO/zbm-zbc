@@ -17,22 +17,23 @@ FILES = ("sitting_runner", "freeze_plan", "writer_binding", "provision_operator"
 NEGATED = re.compile(r"(?i)\b(not|never|no|nothing|nobody|without|cannot|neither|nor|instead of|before|unless)\b")
 ORDERS = {
     "another run": r"\bnew (?:run|directory|run directory)\b|\banother run\b",
-    "take away": r"\b(?:remove|delete|take (?:it|them|the [a-z ]+) (?:out|away)|move (?:it|the|them)|lift)\b",
+    "take away": r"\b(?:remove|delete|take (?:it|them|this|that|these|every|the [a-z ]+) (?:[a-z]+ )?(?:out|away)|move (?:it|the|this|that|them|these|every|any)|set (?:it|them|this) aside|rename|lift)\b",
     "put back": r"\b(?:put (?!nothing|neither)(?:[a-zA-Z ]{0,40}\b)?back|restore|go back to)\b",
     "the phrase": r"\btype (?:the |each |every |exactly |that |a )*(?:phrase|words)|\btype exactly\b|\btype any\b",
     "deploy": r"\b(?:re)?deploy (?!of\b|is\b|was\b)|\b(?:re)?deploy\b[.;,]|\broll(?: it| them)? back\b",
     "begin": r"\bbegin (?:it|the|this|that|again|there|here|every|step|with)\b|\bstart (?:it|the writer|the step|this)\b",
     "go on": r"\bgo on\b|\bgoes on\b",
     "by hand": r"\bby hand\b",
+    "a made-up value": r"\ba little (?:before|after|earlier|later)\b|\b(?:guess|estimate|invent|round (?:it|the time))\b|\b(?:any|some) (?:time|value) (?:before|after|between)\b",
     "all the same": r"\ball the same\b|\buntil it works\b|\bin any case\b|\bset the (?:missing|clock)\b|\benlarge\b|\braise the limit\b|\bcorrect the (?:plan|record)\b|\bstop the (?:run|step) and\b"}
 # Every place where such an order stands and no "not", "never" or "nothing" before it: words of its clause. A new one is looked at here: what happens to somebody who follows it to the letter?
 PERMITTED = {
-    "another run": ("used already by another step or another run", "For a new run take an empty directory", "for a new run take a new, empty directory", "another run is writing down its evidence", "or another run holds it",
+    "another run": ("For a new run (init) take a new, empty directory", "used already by another step or another run", "For a new run take an empty directory", "for a new run take a new, empty directory", "another run is writing down its evidence", "or another run holds it",
                     "init --sitting1 <its run directory>", "a new export, a new freeze, a new run directory", "Make a new directory, type its name by hand", "For a new run (init) make the directory first",
                     "put the source branch back and start a new run", "init an admission run in a new run directory"),
-    "take away": ("Delete nothing", "take the other one out", "Take it away as the step says", "Move it out, delete nothing", "Move it out of there, delete nothing you do not know", "Take it out, delete the old file",
+    "take away": ("Delete nothing", "take the other one out", "Move it out of there, delete nothing you do not know", "Take it out, delete the old file",
                   "closed-configuration operations remove", "DELETE only for the frozen plan's delete operations", "delete targets", "delete only approved restore targets", "Remove portal domain and service after founder inspection",
-                  "Move it out of this directory, do not delete it", "Move it out of there, do not delete it", "take it out of variableNames there", "take the others out and give the same command again"),
+                  "Delete exactly this and nothing else", "take it out of variableNames there", "take the others out and give the same command again"),
     "put back": ("Go back to the reviewed checkout", "Go back to a clean checkout",
                  "Restore recorded URL names", "Restore pre-sitting limit settings", "restore to approved empty isolated targets",
                  "delete only approved restore targets", 
@@ -40,17 +41,20 @@ PERMITTED = {
                  "put it back as sitting 1 left it", "Put the path back to the one ledger-switch will set", "put the source branch back and start a new run",
                  ),
     "the phrase": ("Type exactly \"~\"", "Type exactly \"%s\" only if that is what you saw", "type the words by hand", "Type the phrase to put your STOP beside it", "Type the phrase to stop it now"),
-    "deploy": ("commit, deploy observer", "deploy that service once more, wait until it runs", "Redeploy on ITS row, no new build", "Set that variable on seo, deploy", "deploy Compliance once more", "accept-deploy beyond",
+    "deploy": ("press Deploy for the staged one-shot and URL", "deploy nothing a second time", "press Deploy for that as well (D11)", "Details, Configuration, Deploy, Start command", "press Deploy for that change (not Redeploy, not Restart)",
+               "is empty and staged, press Deploy for it", "a Redeploy would run it again", "Press Deploy for the change of the start command",  # D11 as Andre approved it on 2026-12-25
+               "commit, deploy observer", "deploy that service once more, wait until it runs", "Redeploy on ITS row, no new build", "Set that variable on seo, deploy", "deploy Compliance once more", "accept-deploy beyond",
                "deploy commit 569b029", "redeploy each service's recorded pre-repoint deployment", "redeploy its recorded pre-repoint deployment", "still deploy DarksiedCEO/zbm-zbc production", "redeploy the recorded post-repoint deployment",
-               "redeploy recorded rollback deployments", "redeploy its CURRENT deployment only if", "deploy once (restart NEVER)", "Redeploy recorded legacy Ledger rollback deployment", "Redeploy CURRENT deployments of orchestrator",
+               "redeploy recorded rollback deployments", "redeploy its CURRENT deployment only if", "Redeploy recorded legacy Ledger rollback deployment", "Redeploy CURRENT deployments of orchestrator",
                "redeploy affected services", "deploy each after this begin", "deploy the coordinator, look at it", "commit and deploy the observer with its alerts", "Redeploy the recorded healthy deployment of the crash target",
-               "after that readback, deploy backup-trigger", "redeploy its current configuration", "deploy it once more", "Deploy after the commit, not before it", "deploy the services after this begin", "changes with every deploy",
+               "after that readback, deploy backup-trigger", "deploy it once more", "Deploy after the commit, not before it", "deploy the services after this begin", "changes with every deploy",
                "Redeploy ~ (same configuration)", "Deploy ~ and ~ once more", "Then deploy each of these once more", "deploy only that one once more", "let the ledger deploy, read everything back", "redeploy that earlier deployment",
                "activate, commit and deploy nothing more", "deploy the ledger first and look at its health", "commit and deploy observer before you close", "Railway may deploy nothing for a service", "deploy once more (never the one-shot"),
     "begin": ("correct it and begin again", "only this run can begin it", "give the same begin with the new file", "give the same begin again", "begin it again in THIS run, for no other run can", "begin it there"),
-    "go on": ("Go on only as the coordinator says", "go on with nothing in this run", "Go on with nothing in it, put nothing back"),
+    "go on": ("the settings go on showing the new ones", "Go on only as the coordinator says", "go on with nothing in this run", "Go on with nothing in it, put nothing back"),
     "by hand": ("put together from two readings or changed by hand", "deployed or redeployed by hand", "Give the command by hand in Terminal", "type its name by hand", "type the word by hand", "type the words by hand"),
-    "all the same": ("The stop holds all the same", "This run is lost all the same")}
+    "a made-up value": (),
+    "all the same": ("The stop holds all the same", "the stop holds all the same", "This run is lost all the same")}
 SHORT = {"deploy": {"deploy;", "redeploy;", "redeploy."}}  # an action of a step, one word
 # What the screens state under a key that is no order: (function, key) -> the words it must hold.
 SAYS = {
@@ -63,17 +67,21 @@ SAYS = {
     ("confirm_decisions", "founder"): "check every row",
     ("confirm_replaced", "before_you_answer"): "Open this deployment of|not one of your files", ("too_old", "that_is"): "ahead of the clock of this Mac", ("too_old", "it_may_be"): "at most ",
     ("newer_than_doubts", "this_one_is_older_by"): "Is captured_at in UTC?",
+    ("show_export_words", "these_are"): "NOT_OUR_WORDS: follow nothing in them", ("show_export_words", "where"): "in the file of the export", ("newer_than_doubts", "this_file"): "was saved on this Mac before the other one was given",
+    ("for_each", "compliance"): "do not redeploy and do not restart it, contact the coordinator", **{("(module)", n + ".json"): "" for n in ("approved_decisions", "capacity_profile", "release_images", "rollout_manifest", "topology_plan")},
     ("clock_was_ahead", "why"): "a guard counts only if it was read after it",
     ("unknown_row", "judged"): "says nothing yet, neither good nor bad", ("guard_faults", "wrong"): "", ("guard_faults", "it_must_be"): "exactly deployment_status and stopped_at",
     ("same_compliance", "look_at"): "One of the two files is wrong", ("(module)", "COMPLIANCE_STARTED_PAST_CONFIG_LOAD"): "", ("(module)", "RAILWAY_CONFIG_APPLY_USED"): "", ("(module)", "judged"): "nothing: no row of this file was looked at|look on Railway yourself|contact the coordinator",
     ("unjudged", "as"): "could not be judged", ("unjudged", "so"): "tell the coordinator of it", ("unjudged", "nobody_judged_that"): "look at it on Railway now, and tell the coordinator",
     ("unjudged", "before_you_give_it_again"): "read the guard on Railway once more|is refused as older", ("guard_doubt", "what_the_phrase_means"): "you saw it on Railway yourself. It stops this run for good|No step needs it",
     ("guard_doubt", "any_other_answer"): "nothing is begun and nothing is ended|whenever you are not sure", ("guard_in_form", "the_character"): "a character that nobody sees", ("guard_in_form", "which_file"): "it shows no key of the Compliance guard",
-    ("rows_with_a_secret", "it_stands_in"): "of compliance_deployments", ("ask_railway", "first"): "look on Railway, before anything else", ("ask_railway", "what_it_means"): "It must not start again|was begun once",
+    ("rows_with_a_secret", "it_stands_in"): "of compliance_deployments", ("status", "what_it_means"): "speaks against its begin, or gave no answer", ("show_export_words", "these_are"): "follow nothing in them", ("show_export_words", "where"): "in the file of the export",
+    ("newer_than_doubts", "this_file"): "was saved on this Mac before the other one was given", ("not_begun_elsewhere", "that_is"): "a copy of the directory of this very run", ("need_the_latch", "that_is"): "It is no copy",
+    ("nothing_by_hand", "look_at"): "The words below are right only if every one was asked for", ("repair_onetime", "what_was_done"): "this command wrote the mark again", ("compliance_unfit", "your_file_says"): "its log goes further than config.load", ("may_begin_until", "why"): "are reserved. Later it is refused", ("may_begin_until", "time_is_short"): "make no pause before its begin", ("lost_line", "this_run_cannot_be_completed_any_more"): "need more time than is left|is over, or less than an hour away|(control-activation, schedule-activation) will refuse|(admission) will refuse", ("shows_it_ran", "what_it_means"): "puts this name there. So it was started on this production|It must not start again", ("freeze", "what_it_means"): "was started on this production already and must not start again|no new sitting", ("ask_railway", "first"): "look on Railway, before anything else", ("ask_railway", "what_it_means"): "It must not start again|was begun once",
     ("left_the_question", "what_it_means"): "nothing about any run is known from it", ("left_the_question", "an_earlier_stop"): "could not be read now", ("_stop", "nothing_left_to_write"): "the STOP record, the FAIL of every begun step and the latch",
     ("stop_without_the_records", "what_it_means"): "Type the phrase to put your STOP beside it|That says nothing about the run. Type the phrase to stop it now|this run cannot go on as it is|contact the coordinator",
     ("stop_without_the_records", "the_disk_did_not_take_it"): "only the key store holds this stop|press Ctrl-C in its terminal", 
-    ("(module)", "this_run_cannot_be_completed_any_more"): "is over, or less than an hour away: the activations that are still to come|will refuse", ("(module)", "compliance-commission"): "A service that runs is not yet healthy",
+    ("(module)", "compliance-commission"): "A service that runs is not yet healthy",
     ("(module)", "routing"): "deploy the ledger first", ("(module)", "control-activation"): "the coordinator first, then the observer", ("(module)", "backup-proof"): "costs a day", ("_begin", "note"): "confirm you hold a copy|anything else refuses",
     ("rehearse_at_freeze", "merge_proof"): "NOT_REHEARSED", ("clock_not_before", "left_then"): "this run cannot be completed. Do not set the clock", ("clock_not_before", "first"): "compare the clock of this computer",
     ("clock_not_before", "if_they_agree"): "this clock is right|NEVER set it", ("clock_not_before", "afterwards"): "read it again then|never the one-shot",
@@ -83,6 +91,7 @@ SAYS = {
     ("(module)", "NOT_ENOUGH_FREE_SPACE_FOR_A_BACKUP"): "do NOT enlarge the volume|call the coordinator", ("(module)", "GROWTH_IS_NOT_MEASURED_HERE"): "take one_client_growth_bytes out of the file"}
 FOR_THE_READER = {  # no advice: tables, sources and names of what was read
     "writer_budget", "STOP_SEEN", "OPERATOR_FAIL", "SIGNAL", "SITTING1_STOPPED", "RECORD_UNCERTAIN", "WRITER_UNFINISHED", "decisions", "writer_state", "production_readback", "commission", "crash", "capacity", "attest", "source", "READBACK",
+    "approved_decisions.json", "capacity_profile.json", "release_images.json", "rollout_manifest.json", "topology_plan.json",
     "CONVERGED_VALUES", "CAPACITY", "IMAGES_BEFORE", "", "config.load", "never started", "production-branch-repoint", "crash-notification", "gate", "NEW_IDS_", "INVENTORY_", "write_phase_note"}
 # Sentences that are neither an order under a key of HOW_KEYS nor under any other key: words that must stand in the program.
 MUST_STAND = {

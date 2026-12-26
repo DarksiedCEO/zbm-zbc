@@ -209,7 +209,7 @@ class Alive(Base):
             x.enter_context(patch.object(sr, "writer_lives", lambda: (looks(), calls.append(("answer", None)))[0]))
             self.assertIsNone(self.begin(-1, "work"))
         at = [i for i, (n, _) in enumerate(calls) if n == "answer"][:2]
-        self.assertEqual([(calls[i - 1][0], calls[i + 1][0]) for i in at], [("get_onetime", "create_onetime"), ("set_head", "set_head")])
+        self.assertEqual([(calls[i - 1][0], calls[i + 1][0]) for i in at], [("get_stop", "create_onetime"), ("set_head", "set_head")])  # round 28: the stop is asked behind the latch itself (last_look)
         old, new = calls[at[1] - 1][1], calls[at[1] + 1][1]
         self.assertEqual((int(new.split(":")[0]) - int(old.split(":")[0]), "PASS" in old, "UNKNOWN" in new), (1, True, True))
 

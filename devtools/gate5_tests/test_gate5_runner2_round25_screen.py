@@ -43,7 +43,7 @@ NO_REFUSAL = """
     STOP_SEEN_AT_CLOSE STOP_SEEN_AT_END_OF_COMMAND STOP_SEEN_AT_RECORD STOP_SEEN_AT_START_OF_COMMAND STOP_SEEN_BEFORE_GO STOP_SEEN_BEFORE_INIT
     STOP_SEEN_BEFORE_PRINT STOP_SEEN_BEFORE_WRITER STOP_SEEN_BY_ADMISSION_RUN STOP_SIGHTED WRITER_STATE WRITER_STATE_WITHOUT_LATCH WRITER_UNFINISHED"""
 
-NAMED_WORDS = {"NOTHING_DURABLE", "NOT_FOR_EVERY_RUN", "WHICH_CLOCK"}  # words of status, of names in the key store and of texts; no refusals
+NAMED_WORDS = {"NOT_KNOWN", "NOTHING_DURABLE", "NOT_FOR_EVERY_RUN", "WHICH_CLOCK"}  # words of status, of names in the key store and of texts; no refusals
 
 
 def screen_of(act):
@@ -327,7 +327,7 @@ class TheOtherPrograms(unittest.TestCase):
 
     def test_the_readback_says_what_to_do_and_shows_an_argument_clean(self):
         rc, out, err = self.program("converged_values_readback", "--plan", "/no/such", "--out", "/x")
-        self.assertEqual((rc, json.loads(err.splitlines()[0]), err.splitlines()[-1]), (2, {"how": c.how_of("READBACK_NOT_DONE")}, "STOP: FileNotFoundError"))
+        self.assertEqual((rc, json.loads(err.splitlines()[0]), err.splitlines()[-1]), (2, {"how": c.how_of("OUT_MUST_BE_PRIVATE")}, "STOP: OUT_MUST_BE_PRIVATE"))  # round 28: before any file is read
         for name, argv in (("converged_values_readback", ("--plan", "/x", "--out", "/y")), ("capacity_report", ("/x",))):
             rc, out, err = self.program(name, *argv, "\x1b[2Jhello")
             self.assertEqual((rc, "\x1b" in err, "\\x1b[2Jhello" in err), (2, False, True), name)

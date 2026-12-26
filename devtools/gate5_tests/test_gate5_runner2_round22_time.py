@@ -77,6 +77,8 @@ INSTANTS = {
     ("commission_export", "captured_at"): ((">", "last", "COMMISSION_EXPORT_NOT_FRESH"), *FRESH("COMMISSION_EXPORT_NOT_FRESH")),
     ("commission_export", "services.*.latestDeployment.at"): EXPORTED,
     ("commission", "start_command_captured_at"): ((">=", "commit", EARLY), *FRESH("COMMISSION_NOT_FRESH")),
+    ("commission", "after_the_one_shot.captured_at"): ((">=", "commit", EARLY), *FRESH("COMMISSION_NOT_FRESH")),
+    ("commission", "after_the_one_shot.deployment_created_at"): ((READ_BACK[0], READ_BACK[1], "DEPLOYMENT_CREATED_AFTER_READBACK:compliance"), (">", "commit", "COMMISSION_NOTHING_DEPLOYED_AFTER_THE_ONE_SHOT")),
     ("commission", "committed_at"): ((">", "begin", "COMMITTED_AT_NOT_AFTER_THE_BEGIN"), ("<=", "every readback", EARLY)),
     ("ledger_switch", "captured_at"): ((">", "begin", "LEDGER_SWITCH_NOT_FRESH"), *FRESH("LEDGER_SWITCH_NOT_FRESH")),
     ("ledger_switch", "compliance_names_captured_at"): ((">", "begin", "LEDGER_SWITCH_NOT_FRESH"), *FRESH("LEDGER_SWITCH_NOT_FRESH")),
@@ -123,6 +125,8 @@ class Table(run20.Base):
         return ".".join("*" if type(k) is int or k in self.frozen["target"]["services"] or k == "compliance" else k for k in path)
 
     def service(self, ev, path):
+        if path[0] == "after_the_one_shot":
+            return "compliance"
         row = next((get(ev, path[:i + 1]) for i, k in enumerate(path) if type(k) is int), None)
         return row["service"]["name"] if row else next((k for k in path if k in self.frozen["target"]["services"]), ev.get("service"))
 
@@ -218,10 +222,12 @@ COMPARES = {
     "repoint_check": 5, "replaced_rows": 2, "same_compliance": 2, "every_compliance_row": 1, "since_sitting1": 2, "health_read_before": 1,  # two files, or a file and a record
     "_verify_kind": 4,  # the crash: two pairs; schedule-activation: its readback is its commit
     "_baseline_check": 1, "export_for": 2, "converge_values": 2, "verify_facts": 1,  # older limits of single exports; the health instant recorded
-    "clock_goes_on": 1, "six_hour_rule": 1, "last_full_comparison": 1, "newer_than_doubts": 4, "read_doubt": 1, "read_at": 1, "instant": 1, "_run_writer.on_ready": 2}  # records and the clock
+    "clock_goes_on": 1, "six_hours_of_admission": 1, "last_full_comparison": 1, "newer_than_doubts": 2, "read_doubt": 1, "read_at": 1, "instant": 1, "_run_writer.on_ready": 2}  # records and the clock
 
 
 class NoOtherComparison(unittest.TestCase):
+    maxDiff = None
+
     def test_every_function_that_reads_an_instant(self):
         got = {}
 

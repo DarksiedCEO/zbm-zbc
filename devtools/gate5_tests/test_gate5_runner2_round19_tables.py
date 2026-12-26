@@ -46,9 +46,16 @@ WHY_NOT = {  # table -> (how many of its entries no case notices, why)
     "sitting_runner.ORDERS": (5, "keys of lines that give an order: runner2_support.on_the_screen refuses an order behind a record, wherever one is printed"),
     "sitting_runner.HEALTH_STEPS": (1, "owner-activation:seo: its evidence kind has the same refusal code of its own"),
     "sitting_runner.ENDS": (18, "the class and the text of each of the 9 causes, for the reader (round20_ends compares them); that a name is in the table has its case"),
+    "sitting_runner.BY_HAND_STEPS": (17, "which steps ask: round28_guard.ByHand compares them with the actions of every step"),
+    "sitting_runner.NEEDS_THE_COMMAND_LINE": (2, "which begins ask: round28_small.TheCommandLine goes through every step"),
+    "credential_plan.PASTED_NAMES": (4, "round28_small.HiddenEntries has a pasted line for each"),
+    "credential_plan.PROGRAM_FILES": (6, "round28_small.OurOwnFiles reads each file of the program"),
     "sitting_runner.OUR_FILES": (4, "which files of the runner are recognised: test_gate5_runner2_round26_small.Files"),
     "sitting_runner.CAPACITY_CLOSE": (2, "the two keys of the sitting that are measured, a second time (they are CAPACITY_MEASURED): round27_rules.Example.test_the_keys_of_capacity"),
-    "sitting_runner.LOST_BY_TIME": (1, "one line on a screen: test_gate5_runner2_round25_state.TooLate"),
+    "sitting_runner.FIRST_DUE_STEPS": (2, "CLOCK_RULES is built from them when the program is loaded, and has its own cases; what comes after them: test_gate5_runner2_round25_state.TooLate"),
+    "sitting_runner.EXPORT_AND_NO_GUARD": (4, "each of the four steps: round28_time.FatalWordsInAnExport"),
+    "sitting_runner.CLOCK_RULES": (5, "where a rule holds for one kind of run and not for the other: round28_time has the whole table and an admission run"),
+    "sitting_runner.NEVER_OURS": (2, "the two names macOS writes: round28_witness.WhatElseIsHere"),
     "sitting_runner.KEPT_NOWHERE": (1, "one line on a screen: test_gate5_runner2_round23_kept_nowhere"),
     "sitting_runner._CORE": (8, "names on a screen: the row of backup-proof in MUST_RUN_FIRST"),
     "sitting_runner.STOP_EXIT": (2, "the exit status of the real `stop`: test_gate5_runner2_round22_state.StopAlwaysWorks"),
@@ -100,7 +107,7 @@ class EveryEntryIsEnforced(unittest.TestCase):
                     silent.append((c, table, place))
                 crashed += got.startswith("CRASH")
         self.assertEqual(silent, [])
-        self.assertLess(crashed, 120)  # the rest change the answer itself: another refusal, or none
+        self.assertLess(crashed, 145)  # the rest change the answer itself: another refusal, or none (round 28: 20 more tables that are read by name, STEP_MINUTES and CLOCK_RULES)
 
     def test_a_check_that_is_removed_is_noticed(self):
         """The entry kept, the check gone: need() no longer refuses the code a refusal case expects."""

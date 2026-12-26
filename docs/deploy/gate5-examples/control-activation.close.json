@@ -1,7 +1,7 @@
 {
  "alert_delivery_receipt_id": "rehearsal-receipt",
- "captured_at": "2026-12-28T18:27:25.000000Z",
- "committed_at": "2026-12-28T18:26:22.000000Z",
+ "captured_at": "2026-12-28T18:28:28.000000Z",
+ "committed_at": "2026-12-28T18:27:25.000000Z",
  "control_authentication": "PASS",
  "control_health": "healthy",
  "readback_matches_frozen_plan": true,

@@ -121,7 +121,7 @@ class FromTheList(seven.Base):
                 unseen[step] = line.get("this_file_shows_no_deployment_of", [])
         self.assertEqual(len(refused), 3)
         self.assertEqual(shown, list(K.sitting_runner.COMMITTED_STEPS))
-        self.assertEqual(unseen, {"closed-configuration": [], "secret-commit": ["backup-trigger", "client-portal", "compliance", "coordinator", "finance", "legal", "observer", "seo"], "routing": ["compliance", "finance", "legal", "seo"], "compliance-commission": ["compliance"], "control-activation": ["coordinator", "observer"], "portal": ["client-portal"],
+        self.assertEqual(unseen, {"closed-configuration": [], "secret-commit": ["backup-trigger", "client-portal", "compliance", "coordinator", "finance", "legal", "observer", "seo"], "routing": ["compliance", "finance", "legal", "seo"], "compliance-commission": [], "control-activation": ["coordinator", "observer"], "portal": ["client-portal"],
                                   **{"owner-activation:" + o: [o] for o in ("ledger", "legal", "compliance", "finance", "seo")}})
 
     def walk_with(self, times, before=lambda: None):

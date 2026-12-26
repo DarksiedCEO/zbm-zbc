@@ -22,10 +22,15 @@ MUST = {
     "damaged": ["put nothing back and take nothing away|contact the coordinator|`stop` stops this run for good"],
     "not_read": ["Give the same command again|do not delete it and call the coordinator"],
     "items_gone": ["another Mac or another user|put nothing back and take nothing away|contact the coordinator|`stop` stops this run for good"],
-    "all_damage": ["put nothing back and take nothing away|contact the coordinator|`stop` stops this run for good", "keep all of them|put nothing back and take nothing away|Look on Railway|contact the coordinator", "Move it out of this directory, do not delete it"],
+    "all_damage": ["put nothing back and take nothing away|contact the coordinator|`stop` stops this run for good", "keep all of them|put nothing back and take nothing away|Look on Railway|contact the coordinator", "It may be all that is left|put nothing back and take nothing away|contact the coordinator"],
     "another_writing": ["the runner never corrects the key store|look on Railway first"],
     "create_manifest": ["Make a new directory, type its name by hand"],
-    "_load_chain": ["Move it out of there, do not delete it"],
+    "Command.how_it_stands": ["nothing more, and contact the coordinator"],
+    "held_by": ["no commit, no rollback, no deploy|Call the coordinator|Only when he says so", "Look on Railway whether it is so|if you are not sure: change nothing on Railway|contact the|Only if you saw that the file was wrong"],
+    "newer_than_doubts": ["Wait until the time in this line is over|read the guard and the production export again"],
+    "railway_cli": ["gave no answer in this terminal"],
+    "what_else_is_here": ["Delete exactly this and nothing else|give the same command again", "it may be all that is left|put nothing back and take nothing away|contact the coordinator|For a new run (init) take a new, empty directory"],
+    "freeze": ["change nothing on Railway and contact the coordinator"],
     "plan_of": ["copy it to where the plan was, or give it with --plan"],
     "whose_stop": ["given in its own directory at its own place", "Leave the STOP file in it, do not go on with any run in it"],
     "status": ["do none of the actions that are not done yet|It is too late"],
@@ -43,8 +48,11 @@ MUST = {
     "too_old": ["read it on Railway again now, write a new file"],
     "same_compliance": ["read the guard again, then take the export again", "When no deployment of Compliance is on its way any more|one right after the other"],
     "every_compliance_row": ["Add its row and read the guard again|deployment_status REMOVED"],
+    "export_first": ["take a new export|change nothing on Railway and contact the coordinator"],
+    "repair_onetime": ["Tell the coordinator before the next step is begun"],
+    "room_on_the_disk": ["touch nothing below ~/.codex/private"],
     "keep_doubt": ["Change nothing on Railway. Contact the coordinator with this screen"],
-    "guard_doubt": ["if the file was wrong: read the guard again|leave the step as it is and contact the coordinator"],
+    "guard_doubt": ["if the file was wrong: read it again|leave the step as it is and contact the coordinator"],
     "guard_in_form": ["save it again with the encoding UTF-8", "Correct it|give the same begin again"],
     "not_begun_elsewhere": ["Look whether its disk is connected|contact the coordinator|put nothing back and take nothing away"],
     "_stop": ["there is no run in this directory"],
@@ -60,8 +68,8 @@ MUST = {
     "clock_was_ahead": ["reading again does not help before the time that stands here|contact the coordinator", "read the guard and the production export again now|do not change it by hand|If it is not right, contact the coordinator"],
     "clock_not_before": ["this clock is wrong", "then give the same command again"],
     "WriterQuestion.refusal": ["give the same command again, in this run"],
-    "compliance_unfit": ["Do not deploy Compliance again while it starts|Then export again", "do not freeze|export again when the status is CRASHED",
-                         "is a deployment that Railway did not start|Look on Railway why", "It ends at config.load: write|deploy Compliance once more before you freeze"],
+    "compliance_unfit": ["leave log_ends_at out of the file|change nothing on Railway and contact the coordinator", "Do not deploy Compliance again while it starts|Then export again", "do not freeze|export again when the status is CRASHED",
+                         "is a deployment that Railway did not start|Look on Railway why", "change nothing on Railway and contact the coordinator|Only if you saw that the word was wrong", "It ends at config.load: write|deploy Compliance once more before you freeze"],
     "sitting_report": ["a store that runs is never empty|measure it again"],
     "tell": ["Exchange nothing and give the same command again"],
 }
@@ -69,7 +77,7 @@ MUST = {
 NAMED = {
     "COMMITTED_HOW": None, "OWN_CHANGES_WAIT": None, "TAKEN_HOW": None, "STAGED_OVER_HOW": None, "WAIT_HOW": "Look again in 5 minutes|Change nothing|do not look again, contact the coordinator", "NOT_FROM_THE_LIST": None, "STAGED_PARTLY_HOW": None,
     "NOTHING_BACK": "put nothing back and take nothing away|Look on Railway|contact the coordinator with this screen", "DISK_REFUSES": "Make room on this Mac|the stop holds already|until it answers 0", "HOW_NONE": None, "WAYS_OUT[reason]": None, "NO_SENTENCES": None}
-ANSWERS = {"typed_commits(obj['committed_at'])", "how", "said", "next_of(now.opened, writer_word(chain, d))", "credential_plan.how_of(code) or LATE_HOW", "credential_plan.how_of(BASELINE_TOO_OLD)", "list(again)", "wait",
+ANSWERS = {"held['how']", "credential_plan.how_of('GUARD_DOUBT_NOT_READ')", "typed_commits(obj['committed_at'])", "how", "said", "next_of(now.opened, writer_word(chain, d))", "credential_plan.how_of(code) or LATE_HOW", "credential_plan.how_of(BASELINE_TOO_OLD)", "list(again)", "wait",
            "committed[0]", "instant_of(ev['captured_at'])", "credential_plan.how_of(code)", "credential_plan.how_of('THE_EARLIER_STOP_HOLDS')", "at", "next_of(name, None)", "['compliance']"}
 
 

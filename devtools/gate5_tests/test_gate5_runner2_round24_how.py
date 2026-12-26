@@ -34,6 +34,7 @@ COMPUTED = {
     "str(error)": "the same", "str(e) + ('' if NOTHING_DURABLE in str(e) else undurable(known.seen, known.latched))": "the same", "first": "the first of DEPLOY_AGAIN or ONLY_WAIT, below",
     "unread": "the guard file could not be read: EVIDENCE and an ending, below", "''": "stands before SITTING1_ or KEYSTORE_", "LANDED[run.landed] + text": "HOW_BEHIND",
     "code + '_' + str(e)": "a kind of file and DUPLICATE_KEY or NON_FINITE_NUMBER, below", "code + ':NAMED_TWICE'": "DECISIONS_ADMISSION_CHANGES",
+    "no[0]": "credential_plan.railway_cli: another version, or no answer (round 28)",
     "code + ':NO_DECISION_CAN_ALLOW_THIS_CHANGE_PUT_IT_BACK:' + c['service'] + ':' + credential_plan.outside(c['field'])": "DECISIONS_ADMISSION_CHANGES",
     "code + ':NOTHING_WAS_WRITTEN'": "EVIDENCE_REGISTRY and what is wrong with it: the refusal has its own lines",
     "code + ('_NOT_AFTER_BEGIN' if code == 'CONVERGED' else '_NOT_AFTER_LAST_RECORD')": "both endings are in HOW_ENDINGS", "incomplete + ':' + labels_text(left)": "ADOPT_INCOMPLETE, CONVERGE_INCOMPLETE",

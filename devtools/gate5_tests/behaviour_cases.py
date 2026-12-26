@@ -572,7 +572,7 @@ def synced(name):
 
 
 def refusal_after(landed):
-    e = sr.Command(Path("/x"), "merge").how_it_stands(types.SimpleNamespace(halted=False, accepted=False, wrote=[], landed=landed, chain=sr.Chain([], "0" * 64, False), status=lambda n: None), sr.Refused("X"))
+    e = sr.Command(Path("/x"), "merge").how_it_stands(types.SimpleNamespace(d=Path("/x"), key="0" * 64, m={"kind": "sitting"}, halted=False, accepted=False, wrote=[], landed=landed, chain=sr.Chain([], "0" * 64, False), status=lambda n: None), sr.Refused("X"))
     return str(e), [sorted(m) for m in getattr(e, "more", ())]
 
 
@@ -600,7 +600,7 @@ def round20_cases(frozen, seen):
     def late(code):
         with patch.object(sr, "in_time", side_effect=sr.Refused(code + ":AND_MORE")):
             return sr.too_late(None, "merge")
-    for c in ("BASELINE_STALE", "ADMISSION_BASELINE_STALE", "ADMISSION_CAPACITY_STALE", "FIRST_DUE_IN_PAST", "FIRST_DUE_TOO_SOON", "PREVIOUS_STEP_NOT_PASS"):
+    for c in ("BASELINE_STALE", "ADMISSION_BASELINE_STALE", "ADMISSION_CAPACITY_STALE", "FIRST_DUE_IN_PAST", "FIRST_DUE_TOO_SOON", "TOO_LITTLE_TIME_FOR_THE_STEPS_AHEAD", "PREVIOUS_STEP_NOT_PASS"):
         out["it is too late|" + c] = lambda c=c: answer(late, c)
     for step in ("secret-commit", "compliance-commission", "owner-activation:compliance"):
         def is_known(word, ends, step=step):

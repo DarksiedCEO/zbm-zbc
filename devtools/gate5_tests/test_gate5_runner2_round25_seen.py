@@ -165,7 +165,13 @@ class ToAScreen(op22.Sitting):
                 self.one("COMMISSION_EXPORT_REQUIRED", lambda: self.begin(step, files[:1]))
             for s, at, i, code, change in WRONG:
                 if (s, at) == (step, "begin"):
+                    if step in ("secret-commit", "compliance-commission"):  # round 28: a file that left a record counts from then on: the next one is read after it
+                        self.production.wait(seconds=2)
+                        files = self.given_now = self.files(step)
                     self.one(code, lambda: self.begin(step, [*files[:i], (files[i][0], change(files[i][1], self)), *files[i + 1:]]))
+            if step in ("secret-commit", "compliance-commission"):  # round 28: after files that left a record the guard is read again
+                self.production.wait(seconds=2)
+                files = self.given_now = self.files(step)
             self.assertIsNone(self.begin(step, files), step)
             if step in h.CLOSED_BY_BEGIN:
                 continue

@@ -341,13 +341,14 @@ class CommitAndSchedule(Refuses, r4.Base):
         due_in = 90
 
         def slow(phrase):
-            sr_margin.append(1)
+            sr_margin.append(w.call_count)
 
         sr_margin = []
         with patch.object(sr, "confirm", slow):
             with patch.object(sr, "first_due_ahead", wraps=sr.first_due_ahead) as w:
                 self.scenario("control-activation", due_in)
-        self.assertEqual(w.call_count, 3)  # before and after the typed confirmation, and for the begin screen (round 26: lost_by_time)
+        self.assertGreaterEqual(sr_margin[0], 2)  # before the typed confirmation: the rule and the begin screen (round 26: lost_by_time)
+        self.assertGreater(w.call_count, sr_margin[0])  # and after it
         self.assertEqual(len(sr_margin), 1)
 
 

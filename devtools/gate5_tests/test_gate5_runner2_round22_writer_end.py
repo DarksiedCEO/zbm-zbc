@@ -490,7 +490,9 @@ class TheCloseOfTheOneShot(looks.OneFault):
             self.made = step, rs.once_made(self, make)
         self.made[1]()
         now = sr.stamp(sr.dt.datetime.now(sr.dt.timezone.utc))
-        self.file = self.ev({**T.commission(), "committed_at": now})
+        after = sr.stamp(sr.dt.datetime.now(sr.dt.timezone.utc))  # round 28 (D11): the deployment that empties the start command
+        self.file = self.ev({**T.commission(), "committed_at": now, "start_command_captured_at": after, "after_the_one_shot": {
+            "deployment_id": rs.deployment_id(), "deployment_created_at": after, "start_command": None, "log_ends_at": "config.load", "captured_at": after}})
         with self.one(at) as seen:
             real = sr.open_run  # armed from the start of the close, not from a record
             with patch.object(sr, "open_run", real):

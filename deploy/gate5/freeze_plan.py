@@ -939,6 +939,12 @@ def freeze(baseline_raw, reviewed_head=None, inputs=None, kind='sitting', sittin
          'INPUTS')
     b = decode_baseline(baseline_raw)
     check_plan_values(b, 'BASELINE')
+    for step in credential_plan.WITNESS if kind == 'sitting' else ():  # round 28: a plan made after a one-time step would take its trace for what always stood there
+        shown = credential_plan.witness_in(b, step)
+        if shown is not None:
+            raise with_lines(Refused('THIS_STEP_WAS_STARTED_BEFORE:PRODUCTION_SHOWS_IT:' + step), [
+                {'this_export_shows': shown, 'what_it_means': 'only ' + step + ' puts it there. It was started on this production already and must not start again: no new sitting can be planned from here',
+                 'how': 'change nothing on Railway and contact the coordinator (his page: docs/deploy/gate5-coordinator-page.md)'}])
     model = check_baseline(b, kind, json.loads(inputs['topology_plan.json'].decode('utf-8')))
     if kind == 'sitting':  # round 23: what this export shows, the run knows from its first step on
         ld = next(s['latestDeployment'] for s in b['services'] if s['service']['name'] == 'compliance')
@@ -1038,6 +1044,10 @@ def compliance_unfit(ld, place=COMPLIANCE_PLACES[0], freezing=False):
         return None
     word, ends = ld['status'], ld.get('log_ends_at')
     means = COMPLIANCE_STATE[word][COMPLIANCE_PLACES.index(place)]
+    if ends is not None and word in ('SUCCESS', 'SLEEPING') and means != 'runs':  # round 28 (rt-gremlin R27-GREMLIN-2): it is up, and its log has an end
+        return 'both', [
+            {'compliance_deployment': ld['id'], 'status': word, 'your_file_says_its_log_ends_at': place_shown(ends), 'how': 'Railway says that Compliance is up, and this file says that its log ended: only one can be right. Look at both on Railway '
+             'again. It runs: leave log_ends_at out of the file and give the same command again. It does not run: change nothing on Railway and contact the coordinator'}]
     if means == 'fine' or (means == 'ended' and ends in (None, 'config.load')) or (means == 'log' and ends == 'config.load'):
         return None
     if means == 'wait':
@@ -1056,6 +1066,9 @@ def compliance_unfit(ld, place=COMPLIANCE_PLACES[0], freezing=False):
              'config.load, and no log_ends_at makes it right. Look on Railway why. ' + (
              'Then deploy Compliance once more before you freeze; it must end at config.load. The checklist says what to look at before that ("Days before the freeze: Compliance")' if freezing else
              'Then deploy Compliance once more, wait until it has ended at config.load, and export again. The same word again: contact the coordinator')}]
+    if ends is not None and ends.strip().casefold() == 'past config.load':  # round 28 (rt-gremlin R27-GREMLIN-1): the fatal words come before how to write the good ones
+        return 'place', [{'compliance_deployment': ld['id'], 'your_file_says': 'its log goes further than config.load', 'how': 'that must not be. Look at its log on Railway once more. It is so, or you are not sure: change nothing on Railway and '
+                          'contact the coordinator. Only if you saw that the word was wrong: correct the file and give the same command again'}]
     return 'place', [
         {'compliance_deployment': ld['id'], 'your_file_says_its_log_ends_at': place_shown(ends), 'how': 'Open the log of this deployment on Railway. It ends at config.load: '
          'write "log_ends_at": "config.load" beside its status in latestDeployment, and give the file again. ' + (
@@ -1125,9 +1138,9 @@ def retire_phases(phases, model):
 BYTE_ORDER_MARK = [{'how': 'the file begins with an invisible mark that some editors write (a byte order mark). Save it as plain UTF-8 text without it, change nothing else, and give the same command again'}]
 
 def out_place(out):
-    """Round 25 (rt-gremlin next_step): a slip in the output path is said as one, before any work: no folder there, or a name no disk takes."""
-    need(out.parent.is_dir(), 'OUT_FOLDER_IS_NOT_THERE')
-    need(len(os.fsencode(out.name)) <= 200, 'OUT_NAME_TOO_LONG')
+    """Round 25 (rt-gremlin next_step): a slip in the output path is said as one, before any work (round 28: credential_plan.output_place, the one rule of the side programs)."""
+    code = credential_plan.output_place(out, Path.home() / '.codex' / 'private')
+    need(code is None, code)
 
 def read_ordinary(path, limit, code):
     """The bytes of an ordinary file. Its kind and size are looked at BEFORE anything is read. A refusal begins with `code`; an OSError comes as it is."""
@@ -1209,7 +1222,6 @@ def main(argv=None):
     ap.add_argument('--sitting1', help='REQUIRED for --kind admission (round 19): the completed sitting-1 run directory')
     a = ap.parse_args(argv)
     out = Path(a.out)
-    need(out.is_absolute() and str(out.resolve()).startswith(str(Path.home() / '.codex' / 'private') + '/'), 'OUT_MUST_BE_PRIVATE')
     out_place(out)
     # Round 8 (rt-nemesis business-logic-abuse:693): an unpinned plan is never written (a refusal, so the exit is the
     # documented FREEZE_REFUSED / 2).
@@ -1230,7 +1242,10 @@ def main(argv=None):
     data = (json.dumps(frozen, indent=1, sort_keys=True) + '\n').encode()
     rehearsal = rehearsed(frozen)
     need(not out.exists() and not out.is_symlink(), 'OUT_EXISTS')
-    write_once(out, data, '.tmp-freeze-')
+    try:
+        write_once(out, data, '.tmp-freeze-')
+    except OSError as e:
+        raise Refused('THIS_DISK_DID_NOT_TAKE_THE_PLAN' + credential_plan.disk_refused(e, out)) from None
     print(json.dumps({'status': frozen['status'], 'kind': frozen['kind'], 'plan_sha256': sha(data),
                       'phases': [p['name'] for p in frozen.get('phases', [])],
                       'remaining_slots': len(frozen.get('remaining_slots', [])),

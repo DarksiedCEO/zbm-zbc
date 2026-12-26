@@ -136,8 +136,9 @@ def templates(read_text=None):
                'Stage LEDGER_SERVICE_URL=http://ledger.railway.internal:8090 and the one-shot start command on '
                'Compliance; the runner refuses to begin unless the staged readback shows both and nothing else. '
                'Legacy Ledger must now run production@569b029 with the committed compliance-py grant (redeploy '
-               'current deployment only if the commit did not); one-shot commission; restore normal command (D06, '
-               'D11)')),
+               'current deployment only if the commit did not); one-shot commission, started once by the Deploy of the '
+               'staged changes; stage the start command back to none and Deploy that too: Compliance then ends at '
+               'config.load (D06, D11)')),
           dict(name='ledger-switch', operations=ledger_switch, gate='After COMMISSIONED_CLOSED: stage Ledger owner '
                                                                     'change and remove LEDGER_SERVICE_URL from '
                                                                     'Compliance, compare readback, separate approval, '

@@ -638,18 +638,10 @@ class AdmissionSixHours(r13.r11.Admission):
 
     def test_capacity_rule_is_its_own(self):
         run = self.ready()
-        base = sr.chain_record(run.chain, "baseline", "PASS")
-        cap = sr.chain_record(run.chain, "capacity", "PASS")
-        real_record = sr.chain_record
-
-        def aged(chain, name, status):
-            r = real_record(chain, name, status)
-            if r is cap:
-                return dict(r, at=(dt.datetime.fromisoformat(r["at"]) - dt.timedelta(hours=7)).isoformat())
-            return r
-        with patch.object(sr, "chain_record", aged):
-            self.assertEqual(refused(sr.six_hour_rule, run, "admission"), K.sitting_runner.ADMISSION_CAPACITY_STALE)
-        del base
+        for r in run.chain:  # round 28: the record itself is older, however the rule reads it
+            if (r["step"], r["status"]) == ("capacity", "PASS"):
+                r["at"] = (dt.datetime.fromisoformat(r["at"]) - dt.timedelta(hours=7)).isoformat()
+        self.assertEqual(refused(sr.six_hour_rule, run, "admission"), K.sitting_runner.ADMISSION_CAPACITY_STALE)
 
     def test_stale_at_close_after_a_slow_confirmation(self):
         self.ready()

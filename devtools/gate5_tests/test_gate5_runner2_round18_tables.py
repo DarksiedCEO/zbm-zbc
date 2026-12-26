@@ -89,7 +89,7 @@ class EveryEntryCounts(unittest.TestCase):
                         survivors.append((module, name, path, i))
         self.assertEqual(survivors, [])
         self.assertGreaterEqual(deleted, DELETIONS)
-        for name in ("sitting_runner.EVIDENCE_KINDS", "sitting_runner.FIELD_SPECS", "sitting_runner.STEPS", "sitting_runner.SIX_HOUR_STEPS",
+        for name in ("sitting_runner.EVIDENCE_KINDS", "sitting_runner.FIELD_SPECS", "sitting_runner.STEPS", "sitting_runner.CLOCK_RULES",
                      "sitting_runner.GUARD_KEYS", "sitting_runner.STAGED_EXTRA", "freeze_plan.BUILD_CHECKS", "freeze_plan.DEPLOY_CHECKS",
                      "freeze_plan.SERVICE_KEYS", "credential_plan.REQUIRED"):
             self.assertGreater(per[name], 0, name)

@@ -1,5 +1,5 @@
 {
- "captured_at": "2026-12-28T18:36:45.000000Z",
+ "captured_at": "2026-12-28T18:37:48.000000Z",
  "cron": "0 11 * * *",
  "first_due_utc_seconds": 1798542000,
  "trigger_launch_enabled": "1"

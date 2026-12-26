@@ -282,8 +282,8 @@ class Order(Base):
 
 COPIES = {
     # evidence: the parts of an object whose closed schema was checked just before, each handed to the check of that part
-    "stop_without_the_records": 3, "left_the_question": 1, "whose_stop": 2, "sitting1_is_stopped": 1, "_stop": 2, "need_the_latch": 1, "what_now": 1, "about_the_commit_time": 1, "clock_not_before": 1, "Command.how_it_stands": 1,  # what is printed
-    "write_doubt": 2, "unknown_row": 1, "guard_in_form": 3, "guard_fatal_first": 1, "unjudged": 1, "clock_was_ahead": 2, "nothing_by_hand": 1,  # a doubt file and lines of a refusal: the guard itself is not changed
+    "stop_without_the_records": 3, "left_the_question": 1, "whose_stop": 2, "sitting1_is_stopped": 1, "_stop": 2, "need_the_latch": 1, "what_now": 1, "may_begin_until": 1, "not_begun_elsewhere": 1, "_close_locked": 1, "about_the_commit_time": 1, "clock_not_before": 1, "Command.how_it_stands": 4,  # what is printed
+    "write_doubt": 2, "unknown_row": 1, "guard_in_form": 3, "guard_fatal_first": 1, "unjudged": 1, "clock_was_ahead": 2, "newer_than_doubts": 1, "railway_version": 1, "nothing_by_hand": 1,  # a doubt file and lines of a refusal: the guard itself is not changed
     "onetime_not_lost": 1,  # the claims of one run, less those its prepared bytes account for
     "stop_sighted": 1,  # the names of markers, each once
     "_verify_kind": 9, "images_before_check": 4, "held_images": 1,
@@ -292,7 +292,7 @@ COPIES = {
     "repoint_check": 4, "production_readback": 2,  # the rows, each with its instant, for the one deployment rule
     "with_ids": 2, "verify_facts": 3, "typed_commits": 1, "known_before": 1,  # facts, not evidence
     # not evidence: the plan, the model that check_baseline returned, records, constants and printed objects
-    "": 4, "limited": 1, "begin_screen": 1, "must_run_first": 1, "status": 1, "init": 2, "_begin": 5, "confirm_replaced": 1, "services_changed": 1, "_run_writer.on_ready": 1, "binding_check": 1, "expected_after": 1, "export_for": 2, "frozen_names": 1, "mac": 1,
+    "": 5, "limited": 1, "begin_screen": 1, "must_run_first": 1, "status": 1, "init": 2, "_begin": 7, "confirm_replaced": 1, "services_changed": 1, "_run_writer.on_ready": 1, "binding_check": 1, "expected_after": 1, "export_for": 2, "frozen_names": 1, "mac": 1,
     "phase_effects": 1, "plan_converges": 3, "with_parts": 1, "writer_budget": 1, "onetime_not_lost": 1,  # (the last: the claims of the registry; round 23, N16)
     # the rehearsal makes evidence; it takes none
     "Rehearsal.apply": 1, "Rehearsal.begin_evidence": 3, "Rehearsal.binding": 2, "Rehearsal.close_evidence": 1, "Rehearsal.closing": 7,
@@ -316,16 +316,18 @@ class ExportWords(Base):
             with patch.object(sr, "confirm", lambda p: shown.append(self.out.getvalue())):
                 self.assertEqual(self.close("baseline", e), 0)
         lines = [json.loads(x)["export_says"] for x in shown[-1].splitlines() if "export_says" in x]
-        self.assertEqual(lines, ['authority: "me by hand"', 'limitation: "Schedules are not shown"',
-                                 'limitation: "source read by the runner"'])
+        self.assertEqual(lines, [{"authority": '"me by hand":NOT_OUR_WORDS', "limitations": 2}, '"Schedules are not shown":NOT_OUR_WORDS', '"source read by the runner":NOT_OUR_WORDS'])  # round 28
+        self.assertLess(shown[-1].rindex('"export_says"'), shown[-1].rindex('"pass_will_record"'))
         note = sr.open_run(self.run, self.plan)[0].chain[-1]["note"]
         self.assertEqual(note.count("; source: "), 1)
-        self.assertIn(" | ".join(lines), note)
+        self.assertIn('authority: "me by hand" | limitation: "Schedules are not shown" | limitation: "source read by the runner"', note)
 
     def test_begin_shows_them_too(self):
         g, e = self.files(change=lambda e: e.update(limitations=["Schedules are not shown"]))
         self.assertIsNone(self.begin(self.ev(g), self.ev(e)))
-        self.assertIn('"limitation: \\"Schedules are not shown\\""', self.out.getvalue())
+        screen = self.out.getvalue()
+        self.assertIn('{"export_says": "\\"Schedules are not shown\\":NOT_OUR_WORDS"}', screen)
+        self.assertLess(screen.rindex("Schedules are not shown"), screen.index('"actions"'))  # round 28: before the orders, and only there
 
 
 class ShownAtBegin(r13.LiveBase):
@@ -335,7 +337,9 @@ class ShownAtBegin(r13.LiveBase):
         e["limitations"] = ["Schedules are not shown"]
         with patch.object(sr, "open_blockers", lambda n: []):
             self.assertIsNone(refused(self.call, "begin", "closed-configuration", "--evidence", self.ev(e)))
-        self.assertIn('limitation: \\"Schedules are not shown\\"', self.out.getvalue().partition('"export_says"')[2][:300])
+        screen = self.out.getvalue()
+        self.assertIn('{"export_says": "\\"Schedules are not shown\\":NOT_OUR_WORDS"}', screen)
+        self.assertLess(screen.rindex("Schedules are not shown"), screen.index('"actions"'))
 
 
 class Credentials(Base):

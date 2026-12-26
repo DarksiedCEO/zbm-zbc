@@ -395,7 +395,7 @@ and compared with them by a test. This table explains what they mean.]
 | new-resources | [Round 12, path A: ADOPT] a production export captured after this begin, on exactly the plan's target (every service and volume id, attachments), adopted volumes at the plan's path/size/region, client-portal empty (D01). Replaces the round-3 'new UUIDs' rule |
 | closed-configuration, owner-limits, control-activation, owner-activation:* | `staged_services` exactly the frozen phase's services (one owner per activation), `unrelated_staged_changes` 0, `readback_matches_frozen_plan` true, `captured_at` (round 17: on every staged readback). closed-configuration also `backup_first_due_utc_seconds` = 11:00 UTC on the day after the America/Los_Angeles date of this close (D12; recorded). owner-activation:ledger/legal/compliance/finance also `native_health` "healthy" and `control_authentication` "PASS". control-activation also `control_health` "healthy", `control_authentication` "PASS" and `alert_delivery_receipt_id`. Round 10: both also `captured_at`, after the step's UNKNOWN record, at most 30 minutes old (`HEALTH_NOT_FRESH`). owner-activation:seo also the four kill switches and the same two health fields (R3-Q2, Andre 2026-12-20), and (round 10b, R10-Q2) `captured_at` like the other owners |
 | secret-commit | begin: Compliance guard plus `production_export` (round 17). close: `captured_at`, `live_variable_names` with `live_names_captured_at` (rounds 18, 19), `staged_names` exactly the names the secret-provision PASS recorded (writer-state.json must still have the recorded sha256), `staged_services` their services, readback of the four as for merge |
-| compliance-commission | begin: commission guard. close: the COMMISSIONED_CLOSED object exactly as `compliance_commission.py` prints it (`passes`: existing_store false then true, same proposal id; `log_sha256`) plus `start_command_readback: null` (D11 restored) and `start_command_captured_at` (round 19) |
+| compliance-commission | begin: commission guard. close: the COMMISSIONED_CLOSED object exactly as `compliance_commission.py` prints it (`passes`: existing_store false then true, same proposal id; `log_sha256`) plus `start_command_readback: null` (D11 restored) and `start_command_captured_at` (round 19), and `after_the_one_shot` (round 28): the deployment made by emptying the start command: `deployment_id`, `deployment_created_at`, `start_command` null as its own page shows it, `log_ends_at` config.load, `captured_at` |
 | ledger-switch | staged ledger and compliance, `captured_at`, plus `compliance_variable_names` (after the commit) with its own `compliance_names_captured_at` (round 17): exactly closed-configuration's Compliance variables, the writer's Compliance names (secret-provision record) and the commission URL minus `LEDGER_SERVICE_URL`; every `RAILWAY_*` name is ignored on both sides; an empty or partial readback refuses (round 4) |
 | routing | staged routing services (`captured_at`) plus readback of detection, orchestrator, stripe-gateway as for merge, and the ledger as `{"source": "image", "image_sha256": <owner image digest set at ledger-switch>, "deployment_id": <UUID>, "deployment_created_at": <instant>, "captured_at": <instant>}` (round 19: five fields; every row's `deployment_id` new, see rounds 8 and 9) |
 | capacity | a sitting run also: `end_state_export`, a full export taken after this begin (rounds 19, 20), and `portal_health_read_from`, the address in the browser when the portal's health is read once more, `https://<domain>/health` (round 24). `measured_at` (one canonical instant) and five stores with `source_bytes`, `source_files` and `available_bytes`, all as `capacity_report.py` reads them; nothing 0 in bytes or files; result `TODAY_BELOW_THE_LIMITS_GROWTH_NOT_MEASURED` (N24: no growth; a refusal names every store and its reason, and says what to do). Round 10: `measured_at` after capacity's UNKNOWN record, at most 30 minutes old, at most 60 s ahead (`CAPACITY_NOT_FRESH`). Round 11: `capacity_report.py` inside the runner allows the same 60 s ahead (on its own, the command allows none and refuses `FRESH_MEASUREMENT_REQUIRED`); a `measured_at` more than 60 s ahead refuses `CAPACITY_FRESH_MEASUREMENT_REQUIRED` |
@@ -473,6 +473,8 @@ The freeze records the latest deployment of Compliance, and from then on the gua
 ### Dry run on the sitting Mac (R4-Q3, mandatory, before the first real begin)
 
 About 5 minutes, with a throwaway run directory under `~/.codex/private/` and a throwaway frozen plan:
+0. [Round 28] `railway --version`, in the same terminal, prints exactly `railway 5.71.0`. No other version is taken, also no newer one. `init` of a sitting, and the begins of production-branch-repoint and closed-configuration, ask it
+   themselves and name both versions (`RAILWAY_COMMAND_LINE_OF_ANOTHER_VERSION`, `RAILWAY_COMMAND_LINE_DOES_NOT_ANSWER`). If you cannot install that version, contact the coordinator before you begin.
 1. `python3 --version` is 3.11 or newer, and `python3 -I -B -P deploy/gate5/sitting_runner.py` prints HOLD (an older
    Python refuses `-P`).
 2. Create a NEW, EMPTY directory with mode 0700 under `~/.codex/private/` and run `status` on it BEFORE `init`: it
@@ -1640,7 +1642,7 @@ the coordinator address is `http://${{coordinator.RAILWAY_PRIVATE_DOMAIN}}:27001
   the same rule: an earlier deployment, one that is not newer, or none where there was one refuses there too; a newer one is listed in
   its note, `redeployed since <step>: ...`.]
 - An id that is a service, volume, project, environment or receipt of this run is refused as a deployment (`ID_IS_A_..._ID`).
-- secret-commit also needs `live_names_captured_at`; compliance-commission `start_command_captured_at`; its guard must list
+- secret-commit also needs `live_names_captured_at`; compliance-commission `start_command_captured_at` and `after_the_one_shot.captured_at` [Round 28]; its guard must list
   EVERY variable name Compliance has (without `RAILWAY_...`), not only the Legal ones (`COMMISSION_GUARD_COMPLIANCE_NAMES`).
 - Where Railway shows the creation time: a Mac dry-run item (see the dry run, item 4). It was not confirmed on Railway.
 
@@ -1761,10 +1763,12 @@ starts once would start twice. Never delete a file of the run: a record that the
   Then every time, with the name of the step in place of `<step>`:
 
   ```
-  C="$COPIES/$(date +%Y%m%d-%H%M%S)-<step>"; mkdir -p "$C" && cp -Rp "$RUN" ~/.codex/private/.gate5-evidence-used "$C"/; ls -A "$C"
+  R="${RUN%/}"; E=~/.codex/private/.gate5-evidence-used; C="$COPIES/$(date +%Y%m%d-%H%M%S)-<step>"
+  mkdir -p "$C" && cp -Rp "$R" "$C"/ && { [ ! -d "$E" ] || cp -Rp "$E" "$C"/; } && diff -r "$R" "$C/${R##*/}" && { [ ! -d "$E" ] || diff -r "$E" "$C/${E##*/}"; } && echo COPY IS GOOD || echo NO GOOD COPY
   ```
 
-  It must list two names, or only the run directory as long as no step has used evidence yet (then `cp` says that `.gate5-evidence-used` is not there). Never write into an older copy, never delete one before the coordinator says
+  [Round 28] The last line must be `COPY IS GOOD`: every file was read back and compared. `NO GOOD COPY`: look whether the second disk is connected and has room, and copy again; give the runner no command before that. A second time
+  the same: contact the coordinator. Never write into an older copy, never delete one before the coordinator says
   that the sitting is over, and never put one back yourself. They hold no secret values, but names and digests of production: the disk stays with Andre. Without these copies the coordinator has only Railway and the
   screens to find out how far a damaged run came. What he does then: docs/deploy/gate5-coordinator-page.md.
 - **The plan.** `init` keeps the plan as `plan.json` in the run directory: if your plan
@@ -1814,8 +1818,8 @@ it again (`STEP_ALREADY_BEGUN_NO_RETRY`). `status` shows `open_step`: its action
    for 2 seconds, or a removal of the prepared bytes or a directory sync that fails four times in 3.5 seconds. The writer starts once per
    project, whatever happened (R6-Q1).
 4. compliance-commission: the one-shot was started and did not print COMMISSIONED_CLOSED (the Ledger did not answer, the service was
-   stopped). Its store is no longer empty, so it refuses `EMPTY_STORE_REQUIRED` for ever. Do NOT run it again: close FAIL and contact the
-   coordinator. Before you start it: the Ledger runs and is healthy.
+   stopped). Its store is no longer empty, so it refuses `EMPTY_STORE_REQUIRED` for ever. Do NOT run it again, and a Redeploy or a Restart
+   of that deployment IS running it again: close FAIL and contact the coordinator. Before you start it: the Ledger runs and is healthy.
 5. Ctrl-C, TERM or HUP while a step is begun, also at the typed question of a close: close the terminal only when no command runs.
 6. Compliance ran past config.load, or `railway config apply` was used, and you typed that it is so. The guard file alone ends nothing: what
    it says is recorded (`guard-doubt-<n>.json`), shown and asked back; any other answer refuses, and a wrong file is corrected.
@@ -1859,8 +1863,8 @@ not know before the step, created after the step's begin:
 
 ledger-switch and owner-limits only stage: routing deploys the Ledger, the owner activations the owners. An honest sitting needs no extra
 redeploy at the end, if each step that says "deploy" was deployed after its begin. After crash-notification backup-trigger is down:
-schedule-activation tells you to deploy it. If the capacity close names a service: redeploy its current configuration, look at its health
-again, take a fresh export, close again. No earlier step is judged again. A redeploy at that point changes none of what they recorded: the
+schedule-activation tells you to deploy it. If the capacity close names a service: deploy it once more (Redeploy on the row of its newest deployment: it takes today's variables and that deployment's own start command,
+so look at that command first), look at its health again, take a fresh export, close again. No earlier step is judged again. A redeploy at that point changes none of what they recorded: the
 backup proof is about stored data, the crash email was received, the observer keeps its first due on its volume (to be confirmed
 on Railway). The runner does not check the health of a service redeployed there: that is your look.
 
@@ -1883,11 +1887,19 @@ back, then deploy backup-trigger.
   [Round 27] It does not matter for which service the time was typed: each is compared with the deployments of ALL services, those in the file and those any earlier step showed.
   [Round 26] Times are compared to the second when one of the two has no fraction. In a close file that shows a deployment of the very same second the runner names the service and asks: a quick commit
   can be like that, a copied time too.
+- [Round 28] **What a button on Railway starts** (practice project, 2026-12-25). *Deploy* of staged changes: the settings as they stand, variables and start command, also those saved earlier. *Redeploy*, also of an old
+  deployment: today's variables, but the start command of the deployment it repeats. *Restart*: neither, the same deployment as it was. *Rollback*: the old variables AND the old start command. After a Redeploy or a Rollback the
+  settings of the service, and so every export, go on showing the new ones. **The only place that shows what runs is the page of that one deployment: Deployments, View logs, Details, Configuration, Deploy, Start command.**
+  So a changed start command comes alive only by Deploy of the staged change, never by Redeploy. For images, limits and the cron on a Redeploy nobody knows it yet: contact the coordinator before you rely on it.
+- [Round 28, D11 as Andre approved it on 2026-12-25] **compliance-commission deploys twice.** First Deploy: the one-shot, once. Then stage the start command back to none and press Deploy again: Compliance ends at config.load, that is
+  right. Without the second Deploy the newest deployment stays the one-shot, and any later Redeploy or Restart runs it again. The close asks for the second one (`after_the_one_shot`): `COMMISSION_NOTHING_DEPLOYED_AFTER_THE_ONE_SHOT`,
+  `COMMISSION_ONE_SHOT_WOULD_RUN_AGAIN` and `COMMISSION_COMPLIANCE_ENDED_ELSEWHERE` say what to do. Later, if anything asks for one more deployment of Compliance, open its newest deployment first: if it shows
+  `compliance_commission.py`, do not redeploy and do not restart it, contact the coordinator.
 - [Round 26] **After a commit, until capacity is closed: no rollback, and no deploy or redeploy by hand**, but where the runner or this checklist asks for one, and never of an older
   deployment. [Round 27] Only a step's own `rollback` orders an older one: those of the repoint, merge, closed-configuration, secret-commit, ledger-switch and crash-notification. There the old image
   and the old variables are what is wanted. A rollback brings back the old image AND the old variables as a new deployment. Do not commit without deploying (Alt + Deploy, Alt+Shift+Enter), but where a step
-  says so. **Open (item 46): it is not proven that Redeploy starts a service with its NEW variables. Until the coordinator says that it is proven, or how a service is deployed instead, begin no sitting.**
-  **Not seen by the runner:** exports show the settings of a service, not those its process was started with. Of detection, orchestrator, stripe-gateway and backup-trigger nothing in the sitting shows it. No file shows that, so the close and capacity ask it.
+  says so. What each button starts: next paragraph.
+  **Not seen by the runner:** exports show the settings of a service, not those its process was started with. Of detection, orchestrator, stripe-gateway and backup-trigger nothing in the sitting shows it. No file shows that, so it is asked at the close of every step that orders a commit or a deployment [Round 28: also production-branch-repoint, ledger-switch, owner-limits, crash-notification and schedule-activation], and at capacity.
   [Round 27] It is a question of its own, before the CLOSE question. Only if you know that nothing was done by hand, type the words it asks for. If something was done, or if you do not know, type anything else (not Ctrl-C):
   the close refuses `HAND_DEPLOYMENT:NOT_RULED_OUT:CALL_THE_COORDINATOR`, that is written down like a doubt (`guard-doubt-<n>.json`, kind HAND_DEPLOYMENT; `status` and every later begin and close show it), and the step
   stays open. Write down what was done, on which service and when; change nothing on Railway; call the coordinator.
@@ -1898,7 +1910,7 @@ back, then deploy backup-trigger.
   files list no staged services, so they take one time only, and their screens offer nothing else.
 - **Nothing staged at secret-commit.** If the export at its begin shows no staged change, the names are live already: there is no commit, and `committed_at` is left out. The
   begin screen says so.
-- **Read everything after the last commit**: every `captured_at` in the file, the converged values, the live names and the start command of the commissioning too.
+- **Read everything after the last commit**: every `captured_at` in the file, the converged values, the live names, the start command of the commissioning and the deployment after it too.
   `COMMITTED_AT_AFTER_THE_READBACK` names the readback that is older (`read_before_the_commit`).
 - A refusal because of the deployments names ALL services to deploy once more (`deploy_once_more`, with the reason of each under `why`), and all that are only starting
   (`wait_for`), not one after the other [Round 23: also a deployment shown before, an older one, one that is gone, and a service that is down].
@@ -1997,7 +2009,7 @@ command again. No other step or run can use it. A claim whose step was then clos
 | secret-commit | close `--evidence` | `captured_at`, `committed_at`, `live_names_captured_at`, `live_variable_names` (by service: names), `readback_matches_frozen_plan`, `services`: detection, ledger, orchestrator, stripe-gateway (`captured_at`, `deployment_commit`, `deployment_created_at`, `deployment_id`, `image_sha256`, `source_branch`, `source_repo`), `staged_names`, `staged_services`, `unrelated_staged_changes` |
 | compliance-commission | begin `--evidence` | `captured_at`, `compliance_deployments` (a list; each row: `deployment_status`, `stopped_at`), `compliance_variable_names`, `railway_config_apply_used`, `staged_on_compliance` (`LEDGER_SERVICE_URL`, `start_command`), `unrelated_staged_changes` |
 | compliance-commission | begin `--production-export` | a full export |
-| compliance-commission | close `--evidence` | `committed_at`, `listener_started`, `log_sha256`, `passes` (a list; each row: `existing_store`, `log_records`, `proposal_id`), `scheduler_started`, `seed_approved`, `seed_sha256`, `start_command_captured_at`, `start_command_readback`, `state` |
+| compliance-commission | close `--evidence` | `after_the_one_shot` (`captured_at`, `deployment_created_at`, `deployment_id`, `log_ends_at`, `start_command`), `committed_at`, `listener_started`, `log_sha256`, `passes` (a list; each row: `existing_store`, `log_records`, `proposal_id`), `scheduler_started`, `seed_approved`, `seed_sha256`, `start_command_captured_at`, `start_command_readback`, `state` |
 | ledger-switch | close `--evidence` | `captured_at`, `compliance_names_captured_at`, `compliance_variable_names`, `readback_matches_frozen_plan`, `staged_services`, `unrelated_staged_changes` |
 | routing | close `--evidence` | `captured_at`, `committed_at`, `readback_matches_frozen_plan`, `services`: detection, orchestrator, stripe-gateway (`captured_at`, `deployment_commit`, `deployment_created_at`, `deployment_id`, `image_sha256`, `source_branch`, `source_repo`); ledger (`captured_at`, `deployment_created_at`, `deployment_id`, `image_sha256`, `source`), `staged_services`, `unrelated_staged_changes` |
 | owner-limits | close `--evidence` | `captured_at`, `readback_matches_frozen_plan`, `staged_services`, `unrelated_staged_changes` |
@@ -2047,7 +2059,7 @@ exactly `deployment_status` and `stopped_at`, both text, as in `secret-commit.be
   One record for the same file and step, at most 200 in a run (then the refusal says that it was not recorded). [Round 27] **Which files leave one:** every file that was read and that nobody could judge: no JSON, no
   plain UTF-8, a byte order mark, an empty file, a picture, an export that is cut off or has such a mark, something like a password in it, the guard of the other step, a wrong form (also more than 1000 rows), a word that is
   not accepted. **Which leave none:** whole JSON without any key of the guard (the right export given in the wrong place), a file of the runner itself, one that is too large or could not be opened, a row that only has to wait.
-  What such a file states all the same (a Railway config apply, a row past config.load) is named on the screen and kept in the record. The guard of the other step refuses `THIS_IS_THE_GUARD_OF_<step>:...`.
+  What such a file states all the same (a Railway config apply, a row past config.load) is named on the screen and kept in the record only if the file is whole JSON in plain UTF-8 (a wrong form, more than 1000 rows, a word that is not accepted, something like a password in it). [Round 28] **Of a file that cannot be read as that (a comma is missing, cut off, a byte order mark, UTF-16, one wrong character, a picture, empty) nothing is named and nothing of what it said is kept**, only that there was such a file: look on Railway yourself whether Compliance ran past config.load. The guard of the other step refuses `THIS_IS_THE_GUARD_OF_<step>:...`.
 - [Round 26] **Did Compliance run past config.load? Then write exactly `past config.load`. If you do not know, look at its log on Railway. If you still cannot tell, call the coordinator.**
   `stopped_at` takes exactly four words (`deployment_status`: the word Railway shows): `past config.load` (its log goes further: that must not be), `""` (Railway still works on it),
   `never started` (no process of ours ever ran; Andre 2026-12-25 08:06 PT, for NEEDS_APPROVAL 10:51 PT), `config.load` (its log ends there). No other word, such as `listener`, is taken for one of them. What the runner makes of a row:
@@ -2070,8 +2082,9 @@ exactly `deployment_status` and `stopped_at`, both text, as in `secret-commit.be
   phrase that is not exact, and no terminal refuse `THE_GUARD_SAYS_WHAT_MUST_NOT_BE:NOTHING_BEGUN_NOTHING_ENDED`; Ctrl-C refuses `INTERRUPTED_NOTHING_BEGUN`. If the file was wrong, give a new
   one. If it is as the file says, or you are not sure: change nothing on Railway, leave the step as it is and contact the coordinator.
 - [Round 26, 27] `status` shows every doubt of the run whole, an admission run also those of its sitting 1. Every later begin and close shows them before its own screen, one line each, the newest five, and how many more there
-  are. A guard that was read before a doubted one refuses `GUARD_OLDER_THAN_A_DOUBT:READ_THE_GUARD_AGAIN`; [Round 27] a doubted file that does not say when it was read, or names a time ahead of the clock, counts from when you
-  gave it: read the guard once more. If the clock of the Mac was ahead then: `GUARD_OLDER_THAN_A_DOUBT:THE_CLOCK_WAS_AHEAD`, once. The runner writes the time down (kind CLOCK_WAS_AHEAD). See that the clock is right (set automatically), read the guard and the export again, and give the same begin with the new files: only a guard that was read after that time counts. If the clock is not right, or if it says `CLOCK_WAS_AHEAD:NOT_WRITTEN_DOWN:CONTACT_THE_COORDINATOR`: contact the coordinator. If the doubt cannot be written (a full disk), the refusal says what the file states and asks nothing.
+  are. A guard that was read before a doubted one refuses `GUARD_OLDER_THAN_A_DOUBT:READ_THE_GUARD_AGAIN`. [Round 28] **A doubt counts from the moment the runner wrote it down**, whatever time stands in
+  the doubted file. So after every refusal that leaves a record, read the guard on Railway once more, write the time of that reading, and save a new file: the old file with its fault corrected is refused as older, and so is a file
+  that was saved on this Mac before the other one was given. If the clock of the Mac was ahead then: `GUARD_OLDER_THAN_A_DOUBT:THE_CLOCK_WAS_AHEAD`, once. The runner writes the time down (kind CLOCK_WAS_AHEAD). See that the clock is right (set automatically), read the guard and the export again, and give the same begin with the new files: only a guard that was read after that time counts. `GUARD_OLDER_THAN_A_DOUBT:NOT_KNOWN_WHICH_CAME_FIRST` [Round 28]: the clock was changed and the guard was read in the half hour before the other file was given: wait until the time that the line names is over, then read again. If the clock is not right, or if it says `CLOCK_WAS_AHEAD:NOT_WRITTEN_DOWN:CONTACT_THE_COORDINATOR`: contact the coordinator. If the doubt cannot be written (a full disk), the refusal says what the file states and asks nothing.
 - [Round 27] **The guard and the export beside it are compared in both facts:** the status word of the latest deployment, and where it ended (`log_ends_at` in the export, `stopped_at` in the guard). One says `config.load`
   and the other `never started`: `GUARD_AND_EXPORT_DISAGREE:place:READ_BOTH_AGAIN`. **Limits:** a row of the guard names no deployment, so with two rows of the same status word the runner cannot see which of them is the latest.
   Text pasted among `compliance_variable_names` that looks like a name of a variable (capitals, digits, `_`) is shown on the screen, in quotes, and kept nowhere: never paste a value there.

@@ -53,7 +53,7 @@ class TheCount(unittest.TestCase):
         got, lines = self.ask(value, value)
         self.assertEqual((got, len(lines)), (value, 3))
         self.assertTrue(lines[1].startswith("25 characters were read. Compare this number with the length"), lines)
-        self.assertIn("press Enter at the next prompt without typing anything; the value is then asked again", lines[1])
+        self.assertIn("press Enter at the next prompt without typing anything. This entry then does not count, and the next line says what comes", lines[1])
         self.assertNotIn(value, "".join(lines))
 
     def test_what_it_says_to_do_works(self):

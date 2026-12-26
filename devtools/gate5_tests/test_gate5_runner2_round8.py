@@ -377,7 +377,7 @@ class ConfirmDecoding(Exact, r4.Base):
 
     def test_undecodable_confirmation_leaves_the_step_open(self):
         self.begin_open("owner-limits")
-        with patch.object(sr, "confirm", REAL_CONFIRM), patch.object(sys, "stdin", self.tty(b"\xff\xfe\n")):
+        with patch.object(sr, "confirm", REAL_CONFIRM), patch.object(sys, "stdin", self.tty(b"\xff\xfe\n")), patch.object(sr, "nothing_by_hand", lambda *a: None):  # round 28: that question comes first here, and has its own tests
             self.assertExact("NOT_APPROVED", self.close, "owner-limits", T.staged("owner-limits"))
         self.assertEqual(self.status_of("owner-limits"), "UNKNOWN")
         self.assertFalse(self.stopped())
