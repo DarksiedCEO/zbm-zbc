@@ -59,21 +59,30 @@ class RightBeforeTheLatch(proof.Once):
                 kept.append(screen_of(e))
         return kept[0] if kept else None
 
+    def another_record(self, step):
+        """Another run's record of the step, there since a moment ago."""
+        (self.root / "another").mkdir(mode=0o700)
+        (self.root / "another/rec-0009.json").write_text(json.dumps({"run_id": "33333333-3333-4333-8333-333333333333", "step": step, "status": "UNKNOWN"}))
+
     def test_a_stop_and_the_clock(self):
         late = []
         for step in ONE_TIME:
             again = self.once(step)
-            for what in ("nothing", "latch", "file", "time"):
+            for what in ("nothing", "latch", "file", "time", "another run"):
                 again()
                 self.go, run_id, held = 0, json.loads((self.run / "manifest.json").read_text())["run_id"], len(getattr(self.ks, "onetime", {}))
                 late.clear()
-                before = {"nothing": lambda: None, "latch": lambda i=run_id: self.ks.set_stop(i), "file": lambda: (self.run / "STOP").touch(), "time": lambda: late.append(1)}[what]
+                before = {"nothing": lambda: None, "latch": lambda i=run_id: self.ks.set_stop(i), "file": lambda: (self.run / "STOP").touch(), "time": lambda: late.append(1),
+                          "another run": lambda step=step: self.another_record(step)}[what]
                 with patch.object(sr, "lost_by_time", lambda run, now=None: "FIRST_DUE_TOO_SOON" if late else None):
                     screen = self.begun(before)
                 with self.subTest(step=step, what=what):
                     self.assertEqual((self.go, len(getattr(self.ks, "onetime", {})) - held), (1, 1) if what == "nothing" else (0, 0), screen)
                     if what in ("latch", "file"):
                         self.assertIn("RUN_STOPPED", screen)
+                    if what == "another run":
+                        self.assertIn("ONE_TIME_STEP_BEGUN_IN_ANOTHER_DIRECTORY", screen)
+                        shutil.rmtree(self.root / "another")
                     if what == "time":
                         self.assertIn("FIRST_DUE_TOO_SOON", screen)
                         self.assertIn("ontact the coordinator", screen)
@@ -213,6 +222,22 @@ class TypedTimes(seven.Base):
             self.assertIsNone(self.close(step, ev))
 
 
+class AtCapacity(unittest.TestCase):
+    """Item 18 at the end: the deployment the time was copied from can be gone from the export by then; the run was shown it."""
+
+    def test_every_service_that_the_run_was_shown(self):
+        at = "2026-12-28T18:%02d:00.412000Z"
+        names = ("orchestrator", "detection", "seo")
+        ev = {"services": [{"service": {"name": n}, "latestDeployment": {"at": at % (50 + i)}} for i, n in enumerate(names)]}
+        for typed_for, copied_from in itertools.product(names, names):
+            for typed in (at % names.index(copied_from), (at % names.index(copied_from))[:19] + "Z", at % 40):
+                ids = {"deployment": {n: ["00000000-0000-4000-8000-00000000000%d" % i, at % i] for i, n in enumerate(names)}}
+                chain = [{"step": "routing", "status": "UNKNOWN", "at": at % 30, "facts": {"ids": ids}},
+                         {"step": "routing", "status": "PASS", "at": at % 45, "facts": {"committed_at": typed, "committed_at_by_service": {typed_for: typed}}}]
+                got = sr.begin_if_copied(ev, types.SimpleNamespace(m=None, chain=chain), "routing", typed_for)
+                self.assertEqual(got is not None, typed != at % 40, (typed_for, copied_from, typed))
+
+
 class HowItMustLook(unittest.TestCase):
     """Item 19: every service at every place of the run."""
 
@@ -327,6 +352,28 @@ class SittingOne(r11.Admission):
                 with contextlib.redirect_stdout(io.StringIO()), self.subTest(step=step, close=begun):
                     self.swept(anew(step, begun), (lambda step=step, file=file: self.adm(self.d, self.adm_plan, "close", step, "--result", "PASS", "--evidence", file())) if begun else
                                (lambda step=step: self.adm(self.d, self.adm_plan, "begin", step)))
+
+    def test_a_stop_at_the_record_and_silence_after_it(self):
+        """The look right after the record is no luxury: at the last one the key store may be silent."""
+        self.bound(upto="capacity")
+        first, armed = json.loads((self.run / "manifest.json").read_text())["run_id"], []
+        head, stop = self.ks.set_head, self.ks.get_stop
+
+        def set_head(run_id, value):
+            head(run_id, value)
+            if ":UNKNOWN" in value:
+                armed.append(1)
+
+        def get_stop(run_id):
+            if run_id == first and armed:
+                armed.append(1)
+                if len(armed) == 2:
+                    return "STOP"
+                raise sr.Refused("KEYSTORE_READ_FAILED")
+            return stop(run_id)
+        with patch.object(self.ks, "set_head", set_head), patch.object(self.ks, "get_stop", get_stop), patch.object(sr, "STOP_LOOK_PATIENCE_SECONDS", 0), contextlib.redirect_stdout(io.StringIO()):
+            self.assertRegex(proof.refused(self.adm, self.d, self.adm_plan, "begin", "capacity"), "^SITTING1_STOPPED")
+        self.assertEqual((sr.status(self.d)["stopped"], sr.record(self.d, "capacity")["status"]), (True, "FAIL"))
 
     def test_its_doubts_when_another_directory_stands_there(self):
         """Item 29."""

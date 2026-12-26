@@ -4725,7 +4725,7 @@ def _verify_kind(kind, ev, d, frozen, step, ctx, evidence_sha, now):
         if run.m['kind'] != 'sitting':
             extra = sorted(set(ev) - set(CAPACITY_CLOSE[run.m['kind']]))
             if extra:
-                raise refused_with('CAPACITY_SCHEMA', [{'take_these_keys_out': [credential_plan.outside(x) for x in extra], 'how': 'in an admission run the close file of capacity has exactly ' + ' and '.join(CAPACITY_CLOSE['admission']) +
+                raise refused_with('CAPACITY_SCHEMA', [{'take_these_keys_out': [x if x in CAPACITY_CLOSE['sitting'] else credential_plan.outside(x) for x in extra], 'how': 'in an admission run the close file of capacity has exactly ' + ' and '.join(CAPACITY_CLOSE['admission']) +
                                                         ': take the others out and give the same command again'}])
             return note, None
         # Round 19 (class D): sitting 1's last step also proves what sitting 1 left: a full export equal to the plan's end state.
