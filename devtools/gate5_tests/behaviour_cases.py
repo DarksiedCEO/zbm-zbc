@@ -238,10 +238,17 @@ def step_cases(frozen):
         for kind in ("sitting", "admission"):
             if n in (("baseline", "decisions", "capacity", "admission") if kind == "admission" else NAMES[:-1]):
                 out["needs|%s %s" % (kind, n)] = lambda n=n, kind=kind: answer(sr.step_needs, kind, n)
-                out["begin shows|%s %s" % (kind, n)] = lambda n=n, kind=kind: answer(sr.begin_screen, n, kind, "00000000", None)
+                out["begin shows|%s %s" % (kind, n)] = lambda n=n, kind=kind: at_noon(answer, sr.begin_screen, n, kind, "00000000", None)
         out["step|" + n] = lambda n=n: answer(lambda: {k: v for k, v in sr.BY_NAME[n].items() if k not in ("actions", "rollback")})
         out["statement|" + n] = lambda n=n: told(sr.attest_step, {"result": "PASS", "checked": rs.att(n)["checked"]} if n in ATTESTED else {"result": "PASS", "checked": ["x"]}, n)
     return out
+
+
+def at_noon(f, *a):
+    """The begin screen of closed-configuration shows the first due of its own day: always the same day here (round 28: the pinned outcome changed at every midnight in Los Angeles)."""
+    real = sr.first_due_shown
+    with patch.object(sr, "first_due_shown", lambda now: real(dt.datetime(2026, 12, 25, 20, tzinfo=dt.timezone.utc))):
+        return f(*a)
 
 
 ATTESTED = ("backup-proof", "schedule-removal", "portal", "admission")

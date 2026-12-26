@@ -31,8 +31,14 @@ def stamp(t):
     return t.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
+def a_morning():
+    """17:00 UTC (9 or 10 in Los Angeles) of the next day: a sitting that begins then is far from every edge of the first due, whatever hour the suite runs (round 28)."""
+    return (dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=1)).replace(hour=17, minute=0, second=0, microsecond=0)
+
+
 def walk(now=None):
     """Every evidence object of an honest sitting: [(step, kind, evidence, the run as it was then, now)]."""
+    now = now or a_morning()
     seen, real = [], sr.verify_facts
 
     def note(kind, ev, d, frozen, step=None, ctx=None, evidence_sha=None, now=None):

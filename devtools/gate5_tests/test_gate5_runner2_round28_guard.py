@@ -93,8 +93,10 @@ class TheMomentOfTheRunner(Guard):
 
     def test_the_clock_fell_back(self):
         """rt-revenant old_guards.py, case 3: the line is written, and the guard from ten minutes before the doubt is given when the slow clock reaches it."""
+        # Ninety minutes on: late in a Los Angeles evening the reserve before a one-time step is over by then, and every refusal rightly says so first. The reserve has its own tests (round28_time.Reserve).
         for step, minutes in itertools.product(self.STEPS, (1, 10, 29)):
             self.at(step)
+            self.enterContext(r27.r26.patch.object(sr, "reserve_ahead", lambda run: None))
             clock = r27.r26.rs.own_clock(self)
             go = lambda n, clock=clock: clock.__setitem__(0, clock[0] + dt.timedelta(minutes=n))  # noqa: E731
             go(90)
