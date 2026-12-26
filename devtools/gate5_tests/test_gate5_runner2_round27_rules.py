@@ -356,22 +356,16 @@ class SittingOne(r11.Admission):
     def test_a_stop_at_the_record_and_silence_after_it(self):
         """The look right after the record is no luxury: at the last one the key store may be silent."""
         self.bound(upto="capacity")
-        first, armed = json.loads((self.run / "manifest.json").read_text())["run_id"], []
-        head, stop = self.ks.set_head, self.ks.get_stop
+        first, head = json.loads((self.run / "manifest.json").read_text())["run_id"], self.ks.set_head
 
         def set_head(run_id, value):
             head(run_id, value)
             if ":UNKNOWN" in value:
-                armed.append(1)
+                self.ks.set_stop(first)
 
-        def get_stop(run_id):
-            if run_id == first and armed:
-                armed.append(1)
-                if len(armed) == 2:
-                    return "STOP"
-                raise sr.Refused("KEYSTORE_READ_FAILED")
-            return stop(run_id)
-        with patch.object(self.ks, "set_head", set_head), patch.object(self.ks, "get_stop", get_stop), patch.object(sr, "STOP_LOOK_PATIENCE_SECONDS", 0), contextlib.redirect_stdout(io.StringIO()):
+        def silent(command, run):
+            raise sr.Refused("KEYSTORE_READ_FAILED")
+        with patch.object(self.ks, "set_head", set_head), patch.object(sr.Command, "look_at_sitting1", silent), contextlib.redirect_stdout(io.StringIO()):
             self.assertRegex(proof.refused(self.adm, self.d, self.adm_plan, "begin", "capacity"), "^SITTING1_STOPPED")
         self.assertEqual((sr.status(self.d)["stopped"], sr.record(self.d, "capacity")["status"]), (True, "FAIL"))
 
