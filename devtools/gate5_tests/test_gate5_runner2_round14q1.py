@@ -188,5 +188,9 @@ class FinalReread(r13.T.Base):
         self.assertEqual(len(prod.writes), len(probe.writes))  # every write happened; only the final re-read saw it
 
 
+for _c in (LatchAfterPreflight,):  # inherited helpers only: the tests of round 13 run in its own module
+    for _n in [n for n in dir(_c) if n.startswith("test") and n not in vars(_c)]:
+        setattr(_c, _n, None)
+
 if __name__ == "__main__":
     unittest.main()

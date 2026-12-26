@@ -790,5 +790,9 @@ class MutagenRT16(unittest.TestCase):
         self.assertEqual(existing, [])
 
 
+for _c in (BindingSafeText, CustodyAtSecretProvision, EntryReasked, InventoryConverged, NoCompareAndSetWarning):  # inherited helpers only: the tests of round 13 run in its own module
+    for _n in [n for n in dir(_c) if n.startswith("test") and n not in vars(_c)]:
+        setattr(_c, _n, None)
+
 if __name__ == "__main__":
     unittest.main()

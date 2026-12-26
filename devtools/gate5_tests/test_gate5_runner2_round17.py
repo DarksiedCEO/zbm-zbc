@@ -377,7 +377,8 @@ class InventoryAge(r14q1.LatchAfterPreflight):
             return types.SimpleNamespace(returncode=0)
         shim = types.SimpleNamespace(**{k: getattr(dt, k) for k in dir(dt) if not k.startswith("__")})
         shim.datetime = Clock
-        with patch.object(sr, "dt", shim):
+        # Round 28: this clock is the host's, and 87 minutes on; in the last hour before midnight in Los Angeles that is inside the reserve before a one-time step, rightly refused. The reserve has its own tests (round28_time.Reserve).
+        with patch.object(sr, "dt", shim), patch.object(sr, "reserve_ahead", lambda run: None):
             return self.begin_with(writer)
 
     def test_the_whole_budget_is_allowed(self):

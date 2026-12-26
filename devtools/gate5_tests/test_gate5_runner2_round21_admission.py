@@ -142,7 +142,11 @@ class OneJudgement(unittest.TestCase):
                         got.setdefault(n.func.id, set()).add(f.name)
         # commission_export_check asks it of the Ledger alone, before the one-shot: the other services need not run yet, so judge_deployments does not fit.
         self.assertEqual(got, {"not_older": {"deployment_rule", "judge_deployments"}, "runs_now": {"judge_deployments", "runs_the_plan", "commission_export_check"},
-                               "judge_deployments": {"verify_facts", "since_sitting1"}, "known_before": {"verify_facts", "since_sitting1", "_begin"}})  # _begin: how many deployments of Compliance the run knows (round 23, N15)
+                               "judge_deployments": {"verify_facts", "since_sitting1"}, "known_before": {"verify_facts", "since_sitting1", "_begin", "deployed_by_nobody", "export_first"}})  # _begin: how many deployments of Compliance the run knows (round 23, N15)
+        # Round 28: export_first asks only at which place of the run Compliance stands. deployed_by_nobody asks who made a new deployment, never whether it is older, gone or running: it refuses nothing and lets nothing pass,
+        # its answer is a question to a person, asked after verify_facts has judged the same file (round28_witness.MadeByNobody.test_the_rule_comes_before_the_question).
+        nobody = next(f for f in tree.body if isinstance(f, ast.FunctionDef) and f.name == "deployed_by_nobody")
+        self.assertEqual([n for n in ast.walk(nobody) if isinstance(n, ast.Raise) or isinstance(n, ast.Call) and getattr(n.func, "id", "") in ("need", "refused_with", "Refused")], [])
 
 
 if __name__ == "__main__":

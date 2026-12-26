@@ -279,6 +279,15 @@ class MadeByNobody(seven.Base):
                 self.assertEqual(self.chain()[-1]["status"], "PASS" if begin else "UNKNOWN")
                 self.assertIsNone(act())  # every one was asked for: he types the words
 
+    def test_the_rule_comes_before_the_question(self):
+        """A deployment nobody knows that is OLDER than the one seen last: refused by the one rule of deployments; no question can let it pass."""
+        self.up_to("secret-provision")
+        files = self.files("secret-provision")
+        its = seven.service(next(x for _, x in files if "services" in x), "seo")["latestDeployment"]
+        its.update(id="99999999-9999-4999-8999-999999999999", at="2026-01-01T00:00:00.000000Z")
+        self.assertEqual(self.begin("secret-provision", files), "DEPLOYMENT_OLDER_THAN_THE_ONE_SEEN_LAST:seo")
+        self.assertNotIn("no_step_of_this_run_explains", self.screen)
+
     def test_while_a_step_is_open_that_does_not_deploy_it(self):
         """By hand, in the middle of owner-limits: that step deploys its owners, and orchestrator is none of them."""
         self.up_to("owner-limits")
@@ -622,6 +631,10 @@ class HeldByOne(proof.Once):
             shutil.rmtree(self.root / "a-copy")
             rs.restart(self)
 
+
+for _c in (TheLastLook, EveryTrace, BeforeWhatCannotBeUndone, BetweenLatchAndGo, HeldByOne):  # inherited helpers only: the tests of their bases run in their own modules
+    for _n in [n for n in dir(_c) if n.startswith("test") and n not in vars(_c)]:
+        setattr(_c, _n, None)
 
 if __name__ == "__main__":
     unittest.main()

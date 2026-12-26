@@ -27,7 +27,11 @@ class Judged(run20.Base):
             run20.svc(ev["end_state_export"], n)["latestDeployment"]["status"] = word
         run20.svc(ev["end_state_export"], "coordinator")["latestDeployment"] = None
         run20.svc(ev["end_state_export"], "ledger")["latestDeployment"]["at"] = "2026-01-01T00:00:00.000000Z"
-        code, (deploy, wait) = self.more("capacity", "capacity", ev, run, now)
+        code, (deploy, page, wait) = self.more("capacity", "capacity", ev, run, now)
+        # Round 28, item 51: a Redeploy repeats the start command of the old deployment, so an admin role has a line of its own.
+        self.assertEqual(list(page), ["coordinator"])
+        self.assertIn("first open its newest deployment", page["coordinator"])
+        self.assertIn("no Redeploy, contact the coordinator", page["coordinator"])
         self.assertEqual(code, "NOT_DEPLOYED:coordinator:control-activation")
         self.assertEqual(deploy["why"], {"coordinator": "NOT_DEPLOYED", "finance": "SERVICE_NOT_RUNNING", "ledger": "NOT_DEPLOYED_SINCE", "legal": "SERVICE_NOT_RUNNING", "seo": "SERVICE_NOT_RUNNING"})
         self.assertEqual((deploy["deploy_once_more"], wait["wait_for"]), (["coordinator", "finance", "ledger", "legal", "seo"], ["observer"]))

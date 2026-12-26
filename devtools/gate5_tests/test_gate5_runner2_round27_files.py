@@ -59,13 +59,14 @@ class TwoFiles(r19f.Files):
 
     def test_a_pasted_log_line_is_never_printed(self):
         """Every status word, at every place of the run, at the freeze and at an export of a run."""
-        n = 0
+        n = {}
         for status, place, freezing in itertools.product(WORDS, PLACES, (True, False)):
             got = fp.compliance_unfit({"id": "x", "at": "2026-12-24T00:00:00Z", "status": status, "log_ends_at": LINE}, place, freezing)
             if got is not None:
                 self.assertNotIn(LINE, json.dumps(got))
-                n += "characters that is not shown" in json.dumps(got)
-        self.assertEqual(n, 2 * 5)
+                if "a text of %d characters that is not shown" % len(LINE) in json.dumps(got):
+                    n[got[0]] = n.get(got[0], 0) + 1
+        self.assertEqual(n, {"place": 2 * 5, "both": 2 * 2})  # both (round 28): it runs (SUCCESS, SLEEPING) and the file says where its log ended
         for step in self.STEPS:
             self.at(step)
             got = self.given(step, LINE, row("CRASHED", "config.load"))
