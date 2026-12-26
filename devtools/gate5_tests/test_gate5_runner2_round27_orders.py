@@ -18,7 +18,7 @@ NEGATED = re.compile(r"(?i)\b(not|never|no|nothing|nobody|without|cannot|neither
 ORDERS = {
     "another run": r"\bnew (?:run|directory|run directory)\b|\banother run\b",
     "take away": r"\b(?:remove|delete|take (?:it|them|the [a-z ]+) (?:out|away)|move (?:it|the|them)|lift)\b",
-    "put back": r"\b(?:put (?:[a-zA-Z ]{0,40}\b)?back|restore|go back to)\b",
+    "put back": r"\b(?:put (?!nothing|neither)(?:[a-zA-Z ]{0,40}\b)?back|restore|go back to)\b",
     "the phrase": r"\btype (?:the |each |every |exactly |that |a )*(?:phrase|words)|\btype exactly\b|\btype any\b",
     "deploy": r"\b(?:re)?deploy (?!of\b|is\b|was\b)|\b(?:re)?deploy\b[.;,]|\broll(?: it| them)? back\b",
     "begin": r"\bbegin (?:it|the|this|that|again|there|here|every|step|with)\b|\bstart (?:it|the writer|the step|this)\b",
@@ -29,16 +29,16 @@ ORDERS = {
 PERMITTED = {
     "another run": ("used already by another step or another run", "For a new run take an empty directory", "for a new run take a new, empty directory", "another run is writing down its evidence", "or another run holds it",
                     "init --sitting1 <its run directory>", "a new export, a new freeze, a new run directory", "Make a new directory, type its name by hand", "For a new run (init) make the directory first",
-                    "it gives evidence of this run to another run", "put the source branch back and start a new run", "init an admission run in a new run directory"),
+                    "put the source branch back and start a new run", "init an admission run in a new run directory"),
     "take away": ("Delete nothing", "take the other one out", "Take it away as the step says", "Move it out, delete nothing", "Move it out of there, delete nothing you do not know", "Take it out, delete the old file",
                   "closed-configuration operations remove", "DELETE only for the frozen plan's delete operations", "delete targets", "delete only approved restore targets", "Remove portal domain and service after founder inspection",
-                  "Move it out of this directory, do not delete it", "Move it out of there, do not delete it", "Move it out of there and keep it", "take it out of variableNames there"),
-    "put back": ("put the original back", "Put the original back, not a copy", "Put back the exact file from a copy", "put neither of them back, take nothing away", "Go back to the reviewed checkout", "Go back to a clean checkout",
-                 "Put it back, or connect its disk", "Put back the exact file if you have it", "Restore recorded URL names", "Restore pre-sitting limit settings", "restore to approved empty isolated targets",
-                 "delete only approved restore targets", "put the exact file back into this same directory", "put back from an older copy", "go back to that one", "put ALL of these files back into this same directory",
-                 "keep all of them and put nothing back", "put nothing back and take nothing away", "put this one directory back as it was", "Put back nothing else, above all not the keychain", "it was put back from a copy, or reset",
-                 "put it back and give close ~ --result PASS", "put it back as sitting 1 left it", "Put the path back to the one ledger-switch will set", "put the source branch back and start a new run", "go back to them",
-                 "the run and the keychain were put back from older copies"),
+                  "Move it out of this directory, do not delete it", "Move it out of there, do not delete it", "take it out of variableNames there", "take the others out and give the same command again"),
+    "put back": ("Go back to the reviewed checkout", "Go back to a clean checkout",
+                 "Restore recorded URL names", "Restore pre-sitting limit settings", "restore to approved empty isolated targets",
+                 "delete only approved restore targets", 
+                 
+                 "put it back as sitting 1 left it", "Put the path back to the one ledger-switch will set", "put the source branch back and start a new run",
+                 ),
     "the phrase": ("Type exactly \"~\"", "Type exactly \"%s\" only if that is what you saw", "type the words by hand", "Type the phrase to put your STOP beside it", "Type the phrase to stop it now"),
     "deploy": ("commit, deploy observer", "deploy that service once more, wait until it runs", "Redeploy on ITS row, no new build", "Set that variable on seo, deploy", "deploy Compliance once more", "accept-deploy beyond",
                "deploy commit 569b029", "redeploy each service's recorded pre-repoint deployment", "redeploy its recorded pre-repoint deployment", "still deploy DarksiedCEO/zbm-zbc production", "redeploy the recorded post-repoint deployment",
@@ -48,18 +48,19 @@ PERMITTED = {
                "Redeploy ~ (same configuration)", "Deploy ~ and ~ once more", "Then deploy each of these once more", "deploy only that one once more", "let the ledger deploy, read everything back", "redeploy that earlier deployment",
                "activate, commit and deploy nothing more", "deploy the ledger first and look at its health", "commit and deploy observer before you close", "Railway may deploy nothing for a service", "deploy once more (never the one-shot"),
     "begin": ("correct it and begin again", "only this run can begin it", "give the same begin with the new file", "give the same begin again", "begin it again in THIS run, for no other run can", "begin it there"),
-    "go on": ("Go on only as the coordinator says", "go on with nothing in this run", "if it goes on, press Ctrl-C there"),
+    "go on": ("Go on only as the coordinator says", "go on with nothing in this run", "Go on with nothing in it, put nothing back"),
     "by hand": ("put together from two readings or changed by hand", "deployed or redeployed by hand", "Give the command by hand in Terminal", "type its name by hand", "type the word by hand", "type the words by hand"),
     "all the same": ("The stop holds all the same", "This run is lost all the same")}
 SHORT = {"deploy": {"deploy;", "redeploy;", "redeploy."}}  # an action of a step, one word
 # What the screens state under a key that is no order: (function, key) -> the words it must hold.
 SAYS = {
     ("nothing_by_hand", "why"): "the answer was not that nothing was done by hand", ("nothing_by_hand", "recorded_as"): "the answer was not that nothing was done by hand",
-    ("damaged", "what_it_means"): "nothing goes on while it lasts", ("all_damage", "it_is"): "not what the runner wrote", ("all_damage", "the_key_store"): "it is older than the files",
+    ("damaged", "what_it_means"): "nothing goes on while it lasts", ("registry_line", "what_it_means"): "Which of the two is right cannot be told here. Nothing goes on while it lasts", ("need_the_latch", "its_directory"): "is proven to be its own",
+    ("all_damage", "it_is"): "not what the runner wrote", ("all_damage", "the_key_store"): "it is older than the files",
     ("another_writing", "the_key_store"): "The file here is right and this run's own|put nothing back", ("another_writing", "what_happened"): "the old write came last",
     ("(module)", "BEGIN"): "counts as no|says that it is too late|if you are not sure|change nothing on Railway and contact the coordinator", ("(module)", "CLOSE"): "counts as no|if you are not sure|change nothing on Railway and contact the coordinator",
     ("(module)", "FAIL"): "counts as no|A FAIL ends this run for good|change nothing on Railway|contact the coordinator", ("confirm", "answer"): "it counts as no|not the words of the question: it counts as no",
-    ("confirm_decisions", "founder"): "check every row", ("status", "what_it_means"): "a begin was cut off before its record. It is not begun, and only this run can begin it",
+    ("confirm_decisions", "founder"): "check every row",
     ("confirm_replaced", "before_you_answer"): "Open this deployment of|not one of your files", ("too_old", "that_is"): "ahead of the clock of this Mac", ("too_old", "it_may_be"): "at most ",
     ("newer_than_doubts", "this_one_is_older_by"): "Is captured_at in UTC?",
     ("unknown_row", "judged"): "says nothing yet, neither good nor bad", ("guard_faults", "wrong"): "", ("guard_faults", "it_must_be"): "exactly deployment_status and stopped_at",
@@ -70,12 +71,12 @@ SAYS = {
     ("rows_with_a_secret", "it_stands_in"): "of compliance_deployments", ("ask_railway", "first"): "look on Railway, before anything else", ("ask_railway", "what_it_means"): "It must not start again|was begun once",
     ("left_the_question", "what_it_means"): "nothing about any run is known from it", ("left_the_question", "an_earlier_stop"): "could not be read now", ("_stop", "nothing_left_to_write"): "the STOP record, the FAIL of every begun step and the latch",
     ("stop_without_the_records", "what_it_means"): "Type the phrase to put your STOP beside it|That says nothing about the run. Type the phrase to stop it now|this run cannot go on as it is|contact the coordinator",
-    ("stop_without_the_records", "the_disk_did_not_take_it"): "only the key store holds this stop|if it goes on, press Ctrl-C there", ("registry_is_sound", "what_it_means"): "does not fit this key store",
-    ("(module)", "this_run_cannot_be_completed_any_more"): "is over, or less than an hour away: control-activation and schedule-activation will refuse", ("(module)", "compliance-commission"): "A service that runs is not yet healthy",
+    ("stop_without_the_records", "the_disk_did_not_take_it"): "only the key store holds this stop|press Ctrl-C in its terminal", 
+    ("(module)", "this_run_cannot_be_completed_any_more"): "is over, or less than an hour away: the activations that are still to come|will refuse", ("(module)", "compliance-commission"): "A service that runs is not yet healthy",
     ("(module)", "routing"): "deploy the ledger first", ("(module)", "control-activation"): "the coordinator first, then the observer", ("(module)", "backup-proof"): "costs a day", ("_begin", "note"): "confirm you hold a copy|anything else refuses",
     ("rehearse_at_freeze", "merge_proof"): "NOT_REHEARSED", ("clock_not_before", "left_then"): "this run cannot be completed. Do not set the clock", ("clock_not_before", "first"): "compare the clock of this computer",
     ("clock_not_before", "if_they_agree"): "this clock is right|NEVER set it", ("clock_not_before", "afterwards"): "read it again then|never the one-shot",
-    ("look", "the_key_store_gave_no_answer"): "A `stop` in another terminal still ends the writer if the disk takes it; Ctrl-C here does always", ("refusal", "writer"): "no value was written; the step is not begun",
+    ("refusal", "writer"): "no value was written; the step is not begun",
     ("(module)", "nothing"): "no step was begun or closed by it", ("(module)", "closed"): "stays so", ("(module)", "stopped"): "stays stopped", ("(module)", "PASS_COMMITTED_THEN_"): "do not give this command again",
     ("(module)", "STEP_IS_BEGUN_THEN_"): "do not begin it again", ("(module)", "HALF_OF_THE_BYTE_LIMIT_REACHED"): "do not raise the limit yourself|call the coordinator", ("(module)", "HALF_OF_THE_FILE_LIMIT_REACHED"): "Delete nothing|call the coordinator",
     ("(module)", "NOT_ENOUGH_FREE_SPACE_FOR_A_BACKUP"): "do NOT enlarge the volume|call the coordinator", ("(module)", "GROWTH_IS_NOT_MEASURED_HERE"): "take one_client_growth_bytes out of the file"}
@@ -84,8 +85,8 @@ FOR_THE_READER = {  # no advice: tables, sources and names of what was read
     "CONVERGED_VALUES", "CAPACITY", "IMAGES_BEFORE", "", "config.load", "never started", "production-branch-repoint", "crash-notification", "gate", "NEW_IDS_", "INVENTORY_", "write_phase_note"}
 # Sentences that are neither an order under a key of HOW_KEYS nor under any other key: words that must stand in the program.
 MUST_STAND = {
-    "sitting_runner": ("Look at its terminal", "nearly the phrase, but not exactly (mistyped): the run is not stopped", "another command holds the run. Give `status` again when it has ended", "give no guard, ",
-                       "Is the step NOT_STARTED there, and the run not stopped: begin it there. Otherwise look", "Contact the coordinator"),
+    "sitting_runner": ("a begin was cut off before its record. It is not begun, and only this run can begin it", "nearly the phrase, but not exactly (mistyped): the run is not stopped", "another command holds the run. Give `status` again when it has ended", "give no guard, ",
+                       "Contact the coordinator"),
     "credential_plan": ("Do not start the writer", "Never correct a plan by hand: make it again", "it is an error in the program, not in what you did. Change nothing, give no further command", "Give no other command on this run")}
 
 
@@ -180,14 +181,13 @@ REVERSED = (
     ("credential_plan", "Give `stop` on this run until it answers 0 (it writes what may still be missing, the FAIL of a begun step too), then call the coordinator", "Remove the STOP file, then give the same command again"),
     ("credential_plan", "Go on only as the coordinator says','RUN_STOPPED ", "Remove the stop and go on','RUN_STOPPED "), ("credential_plan", "Change nothing, give no further command, and send", "Give the command again until it works, and send"),
     ("credential_plan", "move nothing there and exchange nothing.", "Take the newest file out of the record."), ("credential_plan", "Give no other command on this run. Make room on the disk", "Go on with the run. Make room on the disk"),
-    ("sitting_runner", "Put back nothing else, above all not the keychain. ", "Put the keychain back as well. "),
+    ("sitting_runner", "put nothing back and take nothing away", "put the keychain back from your copy"),
     ("sitting_runner", "you saw it on Railway yourself. It stops this run for good, and nothing takes that back. No step needs it", "you have looked at it. The step goes on after it"),
     ("sitting_runner", "nothing is begun and nothing is ended. That is right whenever you are not sure, or the file is wrong", "the run is stopped for good"),
     ("sitting_runner", "a begin was cut off before its record. It is not begun, and only this run can begin it", "the step is begun: do not begin it again"),
-    ("sitting_runner", "the first due that closed-configuration recorded is over, or less than an hour away: control-activation and schedule-activation will refuse", "this run can still be completed as it is"),
-    ("sitting_runner", "Is the step NOT_STARTED there, and the run not stopped: begin it there. Otherwise look", "Is it NOT_STARTED there: begin it here. Otherwise look"),
-    ("sitting_runner", "Look at its terminal; if it goes on, press Ctrl-C there", "Leave its terminal alone; it may go on"),
-    ("sitting_runner", "for a stop any more while the writer runs. A `stop` in another terminal still ends the writer if the disk takes it; Ctrl-C here does always", "now. No stop can end the writer"),
+    ("sitting_runner", "the activations that are still to come (control-activation, schedule-activation) will refuse", "this run can still be completed as it is"),
+    ("sitting_runner", ". So begin it there, with the directory above", ". So begin the step here, in a new run"),
+    ("sitting_runner", "if it is running just now, press Ctrl-C in its terminal", "leave its terminal alone"),
     ("sitting_runner", "Giving `stop` again changes nothing until '\n                                 'then. Contact the coordinator", "Go on with the run until '\n                                 'then. Contact the coordinator"),
     ("sitting_runner", "give no guard, ", "write config.load all the same, "), ("sitting_runner", "Type the phrase to stop it now, without its records", "Do not type the phrase: the run is stopped already"),
     ("sitting_runner", "'nothing: no row of this file was looked at, and none of its text is shown or kept. So look on Railway yourself: '", "'every row of this file was looked at, and all is well: '"),

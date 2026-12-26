@@ -1306,8 +1306,6 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                   'EVIDENCE_MARKER_MALFORMED', 'EVIDENCE_MARKER_DUPLICATE_KEY',
                                                   'EVIDENCE_MARKER_NON_FINITE_NUMBER', 'EVIDENCE_MARKER_NOT_AN_OBJECT',
                                                   'EVIDENCE_MARKER_TOO_MANY_VALUES', 'EVIDENCE_MARKER_BAD_CHARACTER']},
-                    'NOTHING_BACK': 'put nothing back and take nothing away, neither this directory nor the keychain nor the '
-                                    'run directory. Contact the coordinator',
                     'DECLINED': {'dict': [['BEGIN',
                                            'your answer counts as no. If something on the screen is not as it should be, if '
                                            'the screen says that it is too late, or if you are not sure: leave the step as it '
