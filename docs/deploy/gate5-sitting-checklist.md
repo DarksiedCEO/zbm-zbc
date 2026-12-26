@@ -1724,8 +1724,8 @@ another directory at the run's path, or a sitting 1 in such a state, ends nothin
 `status` shows chain `INVALID:<code>`, `stopped: "UNKNOWN"` and `repair`. Every damaged or missing file is named at once. Only the exact bytes let the run go on: the key store holds the
 sha256 of its last record; a copy of the whole directory under its name is not the directory (`RUN_DIR_NOT_BOUND_TO_MANIFEST`).
 **[Round 27] Put nothing back and take nothing away**: not in the run directory, not in `.gate5-evidence-used`, not in the keychain, and no copy of them. Look on Railway what was done last, change nothing there,
-and contact the coordinator with the screen. Neither the runner nor this list ever asks for anything of the three: which copy is the newest cannot be proven on this Mac, and with an older one a step that
-starts once would start twice. The coordinator has a page of his own for it. Never delete a file of the run: a record that the key store does not know yet is the run's own.
+and contact the coordinator with the screen (his page: docs/deploy/gate5-coordinator-page.md). Neither the runner nor this list ever asks for anything of the three: which copy is the newest cannot be proven on this Mac, and with an older one a step that
+starts once would start twice. Never delete a file of the run: a record that the key store does not know yet is the run's own.
 - **What may stop a run for good** is only what is proven to be about this very run: (a) your own word (a STOP file, `stop`, a typed FAIL, Ctrl-C) for the run that the key store names
   for this path; (b) the key store's own words; (c) a STOP or FAIL record with this run's signature, or the bytes of the last announced record left behind unfinished (`.new-...`: a crash
   inside a record write, R4-Q6 a); (d) what the running command itself did or read. A file name, a file of another run, or a file that cannot be read stops nothing.
@@ -1756,7 +1756,18 @@ starts once would start twice. The coordinator has a page of his own for it. Nev
   reads as a crash.
 - **The practice run** uses the same registry and the same keychain as the sitting. It only begins and fails `baseline`, which uses no evidence and is no one-time step, so it leaves nothing that
   blocks the sitting. Never practise `secret-provision` or `compliance-commission` on the sitting Mac: the project's one start would be used up.
-- **Keep copies.** After each step copy the files of the run directory to another disk (`cp -p <run>/* <copy>/`): for the coordinator. Do not lay them anywhere below `~/.codex/private`, and never put one back yourself. `init` keeps the plan as `plan.json` in the run directory: if your plan
+- **The copy after every step** [Round 27; the runner reminds you of it after every PASS]. After `init`, after every PASS, and after a begin of secret-provision or compliance-commission, before the next command. Only when no command runs.
+  Once, at the start of the sitting: connect a second disk and type `COPIES=/Volumes/<name of the disk>/gate5-copies` and `RUN=<the run directory>`. The place must NOT be below `~/.codex/private`.
+  Then every time, with the name of the step in place of `<step>`:
+
+  ```
+  C="$COPIES/$(date +%Y%m%d-%H%M%S)-<step>"; mkdir -p "$C" && cp -Rp "$RUN" ~/.codex/private/.gate5-evidence-used "$C"/; ls -A "$C"
+  ```
+
+  It must list two names, or only the run directory as long as no step has used evidence yet (then `cp` says that `.gate5-evidence-used` is not there). Never write into an older copy, never delete one before the coordinator says
+  that the sitting is over, and never put one back yourself. They hold no secret values, but names and digests of production: the disk stays with Andre. Without these copies the coordinator has only Railway and the
+  screens to find out how far a damaged run came. What he does then: docs/deploy/gate5-coordinator-page.md.
+- **The plan.** `init` keeps the plan as `plan.json` in the run directory: if your plan
   file is gone, begin and close say `PLAN_UNREADABLE` and name that copy.
 - **`stop` works when nothing else does** (its one limit: "When `stop` cannot work", below): without the plan, with damaged files, with items missing from the key store, with another directory in the run's place. When no record can be written it asks for
   `STOP <first 8 characters of the run id>` and says what holds the stop. Also when a file cannot be opened or the directory is away. When the key store gives no answer it asks for

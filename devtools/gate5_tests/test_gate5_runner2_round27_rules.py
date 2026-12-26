@@ -451,6 +451,42 @@ class Descriptors(unittest.TestCase):
         return start
 
 
+class Copies(unittest.TestCase):
+    """Coordinator, 2026-12-25: the copy after every step. The reminder, the order in the checklist and the page name each other."""
+    DOCS = TESTS.parents[1] / "docs/deploy"
+
+    def test_they_name_each_other(self):
+        text = (self.DOCS / "gate5-sitting-checklist.md").read_text()
+        self.assertIn("The copy after every step", sr.COPY_NOW)
+        order = text[text.index("**The copy after every step**"):][:1800]
+        self.assertIn('cp -Rp "$RUN" ~/.codex/private/.gate5-evidence-used "$C"/', order)
+        self.assertIn("must NOT be below `~/.codex/private`", order)
+        for where in (order, sr.NOTHING_BACK, sr.reservation_says(True, None)):
+            self.assertIn("docs/deploy/gate5-coordinator-page.md", where)
+        page = (self.DOCS / "gate5-coordinator-page.md").read_text()
+        self.assertIn("The copy after every step", page)
+        for word in ("ONE_TIME_LATCH_LOST", "KEYSTORE_ITEM_MISSING", "EVIDENCE_REGISTRY_", "RUN_DIR_NOT_BOUND_TO_MANIFEST", "reserved_for_this_run", "too_late", "WRITER_STATE_"):
+            self.assertIn(word, page)
+
+    def test_the_command(self):
+        """As it stands in the checklist, in a real shell, with a home and a disk of its own; also where no evidence was used yet."""
+        text = (self.DOCS / "gate5-sitting-checklist.md").read_text()
+        line = next(x.strip() for x in text.splitlines() if x.strip().startswith('C="$COPIES/')).replace("<step>", "merge")
+        for used in (True, False):
+            with tempfile.TemporaryDirectory() as home:
+                private, run = Path(home) / ".codex/private", Path(home) / ".codex/private/run 1"
+                run.mkdir(parents=True)
+                (run / "rec-0001.json").write_text("{}")
+                if used:
+                    (private / ".gate5-evidence-used").mkdir()
+                    (private / ".gate5-evidence-used/x").write_text("y")
+                r = subprocess.run(["bash", "-c", line], env={"HOME": home, "PATH": os.environ["PATH"], "RUN": str(run), "COPIES": home + "/disk 2"}, capture_output=True, text=True, timeout=30)
+                self.assertEqual((r.stdout.split("\n"), r.stderr == ""), ([*([".gate5-evidence-used"] if used else []), "run 1", ""], used))
+                copy, = (Path(home) / "disk 2").iterdir()
+                self.assertRegex(copy.name, r"^[0-9]{8}-[0-9]{6}-merge$")
+                self.assertEqual(sorted(str(p.relative_to(copy)) for p in copy.rglob("*") if p.is_file()), [*([".gate5-evidence-used/x"] if used else []), "run 1/rec-0001.json"])
+
+
 class Example(unittest.TestCase):
     def test_the_keys_of_capacity(self):
         for kind, name in (("sitting", "capacity.close.json"), ("admission", "admission.capacity.close.json")):

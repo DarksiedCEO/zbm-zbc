@@ -115,6 +115,7 @@ class FromTheList(seven.Base):
                 shown.append(step)  # round 27 (rt-counterfeit R26-CF2): at every close with a commit, also where the file shows some deployments
             self.assertIsNone(self.close(step, ev), step)
             self.assertEqual("look_at_committed_at" in self.screen, step in shown, step)
+            self.assertIn("The copy after every step", self.screen.splitlines()[-1], step)  # round 27: the last line of every PASS
             if step in shown:
                 line = next(json.loads(x) for x in self.screen.splitlines() if x.startswith('{"look_at_committed_at"'))
                 unseen[step] = line.get("this_file_shows_no_deployment_of", [])

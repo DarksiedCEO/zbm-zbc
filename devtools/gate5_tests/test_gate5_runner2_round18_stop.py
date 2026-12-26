@@ -65,7 +65,7 @@ class OnePrimitive(unittest.TestCase):
             ("literal", ""): 4,
             # the record status or the key-store value 'STOP', never a path
             ("literal", "MacKeychain.set_stop"): 1, ("literal", "Run._anchor"): 1, ("literal", "Run._append"): 1,
-            ("literal", "Run._commit"): 1, ("literal", "Run.append"): 1, ("literal", "chain_state"): 1,
+            ("literal", "Run._commit"): 1, ("literal", "Run.append"): 2, ("literal", "chain_state"): 1,
             ("literal", "halt"): 1, ("literal", "_key_store_first"): 1, ("literal", "own_end"): 1, ("literal", "Run._write"): 1, ("literal", "latch_read"): 1, ("literal", "_load_chain"): 3, ("literal", "read_record"): 1,
             ("literal", "revoke_due"): 1, ("literal", "why_stopped"): 2})
 

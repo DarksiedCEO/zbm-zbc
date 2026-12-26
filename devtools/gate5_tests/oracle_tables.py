@@ -1282,7 +1282,8 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                     'STOP_UNREADABLE': 'STOP_FILE_UNREADABLE:NOT_KNOWN_WHETHER_STOPPED_TRY_AGAIN',
                     'NOTHING_BACK': 'put nothing back and take nothing away: not in this directory, not in the record of used '
                                     'evidence, not in the keychain, and no copy of them. Look on Railway what was done last, '
-                                    'change nothing there, and contact the coordinator with this screen',
+                                    'change nothing there, and contact the coordinator with this screen (his page: '
+                                    'docs/deploy/gate5-coordinator-page.md)',
                     'KEYSTORE_VALUE': {'re': '[0-9A-Za-z:-]{1,200}', 'flags': 32},
                     'KEYCHAIN_MAY_ASK': 'writing the record: macOS may ask for the keychain password now. There are %d seconds '
                                         'for it. If the command then refuses KEYSTORE_WRITE_FAILED, unlock the keychain and '
@@ -1729,6 +1730,8 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                     'not be written. Make room on this Mac (or connect the disk), then give `stop` on this run '
                                     'again until it answers 0. Do nothing more on Railway for this run',
                     'CANNOT_PRINT': 'CANNOT_PRINT',
+                    'COPY_NOW': 'before the next command: copy the run directory and the record of used evidence to the other '
+                                'disk, with the command under "The copy after every step" in the checklist',
                     'LANDED': {'dict': [['PASS', 'PASS_COMMITTED_THEN_'], ['UNKNOWN', 'STEP_IS_BEGUN_THEN_']]},
                     'SEE_STATUS': {'dict': [['the_step_is_begun',
                                              'do not begin it again: status --run <run> shows its actions and what comes '
