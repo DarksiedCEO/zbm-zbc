@@ -4,7 +4,7 @@ any test. A new code goes in here with its own meaning; one that is moved to ano
 MEANS = [
     ("does not have the form this step takes", """
         READBACK_SCHEMA REPOINT_SCHEMA STAGED_SCHEMA SECRET_COMMIT_SCHEMA CRASH_SCHEMA CAPACITY_SCHEMA CAPACITY_MEASUREMENT_SCHEMA CAPACITY_STORE_MEASUREMENT_SCHEMA
-        CAPACITY_NONNEGATIVE_BYTE_COUNTS_REQUIRED CAPACITY_ALL_FIVE_STORES_REQUIRED COMMISSION_SCHEMA CONVERGE_VALUES_SCHEMA IMAGES_BEFORE_SCHEMA LEDGER_SCHEMA LEDGER_SWITCH_SCHEMA
+        CAPACITY_NONNEGATIVE_BYTE_COUNTS_REQUIRED CAPACITY_ALL_FIVE_STORES_REQUIRED COMMISSION_SCHEMA OWN_START_COMMANDS_SCHEMA TRIGGER_RUNS_SCHEMA CONVERGE_VALUES_SCHEMA IMAGES_BEFORE_SCHEMA LEDGER_SCHEMA LEDGER_SWITCH_SCHEMA
         EVIDENCE_MALFORMED EVIDENCE_NOT_AN_OBJECT EVIDENCE_DUPLICATE_KEY EVIDENCE_BAD_CHARACTER EVIDENCE_NON_FINITE_NUMBER EVIDENCE_TOO_MANY_VALUES EVIDENCE_KEY_COLLISION
         JSON_TOO_DEEP SCHEDULE_SCHEMA"""),
     ("not in the form the runner reads", """
@@ -96,6 +96,10 @@ MEANS = [
     ("this step starts once per production, and the steps from here to schedule-activation need more time than is left", "TOO_LITTLE_TIME_FOR_THE_STEPS_AHEAD"),
     ("still has the start command of the one-shot", "COMMISSION_START_COMMAND_NOT_RESTORED"),
     ("is still the one-shot, and a Redeploy would run it again", "COMMISSION_NOTHING_DEPLOYED_AFTER_THE_ONE_SHOT"),
+    ("the settings and the export never show which start command really runs", "OWN_START_COMMANDS_NOT_SHOWN"),
+    ("was read from another deployment than the newest one", "START_COMMAND_OF_ANOTHER_DEPLOYMENT"),
+    ("do not press Redeploy, it would repeat the same command", "START_COMMAND_NOT_THE_PLANS"),
+    ("no deployment made after your readback (captured_at) runs them", "TRIGGER_NOT_DEPLOYED_AFTER_THE_READBACK"),
     ("this deployment still runs the one-shot", "COMMISSION_ONE_SHOT_WOULD_RUN_AGAIN"),
     ("Compliance should end at config.load here", "COMMISSION_COMPLIANCE_ENDED_ELSEWHERE"),
     ("the digest of the log was copied from another place", "COMMISSION_LOG_DIGEST_IS_ANOTHER_VALUE_OF_THIS_RUN"),

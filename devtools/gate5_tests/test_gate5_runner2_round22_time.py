@@ -57,6 +57,7 @@ INSTANTS = {
     ("converge", "services.*.latestDeployment.at"): EXPORTED,
     ("staged", "captured_at"): ((">=", "commit", EARLY), *FRESH("%s_NOT_FRESH")),
     ("staged", "converged_export.captured_at"): ((">=", "commit", EARLY), *FRESH("CONVERGED_NOT_FRESH")),
+    ("staged", "own_start_commands.captured_at"): ((">=", "commit", EARLY), *FRESH("STAGED_NOT_FRESH")),
     ("staged", "converged_values.captured_at"): ((">=", "commit", EARLY), *FRESH("CONVERGED_VALUES_NOT_FRESH")),
     ("staged", "converged_export.services.*.latestDeployment.at"): CHANGED,
     ("staged", "committed_at"): ((">", "begin", "COMMITTED_AT_NOT_AFTER_THE_BEGIN"), ("<=", "every readback", EARLY)),
@@ -92,7 +93,10 @@ INSTANTS = {
     ("crash", "crashed_at"): ((">=", "deployment_created_at", "DEPLOYMENT_CREATED_AFTER_READBACK:backup-trigger"),
                               ("<=", "its captured_at", "CRASH_AFTER_THE_READBACK:WAIT_AND_READ_THE_SAME_CRASH_AGAIN")),
     ("crash", "captured_at"): ((">=", "crashed_at", "CRASH_AFTER_THE_READBACK:WAIT_AND_READ_THE_SAME_CRASH_AGAIN"), *FRESH("CRASH_NOT_FRESH")),
-    ("schedule", "captured_at"): ((">", "begin", "SCHEDULE_NOT_FRESH"), *FRESH("SCHEDULE_NOT_FRESH")),
+    # readback < deployment <= its reading: so the older end is the readback's, the younger end the reading's
+    ("schedule", "captured_at"): ((">", "begin", "SCHEDULE_NOT_FRESH"), FRESH("SCHEDULE_NOT_FRESH")[0]),
+    ("schedule", "trigger_runs.captured_at"): ((">=", "the trigger's deployment", "DEPLOYMENT_CREATED_AFTER_READBACK:backup-trigger"), FRESH("SCHEDULE_NOT_FRESH")[1]),
+    ("schedule", "trigger_runs.deployment_created_at"): ((READ_BACK[0], READ_BACK[1], "DEPLOYMENT_CREATED_AFTER_READBACK:backup-trigger"), (">", "the readback of cron and launch", "TRIGGER_NOT_DEPLOYED_AFTER_THE_READBACK")),
     ("attest", "committed_at"): ((">", "begin", "COMMITTED_AT_NOT_AFTER_THE_BEGIN"), ("<=", "in 60 seconds", EARLY)),
     ("capacity", "measured_at"): ((">", "begin", "CAPACITY_NOT_FRESH"), (">=", "30 minutes ago", "CAPACITY_NOT_FRESH"), ("<=", "in 60 seconds", "CAPACITY_FRESH_MEASUREMENT_REQUIRED")),
     ("capacity", "end_state_export.captured_at"): ((">", "begin", "END_STATE_NOT_FRESH"), *FRESH("END_STATE_NOT_FRESH")),
@@ -127,6 +131,8 @@ class Table(run20.Base):
     def service(self, ev, path):
         if path[0] == "after_the_one_shot":
             return "compliance"
+        if path[0] == "trigger_runs":
+            return "backup-trigger"
         row = next((get(ev, path[:i + 1]) for i, k in enumerate(path) if type(k) is int), None)
         return row["service"]["name"] if row else next((k for k in path if k in self.frozen["target"]["services"]), ev.get("service"))
 
@@ -152,6 +158,10 @@ class Table(run20.Base):
             return when(ev["committed_at"])
         if to == "every readback":
             return min(when(get(ev, p)) for p in instants(ev) if p[-1].endswith("captured_at"))
+        if to == "the readback of cron and launch":
+            return when(ev["captured_at"])
+        if to == "the trigger's deployment":
+            return when(ev["trigger_runs"]["deployment_created_at"])
         if to == "its captured_at":
             own = next(p for p in (path[:i] for i in range(len(path) - 1, -1, -1)) if "captured_at" in get(ev, p))
             return when(get(ev, own)["captured_at"])
@@ -203,6 +213,9 @@ class Table(run20.Base):
                         row[path[-1]] = stamp(at)
                         if path[-1] in ("at", "deployment_created_at") and "before" not in path:
                             row["deployment_id" if "deployment_id" in row else "id"] = str(uuid.uuid4())
+                        if kind == "schedule" and path == ("captured_at",):  # the trigger is deployed after that readback, and read then
+                            read = when(ev["captured_at"])
+                            ev["trigger_runs"].update({k: stamp(read + i * US) for i, k in enumerate(("deployment_created_at", "captured_at"), 1)})
                         got.append((self.verify(step, kind, ev, run, later) or "").split("|")[0])
                     n += 1
                     if got[0] == code or got[1] != code:
@@ -215,12 +228,15 @@ class Table(run20.Base):
 
 # What reads an instant out of a file or a record: function -> how often. A comparison elsewhere is looked at here, and gets its row above.
 COMPARES = {
+    "deployed_by_nobody": 2,  # when a deployment was made, against the begin and the close of every step (round 28)
+    "export_first": 4,  # an export and the doubts this run wrote down (round 28)
     "canonical_instant": 1, "instant_or_none": 2, "typed_instant": 1, "fresh_capture": 3, "second_of": 1, "guard_faults.is_a_time": 1,  # read or spell one instant; the freshness rule
     "images_before_check": 1,  # when the file of the repoint's begin was read: recorded for its close (round 23, N27)
     "at_the_commit": 3, "shown_ids_of": 1, "same_moment": 2, "capture_gate": 1,  # every field of EVIDENCE_KINDS: the begin, the last record, the last commit
     "deployment_rule": 5, "not_older": 2, "newest_seen": 1, "made_after": 2,  # the deployments of rows and exports
     "repoint_check": 5, "replaced_rows": 2, "same_compliance": 2, "every_compliance_row": 1, "since_sitting1": 2, "health_read_before": 1,  # two files, or a file and a record
-    "_verify_kind": 4,  # the crash: two pairs; schedule-activation: its readback is its commit
+    "trigger_runs": 2,  # the deployment that took cron and launch over: after their readback
+    "_verify_kind": 5,  # the crash: two pairs; schedule-activation: its readback is its commit, and is judged before the deployment that follows it
     "_baseline_check": 1, "export_for": 2, "converge_values": 2, "verify_facts": 1,  # older limits of single exports; the health instant recorded
     "clock_goes_on": 1, "six_hours_of_admission": 1, "last_full_comparison": 1, "newer_than_doubts": 2, "read_doubt": 1, "read_at": 1, "instant": 1, "_run_writer.on_ready": 2}  # records and the clock
 
@@ -290,11 +306,13 @@ class OneCommitPerService(run20.Base):
                         at = stamp(when(times[n]) + late)
                         if kind == "staged":
                             svc(ev["converged_export"], n)["latestDeployment"].update(id=str(uuid.uuid4()), at=at)
+                            if n in ev["own_start_commands"]["services"]:  # its page was read too (round 28)
+                                ev["own_start_commands"]["services"][n]["deployment_id"] = svc(ev["converged_export"], n)["latestDeployment"]["id"]
                             ev["converged_export"]["captured_at"] = ev["converged_values"]["captured_at"] = ev["captured_at"]
                         else:
                             ev["services"][n].update(deployment_id=str(uuid.uuid4()), deployment_created_at=at)
                     ev["captured_at"] = stamp(now)
-                    for x in (*(ev["services"].values() if kind == "routing" else ()), *([ev["converged_export"], ev["converged_values"]] if kind == "staged" else ())):
+                    for x in (*(ev["services"].values() if kind == "routing" else ()), *([ev["converged_export"], ev["converged_values"], ev["own_start_commands"]] if kind == "staged" else ())):
                         x["captured_at"] = stamp(now)
                     with rs.before_the_merge():
                         try:

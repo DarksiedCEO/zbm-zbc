@@ -36,7 +36,7 @@ class TheEvidenceTable(r19.Walk):
                 row = ev
                 for k in place:
                     row = row[k]
-                for key in set(row) - {"committed_at", "after_the_one_shot"}:  # asked for by the close command itself: test_gate5_runner2_round21_pairs, round28_commission.TheClose
+                for key in set(row) - {"committed_at", "after_the_one_shot", "own_start_commands", "trigger_runs"}:  # asked for by the close command itself: test_gate5_runner2_round21_pairs, round28_commission.TheClose, round28_deploy.TheCloseAsks
                     cut = copy.deepcopy(ev)
                     at = cut
                     for k in place:

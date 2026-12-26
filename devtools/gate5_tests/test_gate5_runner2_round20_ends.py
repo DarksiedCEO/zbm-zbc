@@ -177,11 +177,11 @@ CLAUSES = {
     "stop": ["Interrupted raise", "Refused raise", "Interrupted raise"], "stop_claims": ["(Refused, OSError, ValueError) answer"],
     "stop_without_the_records": ["Interrupted raise", "Refused raise"],
     "strict_json": ["UnicodeDecodeError raise", "Refused raise", "(ValueError, RecursionError, MemoryError) raise"], "too_late": ["Refused answer"],
-    "trace_in": ["(Refused, RecursionError) answer"], "typed_instant": ["Refused raise"], "unjudged": ["(OSError, Refused) answer"],
-    "verify_close": ["Refused raise", "Exception raise"], "verify_pre": ["Refused raise", "Exception raise"], "whole_file": ["Refused raise"],
-    "why_stopped": ["OSError answer", "Refused answer"], "write_doubt": ["OSError answer"], "write_stop": ["OSError answer"],
-    "writer_state_check": ["OSError raise"], "writer_state_to_disk": ["OSError raise"], "writer_word": ["Refused answer", "Refused answer"],
-    "wrote_it_all": ["Refused answer"]}
+    "trace_in": ["(Refused, RecursionError) answer"], "trigger_runs": ["Refused raise"], "typed_instant": ["Refused raise"],
+    "unjudged": ["(OSError, Refused) answer"], "verify_close": ["Refused raise", "Exception raise"],
+    "verify_pre": ["Refused raise", "Exception raise"], "whole_file": ["Refused raise"], "why_stopped": ["OSError answer", "Refused answer"],
+    "write_doubt": ["OSError answer"], "write_stop": ["OSError answer"], "writer_state_check": ["OSError raise"],
+    "writer_state_to_disk": ["OSError raise"], "writer_word": ["Refused answer", "Refused answer"], "wrote_it_all": ["Refused answer"]}
 
 
 class Killed(BaseException):

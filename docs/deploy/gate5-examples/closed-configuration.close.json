@@ -62,6 +62,23 @@
    }
   }
  },
+ "own_start_commands": {
+  "captured_at": "2026-12-28T17:26:59.000000Z",
+  "services": {
+   "backup-trigger": {
+    "deployment_id": "00000000-0000-4000-8000-000000000037",
+    "start_command": "/opt/venv/bin/python -I -B /opt/zbm-maintenance/admin_launcher.py trigger"
+   },
+   "coordinator": {
+    "deployment_id": "00000000-0000-4000-8000-000000000038",
+    "start_command": "/opt/venv/bin/python -I -B /opt/zbm-maintenance/admin_launcher.py coordinator"
+   },
+   "observer": {
+    "deployment_id": "00000000-0000-4000-8000-000000000039",
+    "start_command": "/opt/venv/bin/python -I -B /opt/zbm-maintenance/admin_launcher.py observer"
+   }
+  }
+ },
  "readback_matches_frozen_plan": true,
  "staged_services": [
   "backup-trigger",

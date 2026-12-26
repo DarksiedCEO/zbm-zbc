@@ -94,7 +94,8 @@ ROWS = {  # step -> (kind, services it must have deployed, services it did not t
 class Deployments(Walk):
     def test_the_table_names_every_kind_that_shows_a_deployment(self):
         self.assertEqual({(s, k) for s, k, ev, _, _ in self.seen if "deployment_id" in str(ev)},
-                         {(s, row[0]) for s, row in ROWS.items()} | {("production-branch-repoint", "images_before"), ("compliance-commission", "commission")})  # their rows: round 20, round 28
+                         {(s, row[0]) for s, row in ROWS.items()} | {("production-branch-repoint", "images_before"), ("compliance-commission", "commission"),
+                                                                               ("closed-configuration", "staged"), ("schedule-activation", "schedule")})  # their rows: round 20, round 28
 
     def test_the_honest_rows_pass(self):
         for step, (kind, _, _) in ROWS.items():
@@ -227,7 +228,7 @@ class Unplanned(Walk):
     def test_every_evidence_that_shows_a_deployment_is_here(self):
         shows = {(s, k) for s, k, ev, _, _ in self.seen if "deployment_id" in str(ev) or "latestDeployment" in str(ev)}
         self.assertEqual({x for x in shows if x not in UNPLANNED}, {
-            ("production-branch-repoint", "images_before"), ("compliance-commission", "commission"), ("baseline", "baseline"), ("new-resources", "adopt"), ("closed-configuration", "staged"), ("closed-configuration", "converge"),
+            ("production-branch-repoint", "images_before"), ("compliance-commission", "commission"), ("schedule-activation", "schedule"), ("baseline", "baseline"), ("new-resources", "adopt"), ("closed-configuration", "staged"), ("closed-configuration", "converge"),
             ("secret-provision", "inventory"), ("secret-commit", "writer_export"), ("compliance-commission", "commission_export"), ("capacity", "capacity")})
 
     def test_readbacks(self):
@@ -329,11 +330,11 @@ class EveryId(Walk):
 INSTANT = {  # kind -> {key of the evidence: where its instant is}; '=' the key is an instant; text in brackets: why it needs none
     "baseline": "captured_at", "adopt": "captured_at", "converge": "captured_at", "inventory": "captured_at", "writer_export": "captured_at", "commission_export": "captured_at",
     "images_before": "captured_at", "decisions": "(typed at this terminal)", "writer_state": "(the writer's own file)", "attest": "(a statement, not a readback)",
-    "repoint": "captured_at", "seo_activation": "captured_at", "schedule": "captured_at", "compliance_guard": "captured_at",
+    "repoint": "captured_at", "seo_activation": "captured_at", "schedule": {"trigger_runs": "?trigger_runs.captured_at", "*": "captured_at"}, "compliance_guard": "captured_at",
     "commission_guard": "captured_at", "crash": "captured_at", "capacity": {"end_state_export": "?end_state_export.captured_at", "*": "measured_at"}, "routing": {"services": "services.*.captured_at", "*": "captured_at"},
     "production_readback": {"services": "services.*.captured_at", "result": "(a statement)", "checked": "(a statement)",
                             "main_merge_commit": "(checked with local git)", "reviewed_head_commit": "(the plan's)"},
-    "staged": {"converged_export": "?converged_export.captured_at", "converged_values": "?converged_values.captured_at",
+    "staged": {"converged_export": "?converged_export.captured_at", "converged_values": "?converged_values.captured_at", "own_start_commands": "?own_start_commands.captured_at",
                "*": "captured_at"},
     "secret_commit": {"services": "services.*.captured_at", "live_variable_names": "live_names_captured_at", "live_names_captured_at": "=", "*": "captured_at"},
     "ledger_switch": {"compliance_variable_names": "compliance_names_captured_at", "compliance_names_captured_at": "=", "*": "captured_at"},

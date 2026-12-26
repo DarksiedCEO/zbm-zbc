@@ -22,7 +22,8 @@ import test_gate5_runner2_round22_proof as proof  # noqa: E402
 # an order to put back; "put nothing back" and "never put" are none
 ORDER = re.compile(r"(?<!never )\b[Pp]ut\b(?! nothing\b)[^.;]{0,90}?\bback\b|\b[Rr]estore\b|(?:exact|original|newer|the) (?:exact )?(?:file|directory|manifest|registry|keychain) back\b|PUT_[A-Z_]*BACK")
 # what may be put back: a setting on Railway or GitHub, never one of the three
-SETTINGS = ("put the source branch back", "Put the path back to the one ledger-switch will set", "put it back as", "Restore recorded URL names", "Restore pre-sitting limit settings", "NO_DECISION_CAN_ALLOW_THIS_CHANGE_PUT_IT_BACK")
+SETTINGS = ("put the source branch back", "Put the path back to the one ledger-switch will set", "put it back as", "Restore recorded URL names", "Put the limits back to the old side of the staged diff", "put source, settings and variables of the touched services back to the old side",
+            "Then put everything back to the old side of the kept staged diff", "put the same things back and compare", "ntil you put them back", "First put back whatever made the crash", "NO_DECISION_CAN_ALLOW_THIS_CHANGE_PUT_IT_BACK")
 
 
 def screen_of(e):

@@ -163,6 +163,8 @@ class Walked(run20.Base):
                     at = stamp(when(ev["committed_at"]) + late)
                     if kind == "staged":
                         svc(ev["converged_export"], name)["latestDeployment"].update(id=str(uuid.uuid4()), at=at)
+                        if name in ev["own_start_commands"]["services"]:  # its page was read too (round 28)
+                            ev["own_start_commands"]["services"][name]["deployment_id"] = svc(ev["converged_export"], name)["latestDeployment"]["id"]
                     else:
                         ev["services"][name].update(deployment_id=str(uuid.uuid4()), deployment_created_at=at)
                     self.assertEqual(self.verify(step, kind, ev, run, now), want, (step, name))

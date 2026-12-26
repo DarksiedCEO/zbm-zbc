@@ -60,6 +60,8 @@ def export_of(ev):
 class Base(r19.Walk):
     def deploy(self, ev, name, deployment):
         svc(export_of(ev), name)["latestDeployment"] = deployment
+        if name in ev.get("own_start_commands", {}).get("services", ()):  # its page was read too (round 28)
+            ev["own_start_commands"]["services"][name]["deployment_id"] = (deployment or {}).get("id")
         return ev
 
     def new(self, at, status="SUCCESS"):
@@ -170,7 +172,7 @@ class EndState(Base):
         ev, run, now = self.at("capacity", "capacity")
         crash = self.at("crash-notification", "crash")[0]
         self.assertEqual((crash["service"], crash["deployment_status"]), ("backup-trigger", "CRASHED"))
-        self.assertIn("Then, after that readback, deploy backup-trigger", " ".join(next(s["actions"] for s in K.sitting_runner.STEPS if s["name"] == "schedule-activation")))
+        self.assertIn("Then, after that readback, press Deploy for these staged changes (round 20): the latest deployment of backup-trigger is the one that crashed", " ".join(next(s["actions"] for s in K.sitting_runner.STEPS if s["name"] == "schedule-activation")))
         self.assertIsNone(self.refusal(ev, run, now))
         self.deploy(ev, "backup-trigger", {"id": crash["deployment_id"], "at": crash["deployment_created_at"], "status": "CRASHED"})
         self.assertEqual(self.refusal(ev, run, now), "NOT_DEPLOYED_SINCE:schedule-activation:backup-trigger")
@@ -336,7 +338,7 @@ FORM = {
     "production_readback": {"services": "images", "result": SCREEN, "checked": SCREEN, "main_merge_commit": "git", "reviewed_head_commit": "git"},
     "adopt": "export", "converge": "export", "inventory": "export", "writer_export": "export", "commission_export": "export", "attest": {"result": SCREEN, "checked": SCREEN, "committed_at": TIME},
     "staged": {**STAGED, "converged_export": "export", "converged_values": "output", "backup_first_due_utc_seconds": SCREEN, "native_health": SCREEN,
-               "control_authentication": SCREEN, "control_health": SCREEN, "alert_delivery_receipt_id": SCREEN},
+               "control_authentication": SCREEN, "control_health": SCREEN, "alert_delivery_receipt_id": SCREEN, "own_start_commands": SCREEN},
     "secret_commit": {**STAGED, "services": "images", "staged_names": SCREEN, "live_variable_names": "export", "live_names_captured_at": TIME},
     "ledger_switch": {**STAGED, "compliance_variable_names": "export", "compliance_names_captured_at": TIME},
     "routing": {**STAGED, "services": "images"},
@@ -344,7 +346,7 @@ FORM = {
     "compliance_guard": GUARD, "commission_guard": {**GUARD, "unrelated_staged_changes": SCREEN, "staged_on_compliance": SCREEN},
     "crash": {"service": SCREEN, "deployment_id": "images", "deployment_created_at": "images", "deployment_status": "export", "crashed_at": TIME,
               "matching_email_received": SCREEN, "captured_at": TIME},
-    "schedule": {"cron": "export", "trigger_launch_enabled": SCREEN, "first_due_utc_seconds": SCREEN, "captured_at": TIME},
+    "schedule": {"cron": "export", "trigger_launch_enabled": SCREEN, "first_due_utc_seconds": SCREEN, "captured_at": TIME, "trigger_runs": SCREEN},
     "capacity": {"measured_at": TIME, "stores": SCREEN, "end_state_export": "export", "portal_health_read_from": SCREEN},
     "commission": "output"}
 

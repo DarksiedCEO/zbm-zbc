@@ -111,6 +111,12 @@ class Production:
         if step == REPOINT:
             for n, row in ev["services"].items():
                 row["before"].update(deployment_id=self.ran[n]["id"], deployment_created_at=self.ran[n]["at"], image_sha256=self.digest(n))
+        if step == "schedule-activation":  # read, then deployed: a second time only the newest deployment is read, while the first readback is young enough; else both once more
+            if again and self.at - dt.datetime.fromisoformat(self.switched["captured_at"].replace("Z", "+00:00")) < dt.timedelta(minutes=20):
+                ev["captured_at"] = self.switched["captured_at"]
+            elif again:
+                return self.file_of_close(step, chain)
+            self.switched = copy.deepcopy(ev)
         if step == "merge":
             ev["main_merge_commit"] = rs.merge_fixture()[3]
         return ev
@@ -249,6 +255,8 @@ class Operator:
             named = [n for n in sorted(self.production.services) if re.search(r"(?<![a-z-])%s(?![a-z-])" % re.escape(n), no)]
             if turn and re.match("NOT_DEPLOYED|DEPLOYMENT_NOT_AFTER|DEPLOYMENT_OLDER|SERVICE_NOT_RUNNING", no):
                 self.production.deploy(*named)
+            elif turn and no == "TRIGGER_NOT_DEPLOYED_AFTER_THE_READBACK":
+                self.production.deploy("backup-trigger")
             elif turn:
                 self.production.wait(minutes=3)
             ev = read_again()

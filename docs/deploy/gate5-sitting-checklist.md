@@ -1855,15 +1855,15 @@ not know before the step, created after the step's begin:
 
 | Shown at | Services |
 |---|---|
-| closed-configuration close (`converged_export`) | all seven services of the phase, also one that is not in `staged_services` [Round 23], with the status Railway shows (Compliance may show CRASHED: it stops at config.load by design here). If Railway deployed nothing for a service because no value of it changed: deploy it once more; no second commit |
+| closed-configuration close (`converged_export`) | all seven services of the phase, also one that is not in `staged_services` [Round 23], with the status Railway shows (Compliance may show CRASHED: it stops at config.load by design here). If Railway deployed nothing for a service because no value of it changed: [Round 28] open its newest deployment first, the begin screen (`about_the_new_deployments`) says when a Redeploy is right and when to contact the coordinator |
 | secret-commit close | those of the four repo services the writer wrote to |
 | routing close | detection, ledger, orchestrator, stripe-gateway |
 | crash-notification close | backup-trigger |
 | capacity close (`end_state_export`) | EVERY service: a deployment created after the last step that changed it [Round 21: after the COMMIT that step's close gave, `committed_at`; schedule-activation: after its readback], and running |
 
-ledger-switch and owner-limits only stage: routing deploys the Ledger, the owner activations the owners. An honest sitting needs no extra
+[Round 28] ledger-switch and owner-limits are committed WITH Deploy: only that brings the owner image and the limits alive. Their closes ask for no deployment: routing shows the Ledger (a Redeploy of the one that ledger-switch made), the owner activations deploy the owners again. An honest sitting needs no extra
 redeploy at the end, if each step that says "deploy" was deployed after its begin. After crash-notification backup-trigger is down:
-schedule-activation tells you to deploy it. If the capacity close names a service: deploy it once more (Redeploy on the row of its newest deployment: it takes today's variables and that deployment's own start command,
+schedule-activation tells you to press Deploy for its staged changes (never Redeploy: that repeats the crash if a start command made it), and its close asks for that deployment (`trigger_runs`). If the capacity close names a service: deploy it once more (Redeploy on the row of its newest deployment: it takes today's variables and that deployment's own start command,
 so look at that command first), look at its health again, take a fresh export, close again. No earlier step is judged again. A redeploy at that point changes none of what they recorded: the
 backup proof is about stored data, the crash email was received, the observer keeps its first due on its volume (to be confirmed
 on Railway). The runner does not check the health of a service redeployed there: that is your look.
@@ -1891,13 +1891,21 @@ back, then deploy backup-trigger.
   deployment: today's variables, but the start command of the deployment it repeats. *Restart*: neither, the same deployment as it was. *Rollback*: the old variables AND the old start command. After a Redeploy or a Rollback the
   settings of the service, and so every export, go on showing the new ones. **The only place that shows what runs is the page of that one deployment: Deployments, View logs, Details, Configuration, Deploy, Start command.**
   So a changed start command comes alive only by Deploy of the staged change, never by Redeploy. For images, limits and the cron on a Redeploy nobody knows it yet: contact the coordinator before you rely on it.
+- [Round 28] **Three closes ask for the start command that really runs**, copied from the page of that one deployment: compliance-commission (`after_the_one_shot`), closed-configuration (`own_start_commands`: coordinator, observer,
+  backup-trigger) and schedule-activation (`trigger_runs`). `START_COMMAND_NOT_THE_PLANS:<service>`: the settings may be right, that deployment is not. Do not press Redeploy, it repeats the same command.
+- [Round 28] **The Ledger's way back at ledger-switch: Railway's Rollback button first** (practice project, line 10: old variables AND old start command at once; its window says the build too, so no new build is expected; an image was
+  not tried). Press Rollback on the recorded legacy deployment, look at the page of the new deployment and that the Ledger answers. The settings go on showing the NEW values until you put them back: do that next, and commit it without
+  deploying (Alt + Deploy), so that a later Deploy does not bring them again. Only if Railway offers no Rollback there: put the same things back and compare, then Deploy.
+- [Round 28] **Any other rollback after a commit: first the variables, then Deploy.** A Redeploy of the old deployment takes the NEW variables: the legacy Ledger would start with PORT 27001 and nobody would reach it. Keep the compared staged
+  diff of closed-configuration, ledger-switch and owner-limits: for a rollback put source, settings and variables of the touched services back to the old side of it. The rollback of the step names
+  them.
 - [Round 28, D11 as Andre approved it on 2026-12-25] **compliance-commission deploys twice.** First Deploy: the one-shot, once. Then stage the start command back to none and press Deploy again: Compliance ends at config.load, that is
   right. Without the second Deploy the newest deployment stays the one-shot, and any later Redeploy or Restart runs it again. The close asks for the second one (`after_the_one_shot`): `COMMISSION_NOTHING_DEPLOYED_AFTER_THE_ONE_SHOT`,
   `COMMISSION_ONE_SHOT_WOULD_RUN_AGAIN` and `COMMISSION_COMPLIANCE_ENDED_ELSEWHERE` say what to do. Later, if anything asks for one more deployment of Compliance, open its newest deployment first: if it shows
   `compliance_commission.py`, do not redeploy and do not restart it, contact the coordinator.
 - [Round 26] **After a commit, until capacity is closed: no rollback, and no deploy or redeploy by hand**, but where the runner or this checklist asks for one, and never of an older
-  deployment. [Round 27] Only a step's own `rollback` orders an older one: those of the repoint, merge, closed-configuration, secret-commit, ledger-switch and crash-notification. There the old image
-  and the old variables are what is wanted. A rollback brings back the old image AND the old variables as a new deployment. Do not commit without deploying (Alt + Deploy, Alt+Shift+Enter), but where a step
+  deployment. [Round 27] Only a step's own `rollback` orders an older one: those of the repoint, merge, secret-commit and, if nothing was changed for the crash, crash-notification: there only the old image
+  is wanted; and ledger-switch, by the button Rollback: there the old variables are wanted too. [Round 28] Every other rollback first puts the variables and settings back, then presses Deploy: next paragraphs. A rollback brings back the old image AND the old variables as a new deployment. Do not commit without deploying (Alt + Deploy, Alt+Shift+Enter), but where a step
   says so. What each button starts: next paragraph.
   **Not seen by the runner:** exports show the settings of a service, not those its process was started with. Of detection, orchestrator, stripe-gateway and backup-trigger nothing in the sitting shows it. No file shows that, so it is asked at the close of every step that orders a commit or a deployment [Round 28: also production-branch-repoint, ledger-switch, owner-limits, crash-notification and schedule-activation], and at capacity.
   [Round 27] It is a question of its own, before the CLOSE question. Only if you know that nothing was done by hand, type the words it asks for. If something was done, or if you do not know, type anything else (not Ctrl-C):
@@ -2002,7 +2010,7 @@ command again. No other step or run can use it. A claim whose step was then clos
 | merge | close `--evidence` | `checked`, `main_merge_commit`, `result`, `reviewed_head_commit`, `services`: detection, ledger, orchestrator, stripe-gateway (`captured_at`, `deployment_commit`, `deployment_created_at`, `deployment_id`, `image_sha256`, `source_branch`, `source_repo`) |
 | new-resources | close `--evidence` | a full export |
 | closed-configuration | begin `--evidence` | a full export |
-| closed-configuration | close `--evidence` | `backup_first_due_utc_seconds`, `captured_at`, `committed_at`, `converged_export` (a full export), `converged_values` (`captured_at`, `roles` (by service: name and value)), `readback_matches_frozen_plan`, `staged_services`, `unrelated_staged_changes` |
+| closed-configuration | close `--evidence` | `backup_first_due_utc_seconds`, `captured_at`, `committed_at`, `converged_export` (a full export), `converged_values` (`captured_at`, `roles` (by service: name and value)), `own_start_commands` (`captured_at`, `services`: backup-trigger, coordinator, observer (`deployment_id`, `start_command`)), `readback_matches_frozen_plan`, `staged_services`, `unrelated_staged_changes` |
 | secret-provision | begin `--evidence` | a full export |
 | secret-commit | begin `--evidence` | `captured_at`, `compliance_deployments` (a list; each row: `deployment_status`, `stopped_at`), `compliance_variable_names`, `railway_config_apply_used` |
 | secret-commit | begin `--production-export` | a full export |
@@ -2020,7 +2028,7 @@ command again. No other step or run can use it. A claim whose step was then clos
 | owner-activation:seo | close `--evidence` | `captured_at`, `committed_at`, `control_authentication`, `native_health`, `readback_matches_frozen_plan`, `seo_capabilities_by_env`, `staged_services`, `unrelated_staged_changes` |
 | control-activation | close `--evidence` | `alert_delivery_receipt_id`, `captured_at`, `committed_at`, `control_authentication`, `control_health`, `readback_matches_frozen_plan`, `staged_services`, `unrelated_staged_changes` |
 | crash-notification | close `--evidence` | `captured_at`, `crashed_at`, `deployment_created_at`, `deployment_id`, `deployment_status`, `matching_email_received`, `service` |
-| schedule-activation | close `--evidence` | `captured_at`, `cron`, `first_due_utc_seconds`, `trigger_launch_enabled` |
+| schedule-activation | close `--evidence` | `captured_at`, `cron`, `first_due_utc_seconds`, `trigger_launch_enabled`, `trigger_runs` (`captured_at`, `deployment_created_at`, `deployment_id`, `start_command`) |
 | backup-proof | close `--evidence` | `checked`, `result` |
 | schedule-removal | close `--evidence` | `checked`, `result` |
 | portal | close `--evidence` | `checked`, `committed_at`, `result` |

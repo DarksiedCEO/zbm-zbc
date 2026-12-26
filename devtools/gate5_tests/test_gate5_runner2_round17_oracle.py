@@ -158,6 +158,9 @@ class NoTestAsksTheCode(unittest.TestCase):
     # Every other use in the suite, by function: here the function IS the subject under test (its answer is compared with
     # literals or with an independently built export). A new use fails until it is added here with its reason.
     SUBJECT = {
+        "test_the_roles_are_those_whose_start_command_the_phase_stages": "compared with literals (runner2_support.ADMIN_COMMANDS)",
+        "test_the_ledgers_rollback_names_every_variable_the_step_sets": "the plan's names, looked for in a text of the runner",
+        "test_the_steps_that_change_more_than_variables_deploy_the_staged_change": "which phases change more than variables; the expectation is a literal",
         "phases": "planfix: literal assertions about gates and operations", "test_repoint_phase_operations": "literals",
         "test_no_auto_deploy_off_assumption_left": "text scan", "test_no_not_deployment_id_anywhere": "text scan",
         "test_other_freeze_guards": "a mutated plan must refuse", "test_owner_image_must_be_a_digest_pinned_reference":

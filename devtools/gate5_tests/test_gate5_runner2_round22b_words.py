@@ -119,7 +119,7 @@ PROGRAMS = {
             "'IMAGE_DIGEST_OF_TWO_SERVICES:' + n + ':' + ','.join(same)",
             "'NOT_DEPLOYED:' + s['service']['name']",
             "'NOT_DEPLOYED_SINCE:' + step + ':' + name",
-            "'READBACK_DEPLOYMENT_ID:' + name",
+            "'READBACK_DEPLOYMENT_ID:' + name", "'START_COMMAND_NOT_THE_PLANS:' + name", "'START_COMMAND_OF_ANOTHER_DEPLOYMENT:' + name",
             "'READBACK_ID_OF_OTHER_SERVICE:' + name + ':' + was[1]",
             "'READBACK_IMAGE_NOT_REPOINT_IMAGE:' + name",
             "'READBACK_NOT_PRODUCTION_' + pt.PRODUCTION_COMMIT + ':' + name",

@@ -377,7 +377,7 @@ HOW=(
  # --- a file that is not in the form
  ('the evidence file does not have the form this step takes. The table "Evidence files, key by key" in the checklist lists its keys, and docs/deploy/gate5-examples holds a right file for each step. '
   'Correct the file from what Railway shows and give the same command again','''READBACK_SCHEMA REPOINT_SCHEMA STAGED_SCHEMA SECRET_COMMIT_SCHEMA CRASH_SCHEMA CAPACITY_SCHEMA CAPACITY_MEASUREMENT_SCHEMA CAPACITY_STORE_MEASUREMENT_SCHEMA
-  CAPACITY_NONNEGATIVE_BYTE_COUNTS_REQUIRED CAPACITY_ALL_FIVE_STORES_REQUIRED COMMISSION_SCHEMA CONVERGE_VALUES_SCHEMA IMAGES_BEFORE_SCHEMA LEDGER_SCHEMA LEDGER_SWITCH_SCHEMA EVIDENCE_MALFORMED
+  CAPACITY_NONNEGATIVE_BYTE_COUNTS_REQUIRED CAPACITY_ALL_FIVE_STORES_REQUIRED COMMISSION_SCHEMA OWN_START_COMMANDS_SCHEMA TRIGGER_RUNS_SCHEMA CONVERGE_VALUES_SCHEMA IMAGES_BEFORE_SCHEMA LEDGER_SCHEMA LEDGER_SWITCH_SCHEMA EVIDENCE_MALFORMED
   EVIDENCE_NOT_AN_OBJECT EVIDENCE_DUPLICATE_KEY EVIDENCE_BAD_CHARACTER EVIDENCE_NON_FINITE_NUMBER EVIDENCE_TOO_MANY_VALUES EVIDENCE_KEY_COLLISION JSON_TOO_DEEP SCHEDULE_SCHEMA'''),
  ('the export is not in the form the runner reads ("Export shape" in the checklist; docs/deploy/gate5-examples/full-export.json is a right one). Make the export again as the checklist says, change '
   'nothing in it by hand, and give the same command with the new file','''BASELINE_SCHEMA BASELINE_VALUE BASELINE_FIELD_MISSING BASELINE_UNKNOWN_KEY BASELINE_MALFORMED BASELINE_BAD_CHARACTER BASELINE_TOO_DEEP BASELINE_DUPLICATE_KEY
@@ -508,6 +508,14 @@ HOW=(
   'deployment has ended at config.load, and give it under after_the_one_shot','COMMISSION_NOTHING_DEPLOYED_AFTER_THE_ONE_SHOT'),
  ('this deployment still runs the one-shot. Do not redeploy or restart Compliance. Look whether the start command in the settings is empty and staged, press Deploy for it and give the new deployment. If it is empty and '
   'nothing is staged, contact the coordinator','COMMISSION_ONE_SHOT_WOULD_RUN_AGAIN'),
+ ('the settings and the export never show which start command really runs. Open the newest deployment of coordinator, observer and backup-trigger, each on its own page (Deployments, View logs, Details, Configuration, Deploy, '
+  'Start command), and add own_start_commands to the file: captured_at and, under services, deployment_id and start_command of each','OWN_START_COMMANDS_NOT_SHOWN'),
+ ('the start command was read from another deployment than the newest one in the export of this file. Open the newest one and copy its id and its start command. If it was deployed after the export, take the export again',
+  'START_COMMAND_OF_ANOTHER_DEPLOYMENT'),
+ ('this deployment does not run the start command of the plan, whatever the settings show. If it was copied wrong, correct the file. Otherwise do not press Redeploy, it would repeat the same command. Look whether the settings show '
+  'the right one and whether the change is staged, press Deploy for it and read the new deployment. If nothing is staged, contact the coordinator','START_COMMAND_NOT_THE_PLANS'),
+ ('cron and launch of backup-trigger are only set, no deployment made after your readback (captured_at) runs them. Press Deploy for the staged changes and give that new deployment under trigger_runs, from its own page. If nothing is '
+  'staged any more: Redeploy on the row of its newest deployment only if its page shows the start command of admin_launcher.py trigger, otherwise contact the coordinator','TRIGGER_NOT_DEPLOYED_AFTER_THE_READBACK'),
  ('Compliance should end at config.load here, because it has no Legal URL yet. Change nothing on Railway and contact the coordinator','COMMISSION_COMPLIANCE_ENDED_ELSEWHERE'),
  ('Compliance still has the start command of the one-shot. Stage it back to none and press Deploy for that change (not Redeploy, not Restart), then read it back and give the same command with a new file','COMMISSION_START_COMMAND_NOT_RESTORED'),
  ('the digest of the log was copied from another place. Copy it from the output of the one-shot and give the same command again','COMMISSION_LOG_DIGEST_IS_ANOTHER_VALUE_OF_THIS_RUN'),

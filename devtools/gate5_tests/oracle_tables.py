@@ -309,8 +309,17 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                              'day after the America/Los_Angeles date of THIS close (D12; the '
                                                              'Nov 22 value is not reused). The staged services must include '
                                                              'every role with a difference in the table (recorded at begin)',
-                                                             'Compare staged diff to the printed diff; separate approval; '
-                                                             'commit; close evidence: the staged readback, the chosen '
+                                                             'Compare staged diff to the printed diff and keep it (its old '
+                                                             'side is what a rollback puts back); separate approval; press '
+                                                             'Deploy for the staged changes: only that brings a start command '
+                                                             'alive, never a Redeploy. Then open the newest deployment of '
+                                                             'coordinator, observer and backup-trigger, each on its own page '
+                                                             '(Deployments, View logs, Details, Configuration, Deploy, Start '
+                                                             'command): it shows what that deployment runs, the settings do '
+                                                             'not',
+                                                             'Close evidence: the staged readback, own_start_commands '
+                                                             '(captured_at and, for each of these three, deployment_id and '
+                                                             'start_command as its own page shows them), the chosen '
                                                              'backup_first_due_utc_seconds (checked and recorded), '
                                                              'converged_export (a fresh export after the commit, compared with '
                                                              'the plan by the one comparison: the PASS note names exactly the '
@@ -319,8 +328,10 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                              'deploy/gate5/converged_values_readback.py after the commit: the '
                                                              "plan's non-secret values, read back)"]}],
                                                  ['rollback',
-                                                  'Discard staged changes; redeploy recorded rollback deployments for touched '
-                                                  'owners.'],
+                                                  'Before the commit: discard the staged changes, nothing else. After it: '
+                                                  'first put source, settings and variables of the touched services back to '
+                                                  'the old side of the kept staged diff, compare, then press Deploy for that. '
+                                                  'Never Redeploy an older deployment instead: it takes the new variables.'],
                                                  ['evidence', 'staged'], ['pre', 'converge'], ['pre_export', None]]},
                                        {'dict': [['name', 'secret-provision'], ['kind', 'writer'],
                                                  ['needs', {'tuple': ['closed-configuration']}],
@@ -442,12 +453,34 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                  ['actions',
                                                   {'tuple': ['After COMMISSIONED_CLOSED: stage the Ledger owner change and the '
                                                              'removal of LEDGER_SERVICE_URL from Compliance; compare against '
-                                                             'frozen plan; separate approval; commit',
+                                                             'frozen plan; keep the staged diff, its old side with the values '
+                                                             'is what a rollback puts back; separate approval; press Deploy '
+                                                             'for the staged changes, never commit without deploying: only '
+                                                             'this Deploy starts the owner image, routing repeats it',
                                                              'Close evidence: staged services exactly ledger and compliance '
                                                              '(captured_at), plus the names-only Compliance variable readback '
                                                              'after the commit with its own compliance_names_captured_at; '
                                                              'LEDGER_SERVICE_URL must be absent']}],
-                                                 ['rollback', 'Redeploy recorded legacy Ledger rollback deployment.'],
+                                                 ['rollback',
+                                                  'First way, the fastest, nothing is built: press Rollback on the recorded '
+                                                  'legacy Ledger deployment (the newest one of before this step). Railway '
+                                                  'starts it with its old variables and its old start command. Then open the '
+                                                  'new deployment on its own page (Deployments, View logs, Details, '
+                                                  'Configuration, Deploy, Start command) and look that the Ledger runs and '
+                                                  'that it answers at its old address. Until you put them back, the settings '
+                                                  'go on showing the new values, and any Deploy or Redeploy would start the '
+                                                  'Ledger with PORT 27001. Then put everything back to the old side of the '
+                                                  'kept staged diff. Ledger variables: PORT, RAILWAY_RUN_UID and '
+                                                  'LEDGER_LOG_PATH to their old values, and remove every BACKUP_ variable of '
+                                                  'this step (LEDGER_CALLERS and LEDGER_BIND_ADDR stay). Ledger source: '
+                                                  'DarksiedCEO/zbm-zbc, branch production; its old restart policy, draining '
+                                                  'and overlap. Compliance: LEDGER_SERVICE_URL as before. Compare, then commit '
+                                                  'that without deploying (Alt + Deploy): the right Ledger runs already. '
+                                                  'Second way: Only if Railway offers no Rollback for that deployment, put the '
+                                                  'same things back and compare, then press Deploy; that can build anew, so '
+                                                  'read back production@569b029, the volume at /data and a healthy Ledger. '
+                                                  'Never Redeploy the legacy deployment: it would take the new variables. If '
+                                                  'neither way works: nothing else, contact the coordinator.'],
                                                  ['evidence', 'ledger_switch'], ['pre', None], ['pre_export', None]]},
                                        {'dict': [['name', 'routing'], ['kind', 'operator'],
                                                  ['needs', {'tuple': ['ledger-switch']}],
@@ -460,6 +493,11 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                              'back repo DarksiedCEO/zbm-zbc, branch production, deployment '
                                                              'commit 569b02960dc0d2eb6b6901c6ab4cb2e43f8d161a and the image '
                                                              'digest recorded at the repoint (D07)',
+                                                             'Then the Ledger, which this step changes nothing on: open its '
+                                                             'newest deployment. It must be the one that the Deploy of '
+                                                             'ledger-switch made, with the owner image; then press Redeploy on '
+                                                             'that row. If it is an older one, press nothing: it would start '
+                                                             'the legacy Ledger with PORT 27001; contact the coordinator',
                                                              'Read back the Ledger: image-sourced, digest equal to the owner '
                                                              'image the ledger-switch phase set',
                                                              'All four deployments are new: created after this begin '
@@ -474,65 +512,75 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                   {'tuple': ['Stage approved limits on ledger, legal, finance, seo; the '
                                                              'operator reads back effective byte limits (not checked by the '
                                                              'runner: close evidence is the staged-services readback only); '
-                                                             'approve; commit; no deployment is needed here: each owner is '
-                                                             'deployed at its activation']}],
+                                                             'approve; press Deploy for the staged limits, never commit '
+                                                             'without deploying: nobody knows whether a later Redeploy brings '
+                                                             'limits']}],
                                                  ['rollback',
-                                                  'Restore pre-sitting limit settings (recorded at baseline as UNKNOWN unless '
-                                                  'exposed).'],
+                                                  'Put the limits back to the old side of the staged diff (recorded at '
+                                                  'baseline as UNKNOWN unless exposed), then press Deploy for that.'],
                                                  ['evidence', 'staged'], ['pre', None], ['pre_export', None]]},
                                        {'dict': [['name', 'owner-activation:ledger'], ['kind', 'operator'],
                                                  ['needs', {'tuple': ['owner-limits']}],
                                                  ['actions',
-                                                  {'tuple': ['Set BACKUP_LAUNCH_ENABLED=1 on ledger; deploy; native health and '
-                                                             'control authentication pass before next owner',
+                                                  {'tuple': ['Stage BACKUP_LAUNCH_ENABLED=1 on ledger; press Deploy for it '
+                                                             '(not Redeploy); native health and control authentication pass '
+                                                             'before next owner',
                                                              'Close evidence: staged service ledger only, plus native_health '
                                                              '"healthy" and control_authentication "PASS"']}],
                                                  ['rollback',
-                                                  'Set BACKUP_LAUNCH_ENABLED=0 on ledger; redeploy; stop activation order.'],
+                                                  'Stage BACKUP_LAUNCH_ENABLED=0 on ledger, press Deploy for it; stop '
+                                                  'activation order.'],
                                                  ['evidence', 'staged'], ['pre', None], ['pre_export', None]]},
                                        {'dict': [['name', 'owner-activation:legal'], ['kind', 'operator'],
                                                  ['needs', {'tuple': ['owner-activation:ledger']}],
                                                  ['actions',
-                                                  {'tuple': ['Set BACKUP_LAUNCH_ENABLED=1 on legal; deploy; native health and '
-                                                             'control authentication pass before next owner',
+                                                  {'tuple': ['Stage BACKUP_LAUNCH_ENABLED=1 on legal; press Deploy for it (not '
+                                                             'Redeploy); native health and control authentication pass before '
+                                                             'next owner',
                                                              'Close evidence: staged service legal only, plus native_health '
                                                              '"healthy" and control_authentication "PASS"']}],
                                                  ['rollback',
-                                                  'Set BACKUP_LAUNCH_ENABLED=0 on legal; redeploy; stop activation order.'],
+                                                  'Stage BACKUP_LAUNCH_ENABLED=0 on legal, press Deploy for it; stop '
+                                                  'activation order.'],
                                                  ['evidence', 'staged'], ['pre', None], ['pre_export', None]]},
                                        {'dict': [['name', 'owner-activation:compliance'], ['kind', 'operator'],
                                                  ['needs', {'tuple': ['owner-activation:legal']}],
                                                  ['actions',
-                                                  {'tuple': ['Set BACKUP_LAUNCH_ENABLED=1 on compliance; deploy; native health '
-                                                             'and control authentication pass before next owner',
+                                                  {'tuple': ['Stage BACKUP_LAUNCH_ENABLED=1 on compliance; press Deploy for it '
+                                                             '(not Redeploy); native health and control authentication pass '
+                                                             'before next owner',
                                                              'Close evidence: staged service compliance only, plus '
                                                              'native_health "healthy" and control_authentication "PASS"']}],
                                                  ['rollback',
-                                                  'Set BACKUP_LAUNCH_ENABLED=0 on compliance; redeploy; stop activation '
-                                                  'order.'],
+                                                  'Stage BACKUP_LAUNCH_ENABLED=0 on compliance, press Deploy for it; stop '
+                                                  'activation order.'],
                                                  ['evidence', 'staged'], ['pre', None], ['pre_export', None]]},
                                        {'dict': [['name', 'owner-activation:finance'], ['kind', 'operator'],
                                                  ['needs', {'tuple': ['owner-activation:compliance']}],
                                                  ['actions',
-                                                  {'tuple': ['Set BACKUP_LAUNCH_ENABLED=1 on finance; deploy; native health '
-                                                             'and control authentication pass before next owner',
+                                                  {'tuple': ['Stage BACKUP_LAUNCH_ENABLED=1 on finance; press Deploy for it '
+                                                             '(not Redeploy); native health and control authentication pass '
+                                                             'before next owner',
                                                              'Close evidence: staged service finance only, plus native_health '
                                                              '"healthy" and control_authentication "PASS"']}],
                                                  ['rollback',
-                                                  'Set BACKUP_LAUNCH_ENABLED=0 on finance; redeploy; stop activation order.'],
+                                                  'Stage BACKUP_LAUNCH_ENABLED=0 on finance, press Deploy for it; stop '
+                                                  'activation order.'],
                                                  ['evidence', 'staged'], ['pre', None], ['pre_export', None]]},
                                        {'dict': [['name', 'owner-activation:seo'], ['kind', 'operator'],
                                                  ['needs', {'tuple': ['owner-activation:finance']}],
                                                  ['actions',
-                                                  {'tuple': ['Set BACKUP_LAUNCH_ENABLED=1 on seo; deploy; native health and '
-                                                             'control authentication pass before next owner',
+                                                  {'tuple': ['Stage BACKUP_LAUNCH_ENABLED=1 on seo; press Deploy for it (not '
+                                                             'Redeploy); native health and control authentication pass before '
+                                                             'next owner',
                                                              'Close evidence: staged service seo only, plus native_health '
                                                              '"healthy" and control_authentication "PASS"',
                                                              'D16: authenticated /seo/v1/status '
                                                              'kill_switches.capabilities_by_env includes audit, fetch, render, '
                                                              'ai_probe']}],
                                                  ['rollback',
-                                                  'Set BACKUP_LAUNCH_ENABLED=0 on seo; redeploy; stop activation order.'],
+                                                  'Stage BACKUP_LAUNCH_ENABLED=0 on seo, press Deploy for it; stop activation '
+                                                  'order.'],
                                                  ['evidence', 'seo_activation'], ['pre', None], ['pre_export', None]]},
                                        {'dict': [['name', 'control-activation'], ['kind', 'operator'],
                                                  ['needs', {'tuple': ['owner-activation:seo']}],
@@ -549,7 +597,9 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                              'Close evidence: staged coordinator and observer, control_health '
                                                              '"healthy", control_authentication "PASS", '
                                                              'alert_delivery_receipt_id of the delivered test alert']}],
-                                                 ['rollback', 'Disable observer alerts and coordinator launch; redeploy.'],
+                                                 ['rollback',
+                                                  'Stage observer alerts and coordinator launch off, then press Deploy for '
+                                                  'that.'],
                                                  ['evidence', 'staged'], ['pre', None], ['pre_export', None]]},
                                        {'dict': [['name', 'crash-notification'], ['kind', 'operator'],
                                                  ['needs', {'tuple': ['control-activation']}],
@@ -562,22 +612,34 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                              'begin, round 19: the crash is made with a new deployment), '
                                                              'deployment_status CRASHED, crashed_at and captured_at (both '
                                                              'after this begin), matching_email_received']}],
-                                                 ['rollback', 'Redeploy the recorded healthy deployment of the crash target.'],
+                                                 ['rollback',
+                                                  'First put back whatever made the crash (variable, start command or image), '
+                                                  'then press Deploy for that. Only if nothing on the service was changed for '
+                                                  'the crash: Redeploy its recorded healthy deployment.'],
                                                  ['evidence', 'crash'], ['pre', None], ['pre_export', None]]},
                                        {'dict': [['name', 'schedule-activation'], ['kind', 'operator'],
                                                  ['needs', {'tuple': ['crash-notification']}],
                                                  ['actions',
-                                                  {'tuple': ['Set trigger launch, cron 0 11 * * *; read back trigger launch, '
-                                                             'cron and the observer first due; first due must equal the value '
-                                                             'recorded at closed-configuration (D12: 11:00 UTC on the day '
-                                                             'after the America/Los_Angeles date of that close); captured_at = '
-                                                             'the instant of this readback',
-                                                             'Then, after that readback, deploy backup-trigger (round 20): its '
-                                                             'latest deployment is the one that crashed at the step before; '
-                                                             'the end state must show a deployment created after captured_at '
-                                                             '(round 21)']}],
+                                                  {'tuple': ['First put back whatever made the crash of the step before. Stage '
+                                                             'trigger launch and cron 0 11 * * * and do not deploy yet; read '
+                                                             'back trigger launch, cron and the observer first due; first due '
+                                                             'must equal the value recorded at closed-configuration (D12: '
+                                                             '11:00 UTC on the day after the America/Los_Angeles date of that '
+                                                             'close); captured_at = the instant of this readback',
+                                                             'Then, after that readback, press Deploy for these staged changes '
+                                                             '(round 20): the latest deployment of backup-trigger is the one '
+                                                             'that crashed, and a Redeploy would repeat the start command of '
+                                                             'the crash. The end state must show a deployment created after '
+                                                             'captured_at (round 21)',
+                                                             'Close evidence: the readback, and trigger_runs: that new '
+                                                             'deployment on its own page (Deployments, View logs, Details, '
+                                                             'Configuration, Deploy, Start command): deployment_id, '
+                                                             'deployment_created_at (after captured_at), start_command as the '
+                                                             'page shows it, captured_at']}],
                                                  ['rollback',
-                                                  'Clear trigger cron and set BACKUP_LAUNCH_ENABLED=0 on backup-trigger.'],
+                                                  'Stage the trigger cron cleared and BACKUP_LAUNCH_ENABLED=0 on '
+                                                  'backup-trigger, then press Deploy for that: without it the running trigger '
+                                                  'keeps both.'],
                                                  ['evidence', 'schedule'], ['pre', None], ['pre_export', None]]},
                                        {'dict': [['name', 'backup-proof'], ['kind', 'operator'],
                                                  ['needs', {'tuple': ['schedule-activation']}],
@@ -833,8 +895,17 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                                 'close (D12; the Nov 22 value is not reused). The staged '
                                                                 'services must include every role with a difference in the '
                                                                 'table (recorded at begin)',
-                                                                'Compare staged diff to the printed diff; separate approval; '
-                                                                'commit; close evidence: the staged readback, the chosen '
+                                                                'Compare staged diff to the printed diff and keep it (its old '
+                                                                'side is what a rollback puts back); separate approval; press '
+                                                                'Deploy for the staged changes: only that brings a start '
+                                                                'command alive, never a Redeploy. Then open the newest '
+                                                                'deployment of coordinator, observer and backup-trigger, each '
+                                                                'on its own page (Deployments, View logs, Details, '
+                                                                'Configuration, Deploy, Start command): it shows what that '
+                                                                'deployment runs, the settings do not',
+                                                                'Close evidence: the staged readback, own_start_commands '
+                                                                '(captured_at and, for each of these three, deployment_id and '
+                                                                'start_command as its own page shows them), the chosen '
                                                                 'backup_first_due_utc_seconds (checked and recorded), '
                                                                 'converged_export (a fresh export after the commit, compared '
                                                                 'with the plan by the one comparison: the PASS note names '
@@ -843,8 +914,11 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                                 'deploy/gate5/converged_values_readback.py after the commit: '
                                                                 "the plan's non-secret values, read back)"]}],
                                                     ['rollback',
-                                                     'Discard staged changes; redeploy recorded rollback deployments for '
-                                                     'touched owners.'],
+                                                     'Before the commit: discard the staged changes, nothing else. After it: '
+                                                     'first put source, settings and variables of the touched services back to '
+                                                     'the old side of the kept staged diff, compare, then press Deploy for '
+                                                     'that. Never Redeploy an older deployment instead: it takes the new '
+                                                     'variables.'],
                                                     ['evidence', 'staged'], ['pre', 'converge'], ['pre_export', None]]}],
                                          ['secret-provision',
                                           {'dict': [['name', 'secret-provision'], ['kind', 'writer'],
@@ -975,13 +1049,37 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                     ['actions',
                                                      {'tuple': ['After COMMISSIONED_CLOSED: stage the Ledger owner change and '
                                                                 'the removal of LEDGER_SERVICE_URL from Compliance; compare '
-                                                                'against frozen plan; separate approval; commit',
+                                                                'against frozen plan; keep the staged diff, its old side with '
+                                                                'the values is what a rollback puts back; separate approval; '
+                                                                'press Deploy for the staged changes, never commit without '
+                                                                'deploying: only this Deploy starts the owner image, routing '
+                                                                'repeats it',
                                                                 'Close evidence: staged services exactly ledger and compliance '
                                                                 '(captured_at), plus the names-only Compliance variable '
                                                                 'readback after the commit with its own '
                                                                 'compliance_names_captured_at; LEDGER_SERVICE_URL must be '
                                                                 'absent']}],
-                                                    ['rollback', 'Redeploy recorded legacy Ledger rollback deployment.'],
+                                                    ['rollback',
+                                                     'First way, the fastest, nothing is built: press Rollback on the recorded '
+                                                     'legacy Ledger deployment (the newest one of before this step). Railway '
+                                                     'starts it with its old variables and its old start command. Then open '
+                                                     'the new deployment on its own page (Deployments, View logs, Details, '
+                                                     'Configuration, Deploy, Start command) and look that the Ledger runs and '
+                                                     'that it answers at its old address. Until you put them back, the '
+                                                     'settings go on showing the new values, and any Deploy or Redeploy would '
+                                                     'start the Ledger with PORT 27001. Then put everything back to the old '
+                                                     'side of the kept staged diff. Ledger variables: PORT, RAILWAY_RUN_UID '
+                                                     'and LEDGER_LOG_PATH to their old values, and remove every BACKUP_ '
+                                                     'variable of this step (LEDGER_CALLERS and LEDGER_BIND_ADDR stay). Ledger '
+                                                     'source: DarksiedCEO/zbm-zbc, branch production; its old restart policy, '
+                                                     'draining and overlap. Compliance: LEDGER_SERVICE_URL as before. Compare, '
+                                                     'then commit that without deploying (Alt + Deploy): the right Ledger runs '
+                                                     'already. Second way: Only if Railway offers no Rollback for that '
+                                                     'deployment, put the same things back and compare, then press Deploy; '
+                                                     'that can build anew, so read back production@569b029, the volume at '
+                                                     '/data and a healthy Ledger. Never Redeploy the legacy deployment: it '
+                                                     'would take the new variables. If neither way works: nothing else, '
+                                                     'contact the coordinator.'],
                                                     ['evidence', 'ledger_switch'], ['pre', None], ['pre_export', None]]}],
                                          ['routing',
                                           {'dict': [['name', 'routing'], ['kind', 'operator'],
@@ -995,6 +1093,12 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                                 'back repo DarksiedCEO/zbm-zbc, branch production, deployment '
                                                                 'commit 569b02960dc0d2eb6b6901c6ab4cb2e43f8d161a and the image '
                                                                 'digest recorded at the repoint (D07)',
+                                                                'Then the Ledger, which this step changes nothing on: open its '
+                                                                'newest deployment. It must be the one that the Deploy of '
+                                                                'ledger-switch made, with the owner image; then press Redeploy '
+                                                                'on that row. If it is an older one, press nothing: it would '
+                                                                'start the legacy Ledger with PORT 27001; contact the '
+                                                                'coordinator',
                                                                 'Read back the Ledger: image-sourced, digest equal to the '
                                                                 'owner image the ledger-switch phase set',
                                                                 'All four deployments are new: created after this begin '
@@ -1010,71 +1114,80 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                      {'tuple': ['Stage approved limits on ledger, legal, finance, seo; the '
                                                                 'operator reads back effective byte limits (not checked by the '
                                                                 'runner: close evidence is the staged-services readback only); '
-                                                                'approve; commit; no deployment is needed here: each owner is '
-                                                                'deployed at its activation']}],
+                                                                'approve; press Deploy for the staged limits, never commit '
+                                                                'without deploying: nobody knows whether a later Redeploy '
+                                                                'brings limits']}],
                                                     ['rollback',
-                                                     'Restore pre-sitting limit settings (recorded at baseline as UNKNOWN '
-                                                     'unless exposed).'],
+                                                     'Put the limits back to the old side of the staged diff (recorded at '
+                                                     'baseline as UNKNOWN unless exposed), then press Deploy for that.'],
                                                     ['evidence', 'staged'], ['pre', None], ['pre_export', None]]}],
                                          ['owner-activation:ledger',
                                           {'dict': [['name', 'owner-activation:ledger'], ['kind', 'operator'],
                                                     ['needs', {'tuple': ['owner-limits']}],
                                                     ['actions',
-                                                     {'tuple': ['Set BACKUP_LAUNCH_ENABLED=1 on ledger; deploy; native health '
-                                                                'and control authentication pass before next owner',
+                                                     {'tuple': ['Stage BACKUP_LAUNCH_ENABLED=1 on ledger; press Deploy for it '
+                                                                '(not Redeploy); native health and control authentication pass '
+                                                                'before next owner',
                                                                 'Close evidence: staged service ledger only, plus '
                                                                 'native_health "healthy" and control_authentication "PASS"']}],
                                                     ['rollback',
-                                                     'Set BACKUP_LAUNCH_ENABLED=0 on ledger; redeploy; stop activation order.'],
+                                                     'Stage BACKUP_LAUNCH_ENABLED=0 on ledger, press Deploy for it; stop '
+                                                     'activation order.'],
                                                     ['evidence', 'staged'], ['pre', None], ['pre_export', None]]}],
                                          ['owner-activation:legal',
                                           {'dict': [['name', 'owner-activation:legal'], ['kind', 'operator'],
                                                     ['needs', {'tuple': ['owner-activation:ledger']}],
                                                     ['actions',
-                                                     {'tuple': ['Set BACKUP_LAUNCH_ENABLED=1 on legal; deploy; native health '
-                                                                'and control authentication pass before next owner',
+                                                     {'tuple': ['Stage BACKUP_LAUNCH_ENABLED=1 on legal; press Deploy for it '
+                                                                '(not Redeploy); native health and control authentication pass '
+                                                                'before next owner',
                                                                 'Close evidence: staged service legal only, plus native_health '
                                                                 '"healthy" and control_authentication "PASS"']}],
                                                     ['rollback',
-                                                     'Set BACKUP_LAUNCH_ENABLED=0 on legal; redeploy; stop activation order.'],
+                                                     'Stage BACKUP_LAUNCH_ENABLED=0 on legal, press Deploy for it; stop '
+                                                     'activation order.'],
                                                     ['evidence', 'staged'], ['pre', None], ['pre_export', None]]}],
                                          ['owner-activation:compliance',
                                           {'dict': [['name', 'owner-activation:compliance'], ['kind', 'operator'],
                                                     ['needs', {'tuple': ['owner-activation:legal']}],
                                                     ['actions',
-                                                     {'tuple': ['Set BACKUP_LAUNCH_ENABLED=1 on compliance; deploy; native '
-                                                                'health and control authentication pass before next owner',
+                                                     {'tuple': ['Stage BACKUP_LAUNCH_ENABLED=1 on compliance; press Deploy for '
+                                                                'it (not Redeploy); native health and control authentication '
+                                                                'pass before next owner',
                                                                 'Close evidence: staged service compliance only, plus '
                                                                 'native_health "healthy" and control_authentication "PASS"']}],
                                                     ['rollback',
-                                                     'Set BACKUP_LAUNCH_ENABLED=0 on compliance; redeploy; stop activation '
-                                                     'order.'],
+                                                     'Stage BACKUP_LAUNCH_ENABLED=0 on compliance, press Deploy for it; stop '
+                                                     'activation order.'],
                                                     ['evidence', 'staged'], ['pre', None], ['pre_export', None]]}],
                                          ['owner-activation:finance',
                                           {'dict': [['name', 'owner-activation:finance'], ['kind', 'operator'],
                                                     ['needs', {'tuple': ['owner-activation:compliance']}],
                                                     ['actions',
-                                                     {'tuple': ['Set BACKUP_LAUNCH_ENABLED=1 on finance; deploy; native health '
-                                                                'and control authentication pass before next owner',
+                                                     {'tuple': ['Stage BACKUP_LAUNCH_ENABLED=1 on finance; press Deploy for it '
+                                                                '(not Redeploy); native health and control authentication pass '
+                                                                'before next owner',
                                                                 'Close evidence: staged service finance only, plus '
                                                                 'native_health "healthy" and control_authentication "PASS"']}],
                                                     ['rollback',
-                                                     'Set BACKUP_LAUNCH_ENABLED=0 on finance; redeploy; stop activation '
-                                                     'order.'],
+                                                     'Stage BACKUP_LAUNCH_ENABLED=0 on finance, press Deploy for it; stop '
+                                                     'activation order.'],
                                                     ['evidence', 'staged'], ['pre', None], ['pre_export', None]]}],
                                          ['owner-activation:seo',
                                           {'dict': [['name', 'owner-activation:seo'], ['kind', 'operator'],
                                                     ['needs', {'tuple': ['owner-activation:finance']}],
                                                     ['actions',
-                                                     {'tuple': ['Set BACKUP_LAUNCH_ENABLED=1 on seo; deploy; native health and '
-                                                                'control authentication pass before next owner',
+                                                     {'tuple': ['Stage BACKUP_LAUNCH_ENABLED=1 on seo; press Deploy for it '
+                                                                '(not Redeploy); native health and control authentication pass '
+                                                                'before next owner',
                                                                 'Close evidence: staged service seo only, plus native_health '
                                                                 '"healthy" and control_authentication "PASS"',
                                                                 'D16: authenticated /seo/v1/status '
                                                                 'kill_switches.capabilities_by_env includes audit, fetch, '
                                                                 'render, ai_probe']}],
                                                     ['rollback',
-                                                     'Set BACKUP_LAUNCH_ENABLED=0 on seo; redeploy; stop activation order.'],
+                                                     'Stage BACKUP_LAUNCH_ENABLED=0 on seo, press Deploy for it; stop '
+                                                     'activation order.'],
                                                     ['evidence', 'seo_activation'], ['pre', None], ['pre_export', None]]}],
                                          ['control-activation',
                                           {'dict': [['name', 'control-activation'], ['kind', 'operator'],
@@ -1092,7 +1205,9 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                                 'Close evidence: staged coordinator and observer, '
                                                                 'control_health "healthy", control_authentication "PASS", '
                                                                 'alert_delivery_receipt_id of the delivered test alert']}],
-                                                    ['rollback', 'Disable observer alerts and coordinator launch; redeploy.'],
+                                                    ['rollback',
+                                                     'Stage observer alerts and coordinator launch off, then press Deploy for '
+                                                     'that.'],
                                                     ['evidence', 'staged'], ['pre', None], ['pre_export', None]]}],
                                          ['crash-notification',
                                           {'dict': [['name', 'crash-notification'], ['kind', 'operator'],
@@ -1108,23 +1223,35 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                                 'captured_at (both after this begin), '
                                                                 'matching_email_received']}],
                                                     ['rollback',
-                                                     'Redeploy the recorded healthy deployment of the crash target.'],
+                                                     'First put back whatever made the crash (variable, start command or '
+                                                     'image), then press Deploy for that. Only if nothing on the service was '
+                                                     'changed for the crash: Redeploy its recorded healthy deployment.'],
                                                     ['evidence', 'crash'], ['pre', None], ['pre_export', None]]}],
                                          ['schedule-activation',
                                           {'dict': [['name', 'schedule-activation'], ['kind', 'operator'],
                                                     ['needs', {'tuple': ['crash-notification']}],
                                                     ['actions',
-                                                     {'tuple': ['Set trigger launch, cron 0 11 * * *; read back trigger '
-                                                                'launch, cron and the observer first due; first due must equal '
-                                                                'the value recorded at closed-configuration (D12: 11:00 UTC on '
-                                                                'the day after the America/Los_Angeles date of that close); '
-                                                                'captured_at = the instant of this readback',
-                                                                'Then, after that readback, deploy backup-trigger (round 20): '
-                                                                'its latest deployment is the one that crashed at the step '
-                                                                'before; the end state must show a deployment created after '
-                                                                'captured_at (round 21)']}],
+                                                     {'tuple': ['First put back whatever made the crash of the step before. '
+                                                                'Stage trigger launch and cron 0 11 * * * and do not deploy '
+                                                                'yet; read back trigger launch, cron and the observer first '
+                                                                'due; first due must equal the value recorded at '
+                                                                'closed-configuration (D12: 11:00 UTC on the day after the '
+                                                                'America/Los_Angeles date of that close); captured_at = the '
+                                                                'instant of this readback',
+                                                                'Then, after that readback, press Deploy for these staged '
+                                                                'changes (round 20): the latest deployment of backup-trigger '
+                                                                'is the one that crashed, and a Redeploy would repeat the '
+                                                                'start command of the crash. The end state must show a '
+                                                                'deployment created after captured_at (round 21)',
+                                                                'Close evidence: the readback, and trigger_runs: that new '
+                                                                'deployment on its own page (Deployments, View logs, Details, '
+                                                                'Configuration, Deploy, Start command): deployment_id, '
+                                                                'deployment_created_at (after captured_at), start_command as '
+                                                                'the page shows it, captured_at']}],
                                                     ['rollback',
-                                                     'Clear trigger cron and set BACKUP_LAUNCH_ENABLED=0 on backup-trigger.'],
+                                                     'Stage the trigger cron cleared and BACKUP_LAUNCH_ENABLED=0 on '
+                                                     'backup-trigger, then press Deploy for that: without it the running '
+                                                     'trigger keeps both.'],
                                                     ['evidence', 'schedule'], ['pre', None], ['pre_export', None]]}],
                                          ['backup-proof',
                                           {'dict': [['name', 'backup-proof'], ['kind', 'operator'],
@@ -1507,7 +1634,8 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                                       {'tuple': ['receipt', 'alert_delivery_receipt_id']}]}],
                                                           ['when', 'step'],
                                                           ['fields',
-                                                           {'tuple': ['captured_at', '?converged_values.captured_at',
+                                                           {'tuple': ['captured_at', '?own_start_commands.captured_at',
+                                                                      '?converged_values.captured_at',
                                                                       '?converged_export.captured_at']}],
                                                           ['code', 'STAGED'],
                                                           ['source',
@@ -1565,8 +1693,10 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                            'that the matching email arrived; the runner checks the target, the '
                                                            'new deployment id and the times only']]}],
                                                 ['schedule',
-                                                 {'row': [['ids', {'tuple': []}], ['when', 'step'],
-                                                          ['fields', {'tuple': ['captured_at']}], ['code', 'SCHEDULE'],
+                                                 {'row': [['ids', {'tuple': [{'tuple': ['trigger', 'trigger_runs']}]}],
+                                                          ['when', 'step'],
+                                                          ['fields', {'tuple': ['captured_at', '?trigger_runs.captured_at']}],
+                                                          ['code', 'SCHEDULE'],
                                                           ['source',
                                                            "source: the operator's readback; the runner checks its form, "
                                                            'names, flags and capture time, it does not read Railway itself']]}],
@@ -1687,6 +1817,14 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                    'start_command']},
                     'NEVER_AGAIN': 'do not redeploy and do not restart Compliance while its newest deployment is the one-shot: '
                                    'it would run again',
+                    'SCHEDULE_KEYS': {'set': ['captured_at', 'cron', 'first_due_utc_seconds', 'trigger_launch_enabled']},
+                    'TRIGGER_RUNS': {'set': ['captured_at', 'deployment_created_at', 'deployment_id', 'start_command']},
+                    'ADMIN_ROLES': {'dict': [['coordinator',
+                                              '/opt/venv/bin/python -I -B /opt/zbm-maintenance/admin_launcher.py coordinator'],
+                                             ['observer',
+                                              '/opt/venv/bin/python -I -B /opt/zbm-maintenance/admin_launcher.py observer'],
+                                             ['backup-trigger',
+                                              '/opt/venv/bin/python -I -B /opt/zbm-maintenance/admin_launcher.py trigger']]},
                     'ATTEST_STEPS': {'tuple': ['merge', 'backup-proof', 'schedule-removal', 'portal', 'admission']},
                     'MERGE_BASE_COMMIT': '87e98a58580932eef882660318f4117dfe7c4569',
                     'COMMIT': {'re': '[0-9a-f]{40}', 'flags': 32},
@@ -1947,8 +2085,15 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                 ['admission', {'tuple': ['measured_at', 'stores']}]]},
                     'ALL_NEW': 'each of these must show, in converged_export, a deployment made after your commit, also one '
                                'that you do not list in staged_services. Railway may deploy nothing for a service whose values '
-                               'did not change: then deploy it once more yourself; no second commit. Compliance stops at '
-                               'config.load by design: its new deployment may be CRASHED',
+                               'did not change. Then open its newest deployment (Deployments, View logs, Details, '
+                               'Configuration, Deploy, Start command): a Redeploy repeats the start command that this page '
+                               'shows, and nobody knows whether it brings a new image or new limits. coordinator, observer and '
+                               'backup-trigger: never Redeploy a deployment that does not show their start command of the '
+                               'table. If it is missing there, or if there is no deployment at all: contact the coordinator, '
+                               'he says which staged change you press Deploy for. Any other service: Redeploy on the row of '
+                               'its newest deployment, no second commit, if that one has the image of the table; otherwise '
+                               'contact the coordinator too. Compliance stops at config.load by design: its new deployment may '
+                               'be CRASHED',
                     'BINDING_LIMIT': 2000000,
                     'CUSTODY_STEP': 'production-branch-repoint',
                     'REHEARSAL_PAUSE': {'seconds': 62.0},

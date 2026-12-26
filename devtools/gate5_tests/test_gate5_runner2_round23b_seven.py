@@ -46,7 +46,7 @@ class AllSeven(Base):
         self.assertIsNone(self.begin(CLOSED, files))
         screen = json.loads(self.screen[self.screen.index("{\n"):self.screen.index("\n}\n") + 2])
         self.assertEqual(screen["the_close_wants_a_new_deployment_of"], SEVEN)
-        for words in ("no second commit", "may be CRASHED", "deploy it once more"):
+        for words in ("no second commit", "may be CRASHED", "a Redeploy repeats the start command that this page shows", "contact the coordinator, he says which staged change you press Deploy for"):
             self.assertIn(words, screen["about_the_new_deployments"])
         must = json.loads(sorted(self.run.glob("rec-*.json"))[-1].read_text())["facts"]["converge_roles"]
         self.assertLess(set(must), set(SEVEN))

@@ -171,7 +171,10 @@ class TestsDoNotAskTheCode(unittest.TestCase):
             test_screen_is_framed_exact_and_within_100_columns test_the_cli_path_lists_every_prompt_first_and_execute_is_silent
             test_a_change_on_an_unwritten_service_is_caught_at_the_end test_plan_and_check_entry_refuse_the_same_ledger_maps
             test_recorded_roles_equal_the_independent_ones test_the_allowed_differences_are_exactly_the_frozen_operations
-            test_the_clock_and_the_order_of_the_records test_writer_timeout_is_the_computed_budget""",
+            test_the_clock_and_the_order_of_the_records test_writer_timeout_is_the_computed_budget
+            test_the_roles_are_those_whose_start_command_the_phase_stages test_the_ledgers_rollback_names_every_variable_the_step_sets test_a_rollback_puts_back_first_and_deploys_then
+            test_the_ledgers_way_back_is_railways_rollback_first test_the_button_is_ordered_nowhere_else
+            test_every_order_that_says_redeploy_is_known test_the_steps_that_change_more_than_variables_deploy_the_staged_change""",
         "round 23: what each process said is compared with what stands on the disk afterwards; the literals are beside it": """
             test_all_at_once test_two_runs_with_the_same_evidence""",
         "the evidence identity (as above), held in a variable": """

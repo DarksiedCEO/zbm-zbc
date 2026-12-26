@@ -1383,8 +1383,36 @@ def with_converge_evidence(argv, frozen_path, write):
             ev = {**ev, "committed_at": stamp(0)}
             if argv[1] == "compliance-commission" and "passes" in ev:  # round 28 (D11): the deployment that empties the start command
                 ev = {"after_the_one_shot": {"deployment_id": deployment_id(), "deployment_created_at": stamp(1), "start_command": None, "log_ends_at": "config.load", "captured_at": captured_at()}, **ev}
+            if argv[1] == "closed-configuration" and "converged_export" in ev and "own_start_commands" not in ev:
+                ev = with_own_start_commands(ev)
             argv = argv[:i] + [write(ev)] + argv[i + 1:]
+    if argv[:2] == ["close", "schedule-activation"] and "--evidence" in argv and "FAIL" not in argv:
+        i = argv.index("--evidence") + 1
+        try:
+            ev = sr.strict_json(_data(argv[i]), "EVIDENCE")[1]
+            if set(ev) == {"cron", "trigger_launch_enabled", "first_due_utc_seconds", "captured_at"}:
+                argv = argv[:i] + [write({**ev, "trigger_runs": trigger_runs(ev)})] + argv[i + 1:]
+        except Exception:  # noqa: BLE001 - a file the test broke: the runner says so itself
+            return argv
     return argv
+
+
+# By hand, from the frozen phase closed-configuration.
+ADMIN_COMMANDS = {n: "/opt/venv/bin/python -I -B /opt/zbm-maintenance/admin_launcher.py " + word for n, word in (("coordinator", "coordinator"), ("observer", "observer"), ("backup-trigger", "trigger"))}
+
+
+def with_own_start_commands(ev):
+    """Round 28 (item 51): what the page of the newest deployment of each admin role shows, for a close file that a test built before this was asked for."""
+    newest = {s["service"]["name"]: (s["latestDeployment"] or {}).get("id") for s in ev["converged_export"]["services"]}
+    return {**ev, "own_start_commands": {"captured_at": ev["converged_export"]["captured_at"],
+                                         "services": {n: {"deployment_id": newest[n], "start_command": c} for n, c in ADMIN_COMMANDS.items()}}}
+
+
+def trigger_runs(ev):
+    """The deployment that takes cron and launch over: made just after the readback of the file."""
+    at = _dt.datetime.fromisoformat(ev["captured_at"].replace("Z", "+00:00"))
+    stamp = lambda n: (at + _dt.timedelta(microseconds=n)).astimezone(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")  # noqa: E731
+    return {"deployment_id": deployment_id(), "deployment_created_at": stamp(1), "start_command": ADMIN_COMMANDS["backup-trigger"], "captured_at": stamp(2)}
 
 
 COMMITTED = ("closed-configuration", "secret-commit", "compliance-commission", "routing", "owner-activation:ledger", "owner-activation:legal", "owner-activation:compliance",
