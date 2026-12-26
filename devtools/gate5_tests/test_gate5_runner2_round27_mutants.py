@@ -102,13 +102,13 @@ class Freeze(Folder):
         private.mkdir(parents=True)
         (self.root / "baseline.json").write_text("{}")
         for kind, more in {"sitting": ["--reviewed-head", "a" * 40], "admission": ["--kind", "admission", "--sitting1", str(private / "run")]}.items():
-            for refusal in (fp.Refused("NOT_READY:secret-commit:COMPLIANCE_LEGAL_URL_PRESENT"), None):
+            for refusal in ("NOT_READY:secret-commit:COMPLIANCE_LEGAL_URL_PRESENT", None):
                 plan, seen = private / (kind + ".json"), []
 
                 def rehearsal(frozen, refusal=refusal, seen=seen):
                     seen.append(frozen["kind"])
                     if refusal:
-                        raise refusal
+                        raise fp.Refused(refusal)
                     return "PASS"
                 with patch.object(Path, "home", lambda: self.root), patch.object(fp, "freeze", lambda *a, kind=kind, **k: {"kind": kind, "status": "HOLD", "open_decisions": []}), \
                         patch.object(fp, "since_sitting1", lambda *a: None), patch.object(fp, "rehearsed", rehearsal), contextlib.redirect_stdout(io.StringIO()) as out:

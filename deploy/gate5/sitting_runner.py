@@ -6480,7 +6480,7 @@ def read_doubt(run, file):
         r = strict_json(data, 'RECORD')[1]
         ours = (set(r) == DOUBT_KEYS and mac_ok(run.key, r) and r['schema'] == DOUBT_SCHEMA and r['run_id'] == run.m['run_id'] and r['n'] == int(DOUBT_FILE.fullmatch(file).group(1))
                 and r['kind'] in DOUBT_KINDS and (r['step'] in (*COMMITTED_STEPS, 'capacity') if r['kind'] == 'HAND_DEPLOYMENT' else BY_NAME[r['step']]['pre'] in GUARD_KINDS) and type(r['facts']) is list and set(r['facts']) <= set(DOUBT_PHRASES)
-                and (bool(r['facts']) == (r['kind'] == 'ASKED') or r['kind'] == 'UNJUDGED') and (r['kind'] != 'CLOCK_WAS_AHEAD' or r['guard_captured_at'] is None)
+                and (bool(r['facts']) == (r['kind'] == 'ASKED') or r['kind'] == 'UNJUDGED')
                 and all(canonical_instant(x) for x in (r['at'], r['guard_captured_at']) if x is not None))
     except (Refused, KeyError, TypeError, AttributeError, ValueError):
         ours = False
