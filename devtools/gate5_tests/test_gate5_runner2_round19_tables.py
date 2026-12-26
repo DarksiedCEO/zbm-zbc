@@ -40,7 +40,7 @@ WHY_NOT = {  # table -> (how many of its entries no case notices, why)
     "sitting_runner.GUARD_PLACES": (4, "what each accepted word says, on a screen; that it is accepted: round26_guard"),
     "sitting_runner.DOUBT_KEYS": (12, "the keys of a doubt file: round26_guard.test_files_that_are_no_doubt"),
     "sitting_runner.DECLINED": (3, "what a declined question says, on a screen: round27_questions has every question"),
-    "sitting_runner.DOUBT_KINDS": (3, "the kinds of a doubt file: round26_guard.test_files_that_are_no_doubt"),
+    "sitting_runner.DOUBT_KINDS": (4, "the kinds of a doubt file: round26_guard.test_files_that_are_no_doubt"),
     "sitting_runner.NOT_JUDGED": (1, "one line on a screen: round26_guard.test_a_file_that_is_no_clean_text"),
     "sitting_runner.CRASH_OF_AN_OLD_ONE": (1, "one line on a screen: test_gate5_runner2_round25_screen.OneCodeTwoMeanings"),
     "sitting_runner.ORDERS": (5, "keys of lines that give an order: runner2_support.on_the_screen refuses an order behind a record, wherever one is printed"),

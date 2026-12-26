@@ -2275,7 +2275,7 @@ WITHOUT = {
     'sitting_runner.DECLINED': [((), 'dict', 0), ((), 'dict', 1), ((), 'dict', 2)],
     'sitting_runner.DEPLOY_AGAIN': [((), 'tuple', 0), ((), 'tuple', 1), ((), 'tuple', 2), ((), 'tuple', 3), ((), 'tuple', 4), ((), 'tuple', 5), ((), 'tuple', 6), ((), 'tuple', 7), ((), 'tuple', 8)],
     'sitting_runner.DOUBT_KEYS': [((), 'set', 0), ((), 'set', 1), ((), 'set', 2), ((), 'set', 3), ((), 'set', 4), ((), 'set', 5), ((), 'set', 6), ((), 'set', 7), ((), 'set', 8), ((), 'set', 9), ((), 'set', 10), ((), 'set', 11)],
-    'sitting_runner.DOUBT_KINDS': [((), 'tuple', 0), ((), 'tuple', 1), ((), 'tuple', 2)],
+    'sitting_runner.DOUBT_KINDS': [((), 'tuple', 0), ((), 'tuple', 1), ((), 'tuple', 2), ((), 'tuple', 3)],
     'sitting_runner.DOUBT_LOOK': [((), 'dict', 0), ((), 'dict', 1)],
     'sitting_runner.ENDS': [((0, 1), 'tuple', 0), ((0, 1), 'tuple', 1), ((1, 1), 'tuple', 0), ((1, 1), 'tuple', 1), ((2, 1), 'tuple', 0), ((2, 1), 'tuple', 1), ((3, 1), 'tuple', 0), ((3, 1), 'tuple', 1), ((4, 1), 'tuple', 0), ((4, 1), 'tuple', 1), ((5, 1), 'tuple', 0), ((5, 1), 'tuple', 1), ((6, 1), 'tuple', 0), ((6, 1), 'tuple', 1), ((7, 1), 'tuple', 0), ((7, 1), 'tuple', 1), ((8, 1), 'tuple', 0), ((8, 1), 'tuple', 1)],
     'sitting_runner.EVIDENCE_KINDS': [((0, 1, 2, 1), 'tuple', 0), ((1, 1, 2, 1), 'tuple', 0), ((2, 1, 2, 1), 'tuple', 0), ((3, 1, 2, 1), 'tuple', 0), ((4, 1), 'row', 2), ((4, 1), 'row', 3), ((5, 1), 'row', 2), ((5, 1), 'row', 3), ((9, 1, 2, 1), 'tuple', 1), ((9, 1, 2, 1), 'tuple', 2), ((17, 1, 2, 1), 'tuple', 1), ((19, 1, 2, 1), 'tuple', 0), ((21, 1, 2, 1), 'tuple', 0), ((22, 1), 'row', 3)],

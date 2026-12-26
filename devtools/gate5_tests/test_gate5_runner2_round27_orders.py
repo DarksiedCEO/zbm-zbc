@@ -63,6 +63,7 @@ SAYS = {
     ("confirm_decisions", "founder"): "check every row",
     ("confirm_replaced", "before_you_answer"): "Open this deployment of|not one of your files", ("too_old", "that_is"): "ahead of the clock of this Mac", ("too_old", "it_may_be"): "at most ",
     ("newer_than_doubts", "this_one_is_older_by"): "Is captured_at in UTC?",
+    ("clock_was_ahead", "why"): "a guard counts only if it was read after it",
     ("unknown_row", "judged"): "says nothing yet, neither good nor bad", ("guard_faults", "wrong"): "", ("guard_faults", "it_must_be"): "exactly deployment_status and stopped_at",
     ("same_compliance", "look_at"): "One of the two files is wrong", ("(module)", "COMPLIANCE_STARTED_PAST_CONFIG_LOAD"): "", ("(module)", "RAILWAY_CONFIG_APPLY_USED"): "", ("(module)", "judged"): "nothing: no row of this file was looked at|look on Railway yourself|contact the coordinator",
     ("unjudged", "as"): "could not be judged", ("unjudged", "so"): "tell the coordinator of it", ("unjudged", "nobody_judged_that"): "look at it on Railway now, and tell the coordinator",

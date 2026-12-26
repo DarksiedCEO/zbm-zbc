@@ -57,7 +57,7 @@ MUST = {
     "confirm_decisions": ["is not sure: do not go on with the sitting and contact the coordinator"],
     "confirm_replaced": ["correct it from what Railway shows|change nothing on Railway and contact the coordinator"],
     "nothing_by_hand": ["Write down what was done|no rollback, no deploy, no redeploy|Then call the coordinator"],
-    "newer_than_doubts": ["Reading again does not help|contact the coordinator"],
+    "clock_was_ahead": ["reading again does not help before the time that stands here|contact the coordinator", "read the guard and the production export again now|do not change it by hand|If it is not right, contact the coordinator"],
     "clock_not_before": ["this clock is wrong", "then give the same command again"],
     "WriterQuestion.refusal": ["give the same command again, in this run"],
     "compliance_unfit": ["Do not deploy Compliance again while it starts|Then export again", "do not freeze|export again when the status is CRASHED",

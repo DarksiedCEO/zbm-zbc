@@ -217,6 +217,7 @@ MEANS = [
     ("staged over a value that the writer set", "SECRET_COMMIT_STAGED_OVER_LIVE"),
     ("the guard file says something that would end this run", "THE_GUARD_SAYS_WHAT_MUST_NOT_BE"),
     ("was read before another file that this run doubted or could not judge", "GUARD_OLDER_THAN_A_DOUBT"),
+    ("So no guard counts before the time in the line above", "CLOCK_WAS_AHEAD THE_CLOCK_JUMPED_TOO_OFTEN"),
     ("so many guard files that no more can be written down", "NO_NUMBER_IS_LEFT TOO_MANY_FILES_THAT_COULD_NOT_BE_JUDGED"),
     ("a doubt that this run recorded earlier could not be read", "GUARD_DOUBT_NOT_READ"),
     ("type its name by hand with plain letters", "RUN_DIR_NAME_CANNOT_BE_READ_AGAIN"),

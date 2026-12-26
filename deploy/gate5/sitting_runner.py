@@ -6332,7 +6332,8 @@ DOUBT_KEYS = frozenset({'schema', 'run_id', 'n', 'step', 'at', 'kind', 'facts', 
 # ASKED: the file states a fatal fact, and the operator was asked. UNJUDGED (coordinator, 2026-12-25): nobody could judge the file, or a row of it; so a wrong word that was true does not
 # vanish behind the corrected file. One for each file and step, at most MOST_UNJUDGED in a run; it holds no text of the file.
 # HAND_DEPLOYMENT (round 27): no guard file at all: at a close nobody could rule out a rollback or a deployment by hand (nothing_by_hand).
-DOUBT_KINDS, MOST_UNJUDGED = ('ASKED', 'UNJUDGED', 'HAND_DEPLOYMENT'), 200
+# CLOCK_WAS_AHEAD (coordinator, 2026-12-25): no doubt about a guard, but the line of a jump of the clock: its `at` is the time from which on a guard counts (newer_than_doubts). At most MOST_CLOCK_LINES in a run.
+DOUBT_KINDS, MOST_UNJUDGED, MOST_CLOCK_LINES = ('ASKED', 'UNJUDGED', 'HAND_DEPLOYMENT', 'CLOCK_WAS_AHEAD'), 200, 20
 
 def guard_says(ev):
     """What a guard in its form says, the statements that are asked about first: words of the closed lists only, and how many rows are left out."""
@@ -6479,7 +6480,7 @@ def read_doubt(run, file):
         r = strict_json(data, 'RECORD')[1]
         ours = (set(r) == DOUBT_KEYS and mac_ok(run.key, r) and r['schema'] == DOUBT_SCHEMA and r['run_id'] == run.m['run_id'] and r['n'] == int(DOUBT_FILE.fullmatch(file).group(1))
                 and r['kind'] in DOUBT_KINDS and (r['step'] in (*COMMITTED_STEPS, 'capacity') if r['kind'] == 'HAND_DEPLOYMENT' else BY_NAME[r['step']]['pre'] in GUARD_KINDS) and type(r['facts']) is list and set(r['facts']) <= set(DOUBT_PHRASES)
-                and (bool(r['facts']) == (r['kind'] == 'ASKED') or r['kind'] == 'UNJUDGED')
+                and (bool(r['facts']) == (r['kind'] == 'ASKED') or r['kind'] == 'UNJUDGED') and (r['kind'] != 'CLOCK_WAS_AHEAD' or r['guard_captured_at'] is None)
                 and all(canonical_instant(x) for x in (r['at'], r['guard_captured_at']) if x is not None))
     except (Refused, KeyError, TypeError, AttributeError, ValueError):
         ours = False
@@ -6520,22 +6521,45 @@ def show_doubts(run):
             for x in list(reversed(doubts))[:DOUBTS_ON_SCREEN]:
                 show(json.dumps({k: x[k] for k in ('n', 'at', 'step', 'kind', 'facts', 'why') if k in x} or x))
 
-def newer_than_doubts(run, ev):
-    """Round 26 (rt-revenant REV-2): a clean guard that was read before a doubted one proves nothing against it. A doubted file with a time in the future counts from when it was given."""
+def newer_than_doubts(run, name, ev, data):
+    """Round 26 (rt-revenant REV-2): a clean guard that was read before a doubted one proves nothing against it. A doubted file with a time in the future counts from when it was given.
+    The clock (rt-nemesis NEM-2; coordinator, 2026-12-25): a doubt whose own time is still ahead was written by a wrong clock. Then the runner writes a line beside it once, refuses that one time, and from there on a guard
+    counts only if it was read AFTER that line. The line stands for the doubts before it only as long as their time is ahead: once the clock has passed it, the doubt counts by its own time again."""
+    now, seen = dt.datetime.now(dt.timezone.utc), []
     for e in doubt_files(run.d):
         r, why = read_doubt(run, e)
         need(why != 'it could not be read', 'GUARD_DOUBT_NOT_READ:GIVE_THE_SAME_COMMAND_AGAIN')
-        if r is None or r['kind'] == 'HAND_DEPLOYMENT':
-            continue
-        told = r['guard_captured_at']  # round 27 (rt-revenant REV-3): a file that does not say when it was read counts from when it was given
-        since = canonical_instant(r['at']) if told is None else min(canonical_instant(told), canonical_instant(r['at']))
-        if canonical_instant(ev['captured_at']) < since:
-            now = dt.datetime.now(dt.timezone.utc)
-            ahead = instant(since) > now + CAPTURE_SKEW  # the clock was ahead when that file was given (NEM-2)
-            raise refused_with('GUARD_OLDER_THAN_A_DOUBT:' + ('THE_CLOCK_WAS_AHEAD' if ahead else 'READ_THE_GUARD_AGAIN'), [{
-                'this_guard_read_at': ev['captured_at'], 'the_other_was_given_at' if told is None else 'the_other_was_read_at': since, 'this_one_is_older_by': lasted(instant(since) - instant(canonical_instant(ev['captured_at']))) + '. Is captured_at in UTC?', 'recorded_as': e,
-                **({'no_guard_counts_as_newer_until': since, 'that_is_in': lasted(instant(since) - now), 'how': 'when that other file was given, the clock of this Mac was ahead of the time it shows now. Reading again does not '
-                    'help before the time that stands here. See that the clock is right now (set automatically), do not change it by hand, and contact the coordinator'} if ahead else {})}])
+        if r is not None and r['kind'] != 'HAND_DEPLOYMENT':
+            told = r['guard_captured_at']  # round 27 (rt-revenant REV-3): a file that does not say when it was read counts from when it was given
+            since = canonical_instant(r['at']) if told is None else min(canonical_instant(told), canonical_instant(r['at']))
+            seen.append(types.SimpleNamespace(n=r['n'], file=e, told=told, since=since, line=r['kind'] == 'CLOCK_WAS_AHEAD', ahead=instant(since) > now + CAPTURE_SKEW))
+    last = max([x.n for x in seen if x.line and not x.ahead], default=0)
+    ahead = [x for x in seen if x.ahead and x.n > last]
+    if ahead:
+        raise clock_was_ahead(run, name, ahead, sum([x.line for x in seen]), now, data)
+    read = canonical_instant(ev['captured_at'])
+    for x in seen:
+        if not x.ahead and (read <= x.since if x.line else read < x.since):
+            raise refused_with('GUARD_OLDER_THAN_A_DOUBT:READ_THE_GUARD_AGAIN', [{
+                'this_guard_read_at': ev['captured_at'], 'the_clock_was_ahead_and_a_guard_counts_only_after' if x.line else 'the_other_was_given_at' if x.told is None else 'the_other_was_read_at': x.since,
+                'this_one_is_older_by': lasted(instant(x.since) - instant(read)) + '. Is captured_at in UTC?', 'recorded_as': x.file}])
+
+def clock_was_ahead(run, name, ahead, lines, now, data):
+    """Writes the line of a jump of the clock, and returns the refusal. Its time is never earlier than the run's last record: a clock that is behind that one refuses first (clock_goes_on), and nothing is written."""
+    clock_goes_on(run, now)
+    until = max([x.since for x in ahead])
+    said = {'given_with_a_clock_that_was_ahead': [x.file for x in ahead[-DOUBT_ROWS:]], 'ahead_of_now_by': lasted(instant(until) - now)}
+    try:
+        need(lines < MOST_CLOCK_LINES, 'THE_CLOCK_JUMPED_TOO_OFTEN')
+        file = write_doubt(run, name, {'kind': 'CLOCK_WAS_AHEAD', 'at': stamp(now), 'facts': [], 'why': 'the clock was ahead when an earlier file was given: from this time on a guard counts only if it was read after it',
+                                       'guard_captured_at': None, 'the_file_says': [{'doubt': x.file, 'its_time': x.since} for x in ahead[-DOUBT_ROWS:]]}, data)
+    except (OSError, Refused) as e:
+        return refused_with('CLOCK_WAS_AHEAD:NOT_WRITTEN_DOWN:CONTACT_THE_COORDINATOR', [{**said, 'could_not_be_recorded': why_not_kept(e), 'no_guard_counts_as_newer_until': until, 'how': 'when that other file was given, the '
+                            'clock of this Mac was ahead of the time it shows now, and the runner could not write that down. So reading again does not help before the time that stands here. Do not change the clock by hand, and '
+                            'contact the coordinator'}])
+    return refused_with('GUARD_OLDER_THAN_A_DOUBT:THE_CLOCK_WAS_AHEAD', [{**said, 'a_guard_counts_only_if_read_after': stamp(now), 'recorded_as': file, 'how': 'when that '
+                        'other file was given, the clock of this Mac was ahead of the time it shows now. See that the clock is right now (set automatically); do not change it by hand. If it is not right, contact the '
+                        'coordinator. If it is: read the guard and the production export again now, and give the same begin with the new files'}])
 
 NOT_JUDGED = {'judged': 'nothing: no row of this file was looked at, and none of its text is shown or kept. So look on Railway yourself: ' + ' And: '.join(DOUBT_LOOK.values()) + ' If yes, contact the coordinator'}
 
@@ -6595,7 +6619,7 @@ def guard_first(run, name, evidence, kind):
         guard_fatal_first(obj, GUARD_KINDS[kind])
     except Refused as e:
         raise unjudged(run, name, e, obj, data) if str(e) == GUARD_MALFORMED else e from None
-    newer_than_doubts(run, obj)
+    newer_than_doubts(run, name, obj, data)
     return obj, evidence_identity(obj)
 
 def rows_with_a_secret(obj):

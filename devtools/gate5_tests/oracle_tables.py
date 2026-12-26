@@ -1778,8 +1778,9 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                     'DOUBT_SCHEMA': 'gate5-guard-doubt-v2',
                     'DOUBT_KEYS': {'set': ['at', 'facts', 'file_sha256', 'guard_captured_at', 'hmac', 'kind', 'n', 'run_id',
                                            'schema', 'step', 'the_file_says', 'why']},
-                    'DOUBT_KINDS': {'tuple': ['ASKED', 'UNJUDGED', 'HAND_DEPLOYMENT']},
+                    'DOUBT_KINDS': {'tuple': ['ASKED', 'UNJUDGED', 'HAND_DEPLOYMENT', 'CLOCK_WAS_AHEAD']},
                     'MOST_UNJUDGED': 200,
+                    'MOST_CLOCK_LINES': 20,
                     'DOUBTS_ON_SCREEN': 5,
                     'NOT_JUDGED': {'dict': [['judged',
                                              'nothing: no row of this file was looked at, and none of its text is shown or '

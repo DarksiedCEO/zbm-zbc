@@ -629,6 +629,8 @@ HOW=(
  ('another directory below ~/.codex/private could not be read, or a record in it is damaged, so nobody can say whether this step was begun there. The line above names it and says what to do','ONE_TIME_STEP_NOT_KNOWN_FROM_ANOTHER_DIRECTORY'),
  # --- round 26
  ('this guard was read before another file that this run doubted or could not judge, so it proves nothing against that one. Read the guard and the export again now and give the same command with the new files','GUARD_OLDER_THAN_A_DOUBT'),
+ ('the clock of this Mac was ahead when an earlier guard file was given, and that could not be written down. So no guard counts before the time in the line above. Do not change the clock by hand, and contact the coordinator',
+  'CLOCK_WAS_AHEAD THE_CLOCK_JUMPED_TOO_OFTEN'),
  ('this run has recorded so many guard files that no more can be written down. Keep the file and contact the coordinator','NO_NUMBER_IS_LEFT TOO_MANY_FILES_THAT_COULD_NOT_BE_JUDGED'),
  ('a doubt that this run recorded earlier could not be read from the disk just now. Give the same command again; if it stays so, contact the coordinator','GUARD_DOUBT_NOT_READ'),
 )

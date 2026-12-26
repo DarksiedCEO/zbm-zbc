@@ -1,4 +1,5 @@
 """Round 27, the guard: each rule over the whole set it holds for (every kind of file, every fact, both steps, every word). By the real begin; synthetic data only."""
+import contextlib
 import datetime as dt
 import errno
 import itertools
@@ -15,6 +16,7 @@ import sitting_runner as sr  # noqa: E402
 import test_gate5_runner2_round26_guard as r26  # noqa: E402
 from test_gate5_runner2_round26_guard import ASKED, PAST, RAN, UNKNOWN, USED, WAIT, row  # noqa: E402
 
+HELD = "CLOCK_WAS_AHEAD:NOT_WRITTEN_DOWN:CONTACT_THE_COORDINATOR"
 OLDER, AHEAD = "GUARD_OLDER_THAN_A_DOUBT:READ_THE_GUARD_AGAIN", "GUARD_OLDER_THAN_A_DOUBT:THE_CLOCK_WAS_AHEAD"
 STATES = {  # how a file states a fact: (the change of a guard, the fact)
     "apply": (lambda g: {**g, "railway_config_apply_used": True}, USED), "apply in quotes": (lambda g: {**g, "railway_config_apply_used": "True "}, USED), "apply as a number": (lambda g: {**g, "railway_config_apply_used": 1}, USED),
@@ -84,19 +86,133 @@ class Guard(r26.Judge):
                 self.assertIsNone(self.give(step, {**self.guard, "captured_at": at(0)}), what)
                 r26.rs.restart(self)
 
+    # The clock was ahead when a doubted file was given (rt-nemesis NEM-2; the rule of the coordinator, 2026-12-25): one line, one refusal, then only a guard read after the line counts.
+    def ahead(self, step, hours, word="server"):
+        """A doubted file, given while the clock was so many hours ahead. Returns its time."""
+        real, later = sr.write_doubt, at(hours * 3600)
+        with patch.object(sr, "write_doubt", lambda run, name, doubt, data: real(run, name, {**doubt, "at": later, "guard_captured_at": later}, data)):
+            self.give(step, self.of(row("CRASHED", word)))
+        return later
+
+    def clean(self, step, when):
+        return self.give(step, {**self.guard, "captured_at": when})
+
+    def clock_lines(self):
+        return [x for x in self.doubts() if x.get("kind") == "CLOCK_WAS_AHEAD"]
+
     def test_a_doubt_from_a_clock_that_was_ahead(self):
+        for step, first in itertools.product(self.STEPS, (True, False)):
+            self.at(step)
+            if first:
+                self.give(step, self.of(row("CRASHED", "listener")))
+            before = at(0)
+            later = self.ahead(step, 16.5)
+            between = at(0)
+            self.assertEqual(self.clean(step, at(0)), AHEAD)
+            line, (kept,) = next(x for x in self.lines if "a_guard_counts_only_if_read_after" in x), self.clock_lines()
+            self.assertEqual((line["a_guard_counts_only_if_read_after"], line["recorded_as"]), (kept["at"], "guard-doubt-%04d.json" % (2 + first)))
+            self.assertIn("16 hours", line["ahead_of_now_by"])
+            self.assertIn("read the guard and the production export again now", line["how"])
+            self.assertEqual((kept["step"], kept["the_file_says"]), (step, [{"doubt": "guard-doubt-%04d.json" % (1 + first), "its_time": later}]))
+            self.assertOpen(step, True, "")
+            for old in (before, between, kept["at"]):  # the last: read in the very moment of the line is not after it
+                self.assertEqual(self.clean(step, old), OLDER, old)
+            self.assertEqual(next(x for x in self.lines if "this_guard_read_at" in x)["the_clock_was_ahead_and_a_guard_counts_only_after"], kept["at"])
+            self.assertEqual(len(self.clock_lines()), 1)  # said once
+            self.assertIsNone(self.clean(step, at(0)))
+            self.assertIn("CLOCK_WAS_AHEAD", self.before)  # and every later begin shows it
+            r26.rs.restart(self)
+
+    def test_the_clock_was_ahead_twice(self):
         for step in self.STEPS:
             self.at(step)
-            self.give(step, self.of(row("CRASHED", "listener")))
-            real, later = sr.write_doubt, at(16.5 * 3600)
-            with patch.object(sr, "write_doubt", lambda run, name, doubt, data: real(run, name, {**doubt, "at": later, "guard_captured_at": later}, data)):
-                self.give(step, self.of(row("CRASHED", "server")))
-            self.assertEqual(self.give(step, {**self.guard, "captured_at": at(0)}), AHEAD)
+            self.ahead(step, 16)
+            self.assertEqual(self.clean(step, at(0)), AHEAD)
+            fresh = at(0)
+            self.ahead(step, 3, "listener")
+            self.assertEqual(self.clean(step, fresh), AHEAD)
+            self.assertEqual(self.clean(step, fresh), OLDER)  # it is newer than the first line, not than the second
+            self.assertEqual([x["n"] for x in self.clock_lines()], [2, 4])
+            self.assertIsNone(self.clean(step, at(0)))
+            r26.rs.restart(self)
+
+    def test_the_line_itself_was_written_by_a_clock_that_was_ahead(self):
+        step = self.STEPS[0]
+        self.at(step)
+        self.ahead(step, 16)
+        real, wrong = sr.write_doubt, at(5 * 3600)
+        with patch.object(sr, "write_doubt", lambda run, name, doubt, data: real(run, name, {**doubt, "at": wrong}, data)):
+            self.assertEqual(self.clean(step, at(0)), AHEAD)
+        self.assertEqual(self.clean(step, at(0)), AHEAD)
+        self.assertEqual([x["n"] for x in self.clock_lines()], [2, 3])
+        self.assertIsNone(self.clean(step, at(0)))
+
+    def test_without_the_file_of_the_line_no_older_guard_counts(self):
+        for step in self.STEPS:
+            self.at(step)
+            self.ahead(step, 16)
+            self.clean(step, at(0))
+            fresh = at(0)
+            (self.run / "guard-doubt-0002.json").unlink()
+            self.assertEqual(self.clean(step, fresh), AHEAD)
+            self.assertEqual(self.clean(step, fresh), OLDER)
+            self.assertIsNone(self.clean(step, at(0)))
+            r26.rs.restart(self)
+
+    def test_a_line_that_this_run_did_not_write_counts_for_nothing(self):
+        step = self.STEPS[0]
+        self.at(step)
+        self.ahead(step, 16)
+        self.clean(step, at(0))
+        file = self.run / "guard-doubt-0002.json"
+        file.write_text(json.dumps({**json.loads(file.read_text()), "at": at(-3600)}))
+        self.assertEqual(self.clean(step, at(0)), AHEAD)
+
+    def test_once_the_clock_has_passed_the_time_of_the_doubt_it_counts_by_it_again(self):
+        """The clock of the line can be the wrong one (set back): a guard that is older than the doubt does not pass when the clock is right again."""
+        step = self.STEPS[0]
+        self.at(step)
+        self.ahead(step, 2 / 3600)  # its time has come when the guard below is given; the line stands an hour before
+        real = sr.write_doubt
+        with patch.object(sr, "CAPTURE_SKEW", dt.timedelta(seconds=-3600)), patch.object(sr, "write_doubt", lambda run, name, doubt, data: real(run, name, {**doubt, "at": at(-3600)}, data)):
+            self.give(step, self.guard)
+        self.assertEqual(len(self.clock_lines()), 1)
+        old = at(0)
+        time.sleep(2.1)
+        self.assertEqual(self.clean(step, old), OLDER)
+        self.assertIsNone(self.clean(step, at(0)))
+
+    def test_the_lines_are_bounded_and_one_that_cannot_be_written_holds_the_step(self):
+        for step, how in itertools.product(self.STEPS, ("too often", "disk")):
+            self.at(step)
+            for i in range(20 if how == "too often" else 0):
+                self.ahead(step, 16 + i, "x" * (i + 1))
+                self.assertEqual(self.clean(step, at(0)), AHEAD)
+            self.ahead(step, 40)
+            fault = patch.object(sr, "_tmp_with", side_effect=OSError(errno.ENOSPC, "full")) if how == "disk" else contextlib.nullcontext()
+            with fault:
+                self.assertEqual(self.clean(step, at(0)), HELD)
             line = next(x for x in self.lines if "no_guard_counts_as_newer_until" in x)
-            self.assertEqual(line["no_guard_counts_as_newer_until"][:19], later[:19])
-            self.assertIn("16 hours", line["that_is_in"])
+            self.assertIn("39 hours 59 minutes", line["ahead_of_now_by"])
+            self.assertGreater(line["no_guard_counts_as_newer_until"], at(39 * 3600))
+            self.assertEqual(line["could_not_be_recorded"], "THE_CLOCK_JUMPED_TOO_OFTEN" if how == "too often" else "OSError")
             self.assertIn("contact the coordinator", line["how"])
+            self.assertEqual(len(self.doubts()), 41 if how == "too often" else 1)
             self.assertOpen(step, True, "")
+            r26.rs.restart(self)
+
+    def test_a_clock_behind_the_last_record_writes_no_line(self):
+        step = self.STEPS[0]
+        self.at(step)
+        self.ahead(step, 16)
+        real, asked = sr.clock_goes_on, []
+
+        def behind(run, now):  # right at the look of the begin, behind when the line would be written
+            asked.append(now)
+            real(run, now if len(asked) == 1 else dt.datetime(2020, 1, 1, tzinfo=dt.timezone.utc))
+        with patch.object(sr, "clock_goes_on", behind):
+            self.assertIn("CLOCK_IS_BEHIND_THE_LAST_RECORD", self.clean(step, at(0)))
+        self.assertEqual((len(asked), self.clock_lines()), (2, []))
 
     # ---- 25
     def test_however_many_doubts_the_orders_stay_with_the_question(self):
