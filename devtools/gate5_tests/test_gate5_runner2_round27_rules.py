@@ -88,6 +88,28 @@ class RightBeforeTheLatch(proof.Once):
                         self.assertIn("ontact the coordinator", screen)
 
 
+    def test_a_latch_that_reads_back_empty(self):
+        """Rt-mutagen R26-MUT-1: the key store says that it wrote, and the item is not there at the next look. No GO without a latch that was read."""
+        for step in ONE_TIME:
+            self.ready(step)
+            self.go, held = 0, len(getattr(self.ks, "onetime", {}))
+            with patch.object(self.ks, "create_onetime", lambda lid, value: None):
+                screen = self.begun(lambda: None)
+            self.assertEqual((self.go, len(getattr(self.ks, "onetime", {})), self.status_of(step)), (0, held, None), screen)
+            self.assertIn("KEYSTORE_READ_FAILED", screen)
+            self.assertIn("it may have reserved " + step, screen)
+
+    def test_a_latch_that_was_lost_since_the_load(self):
+        """Rt-mutagen (the second look for a lost latch): the run was loaded, and only then the key store lost the latch of a run that had begun the step; its claim is still in the record of used evidence."""
+        for step in ONE_TIME:
+            self.ready(step)
+            self.go, held = 0, len(getattr(self.ks, "onetime", {}))
+            screen = self.begun(lambda step=step: sr.claim_evidence(sr.sha(b"another run's evidence"), "33333333-3333-4333-8333-333333333333", step, self.ks))
+            self.assertEqual((self.go, len(getattr(self.ks, "onetime", {})), self.status_of(step)), (0, held, None), screen)
+            self.assertIn("ONE_TIME_LATCH_LOST:" + step, screen)
+            self.assertIn("look on Railway, before anything else", screen)
+
+
 class WhoMayBeginIt(proof.Once):
     """Items 7, 10, 15 and 20: a step that one run holds and never began. What that run, `stop` and every other run are told."""
 
@@ -408,6 +430,28 @@ class FullDisk(proof.Once):
         self.assertIs(self.status()[1]["stopped"], True)
 
 
+class WindowGone(proof.Once):
+    """Rt-mutagen R26-MUT-10: the window is gone after the typed phrase of a stop whose records cannot be written. The stop holds, so the exit status is 3 and not 2 ("stopped nothing")."""
+
+    def test_after_the_phrase(self):
+        for gone in ("manifest.json", "rec-0001.json"):
+            self.ready(ONE_TIME[0])
+            (self.run / gone).unlink()
+            typed, show = [], sr.show
+
+            def shows(text, typed=typed, show=show):
+                if typed:
+                    raise sr.Refused("CANNOT_PRINT:BrokenPipeError")
+                show(text)
+            with patch.object(sr, "show", shows), patch.object(sr, "confirm", typed.append), contextlib.redirect_stdout(io.StringIO()), self.assertRaises(sr.Refused) as e:
+                sr.main(["stop", "--run", str(self.run)])
+            with self.subTest(gone=gone):
+                self.assertEqual(len(typed), 1)
+                self.assertTrue(str(e.exception).startswith("CANNOT_PRINT"), str(e.exception))
+                self.assertEqual(e.exception.exit, 3)
+                self.assertTrue(rs.stop_marker(self.root, self.run).exists() or self.ks.get_stop(json.loads((self.run / "manifest.json").read_text())["run_id"]) == "STOP")
+
+
 class KeyGone(proof.Once):
     """Item 16: proven absent is not "no answer"."""
 
@@ -538,7 +582,7 @@ class Example(unittest.TestCase):
         self.assertRegex(said, re.compile("exactly measured_at and stores"))
 
 
-for _c in (RightBeforeTheLatch, WhoMayBeginIt, WhatNow, TypedTimes, NothingAtThePath, OwnFiles, SittingOne, FullDisk, KeyGone):  # not the tests of the classes they are made from
+for _c in (RightBeforeTheLatch, WhoMayBeginIt, WhatNow, TypedTimes, NothingAtThePath, OwnFiles, SittingOne, FullDisk, WindowGone, KeyGone):  # not the tests of the classes they are made from
     for _n in [n for n in dir(_c) if n.startswith("test") and n not in vars(_c)]:
         setattr(_c, _n, None)
 del _c, _n
