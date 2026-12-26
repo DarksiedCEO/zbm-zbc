@@ -6,9 +6,6 @@ import io
 import json
 import os
 import sys
-import tempfile
-import time
-import types
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -113,56 +110,22 @@ class TheRunningCommand(proof.Once):
         return got
 
 
-class WhileTheWriterRuns(unittest.TestCase):
-    """The real wait for a real process that got its GO; the key store is a stand-in."""
-    WRITER = ("import os,sys,time\na=sys.argv\nos.write(int(a[a.index('--ready-fd')+1]),b'READY 1\\n')\nos.read(int(a[a.index('--go-fd')+1]),9)\n"
-              "time.sleep(float(a[1]))\nopen(a[a.index('--state')+1],'w').write('x')\n")
+class WhileTheWriterRuns(proof.Once):
+    """Round 27 (rt-splitsecond R26-SPLIT-3, 4): the thread that asked the key store is gone. The limit: a stop that only the key store took does not reach a writer that runs, and who gives it is told so."""
 
-    def go(self, seconds, get_stop):
-        """(how it ended, seconds it took, whether the writer came to its end)."""
-        with tempfile.TemporaryDirectory() as d:
-            d, ks, one = Path(d).resolve(), types.SimpleNamespace(get_stop=get_stop), "11111111-1111-4111-8111-111111111111"
-            state, began = d / "state", time.monotonic()
-            argv = [sys.executable, "-I", "-c", self.WRITER, str(seconds), "--state", str(state)]
-            with patch.object(sr, "KEYSTORE", ks), patch.object(sr, "PRIVATE_ROOT", d), patch.object(sr, "WRITER_LATCH_POLL_SECONDS", 0.1), patch.object(sr, "proven_bound", lambda x: sr.Owners(one, one)):
-                try:
-                    how = sr.run_writer_process(argv, timeout=20, on_ready=lambda n: True, write_seconds=lambda n: 20).returncode
-                except sr.Refused as e:
-                    how = str(e)
-            return how, time.monotonic() - began, state.exists()
+    def test_the_program_starts_no_thread(self):
+        self.assertNotRegex((TESTS.parents[1] / "deploy/gate5/sitting_runner.py").read_text(), r"threading\.(?!get_ident\b)")
 
-    def test_the_latch_ends_it(self):
-        began = time.monotonic()
-        how, took, done = self.go(15, lambda i: "STOP" if time.monotonic() > began + 0.5 else None)
-        self.assertEqual((how, done), ("STOP_DURING_WRITER", False))
-        self.assertLess(took, 6)
+    def test_what_the_person_is_told(self):
+        self.ready("secret-provision")
+        out = io.StringIO()
 
-    def test_a_key_store_that_hangs_or_fails_harms_nothing(self):
-        def fails(i):
-            raise sr.Refused("KEYSTORE_READ_FAILED")
-        answers = (lambda i: time.sleep(4), fails, lambda i: "ST", lambda i: None)
-        for answer in answers:
-            asked, out = [], io.StringIO()
-
-            def one(i, answer=answer, asked=asked):
-                asked.append(i)
-                return answer(i)
-            with contextlib.redirect_stdout(out):
-                how, took, done = self.go(1, one)
-            self.assertEqual((how, done), (0, True))
-            silent = answer in answers[1:3]
-            self.assertEqual("the_key_store_gave_no_answer" in out.getvalue(), silent)
-            self.assertEqual(len(asked) == 1, answer is not answers[3])  # a window for the password opens once, and not every few seconds
-            self.assertLess(took, 3.5)  # nobody waited for it
-
-    def test_it_ends_with_the_writer(self):
-        asked = []
-        self.assertEqual(self.go(0.5, asked.append)[0], 0)
-        time.sleep(0.3)
-        n = len(asked)
-        self.assertGreater(n, 0)
-        time.sleep(0.5)
-        self.assertEqual(len(asked), n)
+        def full(*a):
+            raise OSError(errno.ENOSPC, "x")
+        with sr.RunLock(self.run), patch.object(sr, "write_new", full), patch.object(sr, "confirm", lambda p: None), contextlib.redirect_stdout(out):
+            self.assertEqual(sr.main(["stop", "--run", str(self.run)]), 3)
+        self.assertIn("if the disk is full, only Ctrl-C in its own terminal ends it", out.getvalue())  # before the phrase
+        self.assertIn("press Ctrl-C in its terminal", out.getvalue().split("held_by")[1])  # and after it
 
 
 class AClose(r4.Base):
@@ -209,7 +172,7 @@ class TheOtherTerminal(r4.Base):
         rc, said = self.stops(lambda p: None, True)
         last = json.loads(said.strip().splitlines()[-1])
         self.assertEqual((rc, last["held_by"], self.on_disk()), (3, ["KEY_STORE"], []))
-        self.assertIn("press Ctrl-C there", last["the_disk_did_not_take_it"])
+        self.assertIn("press Ctrl-C in its terminal", last["the_disk_did_not_take_it"])
         got, screen = self.stops(no, True)
         self.assertEqual(got, "THE_EARLIER_STOP_HOLDS:NOT")
         self.assertIn("KEY_STORE", screen)
@@ -225,8 +188,10 @@ class TheOtherTerminal(r4.Base):
         return [*([p.name for p in marks.iterdir()] if marks.is_dir() else []), *[p.name for p in self.run.iterdir() if p.name == "STOP"]]
 
 
-for _n in [n for n in dir(TheRunningCommand) if n.startswith("test") and n not in vars(TheRunningCommand)]:
-    setattr(TheRunningCommand, _n, None)
+for _c in (TheRunningCommand, WhileTheWriterRuns):
+    for _n in [n for n in dir(_c) if n.startswith("test") and n not in vars(_c)]:
+        setattr(_c, _n, None)
+del _c, _n
 
 if __name__ == "__main__":
     unittest.main()

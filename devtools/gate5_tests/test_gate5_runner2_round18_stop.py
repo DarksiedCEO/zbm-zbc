@@ -59,7 +59,7 @@ class OnePrimitive(unittest.TestCase):
             # the file and the marker: looked at in stop_sighted only; write_stop only creates
             ("STOP_FILE", "stop_sighted"): 2, ("STOP_MARKERS", "stop_sighted"): 1, ("STOP_MARKERS", "marks_of_two"): 1, ("STOP_FILE", "write_stop"): 1, ("STOP_FILE", "left_the_question"): 1, ("STOP_MARKERS", "left_the_question"): 1,  # only named, where no owner is proven
              # the file: in the run's directory and at its path
-            ("STOP_MARKERS", "run_dir"): 1,  # no run lives in it
+            ("STOP_MARKERS", "run_dir"): 1, ("STOP_MARKERS", "every_directory"): 1,  # no run lives in it
             ("STOP_FILE", ""): 1, ("STOP_MARKERS", ""): 1,
             # module level: RUN_DIR_FIXED (the allowed name), the two names above, the record status list
             ("literal", ""): 4,
@@ -67,7 +67,7 @@ class OnePrimitive(unittest.TestCase):
             ("literal", "MacKeychain.set_stop"): 1, ("literal", "Run._anchor"): 1, ("literal", "Run._append"): 1,
             ("literal", "Run._commit"): 1, ("literal", "Run.append"): 1, ("literal", "chain_state"): 1,
             ("literal", "halt"): 1, ("literal", "_key_store_first"): 1, ("literal", "own_end"): 1, ("literal", "Run._write"): 1, ("literal", "latch_read"): 1, ("literal", "_load_chain"): 3, ("literal", "read_record"): 1,
-            ("literal", "revoke_due"): 1, ("literal", "why_stopped"): 2, ("literal", "LatchWatch.run"): 1})
+            ("literal", "revoke_due"): 1, ("literal", "why_stopped"): 2})
 
     def test_every_file_system_question(self):
         """Any other way to look (exists, stat, a directory listing...) is a new entry here."""
@@ -101,12 +101,12 @@ class OnePrimitive(unittest.TestCase):
 
 
 FILE_QUESTIONS = {
-    "exists:keystore": 1, "is_dir:code_entries": 1, "is_file:code_entries": 1, "is_symlink:code_entries": 1, "iterdir:directory_of": 1,
-    "listdir:": 1, "listdir:claims_as_they_stand": 1, "listdir:marks_of_two": 1, "listdir:names_in": 2, "listdir:registry_is_sound": 1,
-    "listdir:registry_state": 1, "listdir:runs_below": 1, "lstat:_there_by_path": 1, "lstat:exists": 1, "lstat:is_kind": 1,
-    "lstat:no_file_there": 1, "lstat:same_file": 2, "samestat:same_file": 1, "samestat:still_here": 1, "scandir:code_entries": 1,
-    "stat:": 1, "stat:_load_chain": 1, "stat:bound_here": 1, "stat:create_manifest": 1, "stat:is_kind": 1, "stat:own_run": 1,
-    "stat:owners": 1, "stat:run_dir": 1, "stat:still_here": 2, "walk:image_source_files": 1}
+    "exists:keystore": 1, "is_dir:code_entries": 1, "is_file:code_entries": 1, "is_symlink:code_entries": 1, "lexists:": 1, "listdir:": 1,
+    "listdir:claims_as_they_stand": 1, "listdir:marks_of_two": 1, "listdir:names_in": 2, "listdir:registry_state": 1,
+    "listdir:runs_below": 1, "lstat:_there_by_path": 1, "lstat:exists": 1, "lstat:is_kind": 1, "lstat:no_file_there": 1,
+    "lstat:same_file": 2, "samestat:same_file": 1, "samestat:still_here": 1, "scandir:code_entries": 1, "stat:": 1, "stat:_load_chain": 1,
+    "stat:bound_here": 1, "stat:create_manifest": 1, "stat:is_kind": 1, "stat:own_run": 1, "stat:owners": 1, "stat:run_dir": 1,
+    "stat:still_here": 2, "walk:image_source_files": 1}
 CHILD_PROCESSES = {
     "sitting_runner.py": {("run", "run_tool"): 1, ("Popen", "run_writer_process"): 1},
     "provision_operator.py": {("run", "CLI.call"): 1, ("run", "openssl"): 1},  # each checks returncode itself

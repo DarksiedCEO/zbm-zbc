@@ -33,6 +33,7 @@ import sys
 # shadowed (sys is built in) and refuses any launch that is not isolated with -B (`-I -B` passes too: -I implies -P).
 if __name__ == '__main__' and not (sys.flags.isolated and getattr(sys.flags, 'safe_path', False)
                                    and sys.flags.dont_write_bytecode):
+    sys.stderr.write('{"how": "nothing was done: the program was not started as it must be. Give the command again, beginning exactly as the line below shows"}\n')
     sys.stderr.write('SITTING_REFUSED: LAUNCH_NOT_ISOLATED (launch: python3 -I -B -P deploy/gate5/sitting_runner.py)\n')
     raise SystemExit(2)
 import os  # noqa: E402
@@ -453,9 +454,12 @@ try:
 except BaseException as _load_error:  # noqa: BLE001
     if __name__ != '__main__':
         raise
-    _code = (str(_load_error) if isinstance(_load_error, Refused)
+    _gone = [n for n in ('credential_plan', 'phase_templates', 'freeze_plan', 'capacity_report', 'provision_operator') if not os.path.lexists(ROOT / (n + '.py'))]
+    _code = ('INTERRUPTED_WHILE_THE_PROGRAM_LOADED' if isinstance(_load_error, KeyboardInterrupt) else 'CODE_FILE_MISSING:' + ','.join(_gone) if _gone else str(_load_error) if isinstance(_load_error, Refused)
              else 'CODE_MODULE_LOAD_FAILED:' + type(_load_error).__name__)
-    sys.stderr.write('{"how": "' + ('a file of the program gave no answer when it was read. That says nothing about it: give the same command again and exchange nothing. If it stays so, look whether the disk is connected'
+    sys.stderr.write('{"how": "' + ('the program was interrupted (Ctrl-C) while it was loading. Nothing was begun and nothing is wrong with a file: give the same command again' if _code.startswith('INTERRUPTED') else
+                                     'a file of the program is not there (its name stands below). Begin nothing, put nothing in its place, and call the coordinator' if _code.startswith('CODE_FILE_MISSING') else
+                                     'a file of the program gave no answer when it was read. That says nothing about it: give the same command again and exchange nothing. If it stays so, look whether the disk is connected'
                                      if _code.startswith('CODE_FILE_UNREADABLE') else 'a file of the program is not as it was reviewed. Begin nothing, change nothing, and call the coordinator') + '"}\n')
     sys.stderr.write('SITTING_REFUSED: ' + _code.encode('unicode_escape').decode('ascii')[:300] + '\n')
     raise SystemExit(2) from None
@@ -950,8 +954,8 @@ def typed_instant(x):
         raise commit_refused('COMMITTED_AT_NOT_READ')
     day, minute, seconds, zone = m.groups()
     if seconds is None:
-        raise refused_with('COMMITTED_AT_NEEDS_THE_SECONDS', [{'your_time': x.strip(), 'how': 'if you find no seconds anywhere: give the last second of that minute (:59). If a service was deployed '
-                                                               'in that same minute, deploy it once more, then read back again'}])
+        raise refused_with('COMMITTED_AT_NEEDS_THE_SECONDS', [{'your_time': x.strip(), 'how': 'a time without its seconds proves nothing. Look again: the activity of the production environment on Railway '
+                                                               'has the time of that commit; open the entry to see the seconds. If you find none, do not make them up: contact the coordinator'}])
     zone = 'Z' if zone in ('Z', 'z', 'UTC') else zone if ':' in zone else zone[:3] + ':' + zone[3:]
     try:
         return canonical_instant(day + 'T' + minute.zfill(5) + seconds.replace(',', '.') + zone)
@@ -969,6 +973,8 @@ OUR_FILES = {'gate5-frozen-plan-v1': 'the frozen plan', MANIFEST_SCHEMA: 'the ma
 def not_one_of_ours(obj):
     """Round 26 (rt-gremlin GREMLIN-2): before the scan for secrets, which takes the commits and digests of these files for keys and told the operator to delete them."""
     what = OUR_FILES.get(obj.get('schema')) if type(obj) is dict and type(obj.get('schema')) is str else None
+    if what is None and type(obj) is dict:  # round 27 (rt-labyrinth R26-LAB-5): these have no schema of their own
+        what = {MARKER_KEYS: 'a mark of used evidence', frozenset({'reason'}): 'a mark of a stop', frozenset({'stopped_at', 'reason'}): 'the STOP file of a run'}.get(frozenset(obj))
     if what is not None:
         raise refused_with('THIS_IS_A_FILE_OF_THE_RUNNER', [{'this_file_is': what, 'how': 'it is needed and right where it is: do not delete or change it. Give the same command again with the evidence file of this step'}])
 
@@ -1141,8 +1147,10 @@ def run_dir(path, stopping=False):
         # A run directory that was bound once and is gone (deleted or moved away) refuses as missing.
         try:
             anchored = keystore().get_dir(dir_id(r)) is not None
-        except Refused:
-            anchored = False
+        except Refused:  # round 27 (rt-labyrinth R26-LAB-4): no answer is no "never bound"
+            raise refused_with('RUN_DIR_MISSING:AND_THE_KEY_STORE_GAVE_NO_ANSWER', [{'nothing_is_there': credential_plan.outside(str(p)), 'runs_beside_it': runs_below(r.parent), 'how':
+                               'two things at once: nothing is at this path, and the keychain gave no answer, so it is not known whether a run was ever begun here. Look whether the disk is connected and the name is right, '
+                               'unlock the keychain (Keychain Access, login), and give the same command again'}]) from None
         need(not anchored, 'RUN_DIR_MISSING')
         raise refused_with('RUN_DIR_MODE_0700', [{'nothing_is_there': credential_plan.outside(str(p)), 'runs_beside_it': runs_below(r.parent), 'how':
                            'there is nothing at this path. Look at the name letter by letter, and give the same command with the right one. For a new run (init) make the directory first: empty, and only you can open it '
@@ -1437,11 +1445,16 @@ def stop_sighted(d, where, decided=False, found=(), who=None, of=None):
     return Sighting(all(done.values()), layers(all(done.values())), {x: layers(all([done[m] for m in ms]), found if of in (None, x) else ()) for x, ms in marks.items()},
                     None in (joint, *single.values()))
 
+# Round 27 (rt-revenant R26-REV-1; REDESIGN): the program never orders anything of the run directory, the record of used evidence or the keychain to be put back, in no state. Which copy is the newest one cannot
+# be proven here (a size, an age and a name prove nothing), and an order that was followed gave a one-time step its GO twice, two rounds in a row. The runner still takes the exact bytes when they
+# are there; to lay them there is the coordinator's act, by a page of his own.
+NOTHING_BACK = ('put nothing back and take nothing away: not in this directory, not in the record of used evidence, not in the keychain, and no copy of them. Look on Railway what was done last, change nothing '
+                'there, and contact the coordinator with this screen')
+
 def damaged(name):
     """What the operator does about a file of the run that is not what the runner wrote (round 22). The commands say it of ALL files at once (all_damage)."""
     return [{'file': name, 'what_it_means': 'this is not what the runner wrote there, and nothing goes on while it lasts',
-             'how': 'put the exact file back into this same directory, from a copy, and give the same command again. Without an exact copy this run is lost: '
-                    'give `stop` and contact the coordinator'}]
+             'how': NOTHING_BACK + '. `stop` stops this run for good'}]
 
 def not_read(name):
     """The same for a file that could not be read (round 23, N8): the disk gave no answer, or a link stands there."""
@@ -1462,8 +1475,8 @@ def items_gone(d):
         except Refused as e:
             if str(e) == 'KEYSTORE_ITEM_MISSING':
                 gone.append(what)
-    return [{'not_in_the_key_store': gone, 'how': 'the keychain was reset or put back from an older copy, or this is another Mac or another user than the run was begun with: go back to that one. '
-             'If it is gone for good this run is lost: `stop` stops it; contact the coordinator'}] if gone else []
+    return [{'not_in_the_key_store': gone, 'how': 'if this is another Mac or another user than the run was begun with: go to that one. Otherwise the keychain was reset, or it is an older one: ' + NOTHING_BACK +
+             '. `stop` stops this run for good'}] if gone else []
 
 def no_answer(code):
     """Whether a refusal of the run's own state means that nothing could be read (a locked keychain, a failed read), not that what was read is wrong."""
@@ -1471,8 +1484,8 @@ def no_answer(code):
     return word.endswith('_UNREADABLE') or (word.startswith('KEYSTORE_') and word != 'KEYSTORE_ITEM_MISSING')
 
 def all_damage(error, d, known):
-    """Round 22 (L3): a refusal over ONE damaged file, with every file of the run that is missing or not what the runner wrote, and one way out: all of them back
-    before any command. A refusal that names no file is returned as it is, but one over an item of the key store names the item (round 23, N8)."""
+    """Round 22 (L3): a refusal over ONE damaged file, with every file of the run that is missing or not what the runner wrote, and one way out: the coordinator
+    (round 27). A refusal that names no file is returned as it is, but one over an item of the key store names the item (round 23, N8)."""
     if str(error) == 'KEYSTORE_ITEM_MISSING' and not getattr(error, 'more', ()):
         error.more = items_gone(d)
         return error
@@ -1498,13 +1511,11 @@ def all_damage(error, d, known):
     past = sorted(n for n in here if int(n[4:8]) > seq and n not in unread)
     lines = [x for n in unread for x in not_read(n)] + [{'file': n, 'it_is': 'not what the runner wrote' if n in names else 'missing'} for n in bad]
     if bad:
-        lines.append({'how': 'put ALL of these files back into this same directory, from a copy, exactly as they were, BEFORE you give any command. Then give the same command again. '
-                             'Without an exact copy of each this run is lost: `stop` stops it for good; contact the coordinator'})
+        lines.append({'how': NOTHING_BACK + '. `stop` stops this run for good'})
     if any([here[n] for n in past]):
         lines.append({'the_key_store': 'it is older than the files: it names record %d as the last one, and here is more, each one this run\'s own, which it does not know yet: %s' % (
             seq, ', '.join(n for n in past if here[n])), 'how': 'a power cut took the '
-                      'last write of the keychain, or the keychain was put back from an older copy. Every file here is right: keep all of them. There are two ways: the newer keychain back, then the '
-                      'same command again; or `stop`, which stops this run for good. If the last step starts once per project: look on Railway first what it did'})
+                      'last write of the keychain, or the keychain is an older one. Every file here is right: keep all of them. ' + NOTHING_BACK[0].upper() + NOTHING_BACK[1:] + '. `stop` stops this run for good'})
     if any([here[n] is None for n in past]):
         lines.append({'not_from_this_run': [n for n in past if here[n] is None], 'how': 'the runner cannot tell what this is. Move it out of this directory, do not delete it, and give the same command again'})
     return refused_with(str(error), lines or error.more)
@@ -1978,7 +1989,7 @@ def bound_here(d, m):
     bind the contents."""
     need(path_key(m['run_dir']) == dir_id(d) and m['run_dir_ino'] == os.stat(held(d)).st_ino, NOT_THE_RUNS_DIRECTORY)  # round 22: in any letter case, as the key store
 
-NOT_THE_RUNS_DIRECTORY = 'RUN_DIR_NOT_BOUND_TO_MANIFEST:PUT_THE_ORIGINAL_DIRECTORY_BACK_A_COPY_CANNOT_GO_ON'
+NOT_THE_RUNS_DIRECTORY = 'RUN_DIR_NOT_BOUND_TO_MANIFEST:THIS_IS_NOT_THE_RUNS_OWN_DIRECTORY_CALL_THE_COORDINATOR'
 
 def verify_binding(d, m, plan_sha, frozen, code):
     """Every begin and close: same directory, same plan bytes, same code, same inputs, same target. Called only
@@ -2211,6 +2222,7 @@ class Run:
         self.landed = None  # round 20: the status of the last record this command committed
         self.accepted = False  # round 26 (rt-blackout BLACKOUT-3): the phrase of `stop` was typed: from here on nobody may be told that this command stopped nothing
         self.wrote = []  # round 26 (rt-inquisitor INQ-2): what this command wrote beside records, one text for each; said when no record came of it (Command.what_it_did)
+        self.reserved = None  # round 27: the one-time step whose latch this command took
         self.writer_released = False  # round 20: from GO until the writer ended well
         self.passed = None  # round 19: the step this command closed PASS; not announced yet, so a stop seen at the end revokes it
         self.halted = False  # round 17: this command already halted or refused on a stop (Command's exit adds nothing)
@@ -2245,6 +2257,12 @@ class Run:
                 sighted = status not in ('FAIL', 'STOP') and look_patiently(lambda: self.sighted('STOP_FILE_DURING_RECORD') is not None or self.ask_the_latch())
             except Refused:
                 sighted = False  # round 20: no answer: the record stands; every caller looks again (the writer's GO, the frame's last look)
+            if status not in ('FAIL', 'STOP') and not sighted:
+                try:  # round 27: the sitting 1 of an admission run too
+                    sitting1_goes_on(self, name, 'STOP_FILE_DURING_RECORD', (name,) if status == 'PASS' else ())
+                except Refused:
+                    if self.halted:
+                        raise  # stopped; no answer: as above
             if sighted:
                 # Round 6: a STOP that arrived while this record was written ends the command non-zero (never
                 # 'perform actions' or PASS); the halt (latch, STOP record, FAIL of a begun step) goes through halt.
@@ -2499,7 +2517,7 @@ def evidence_unused(run, identities, name, holding=False):
     return claimed
 
 REGISTRY_NAME = '.gate5-evidence-used'
-REGISTRY_FOREIGN = 'EVIDENCE_REGISTRY_ENTRY:MOVE_THE_FOREIGN_ENTRY_ASIDE_DO_NOT_DELETE_IT'
+REGISTRY_FOREIGN = 'EVIDENCE_REGISTRY_ENTRY:CHANGE_NOTHING_THERE_CALL_THE_COORDINATOR'
 MARKER_KEYS = frozenset({'run_id', 'step', 'n', 'prev'})
 
 def registry_dir():
@@ -2904,46 +2922,34 @@ REGISTRY_DAMAGE = ('EVIDENCE_REGISTRY', 'EVIDENCE_REGISTRY_BROKEN', 'EVIDENCE_RE
                        'TOO_MANY_VALUES', 'BAD_CHARACTER')))
 
 def claims_as_they_stand():
-    """({name: marker} of every claim that can be read, how many claims there are at least) of a registry that is refused: nothing in it is proven, but a claim of a one-time step in it is a
-    warning whatever else is wrong, and its size tells which of the two, the keychain or the registry, is the older one."""
-    found, highest, names = {}, 0, []
+    """{name: marker} of every claim that can be read in a registry that is refused: nothing in it is proven, but a claim of a one-time step in it is a warning whatever else is wrong."""
+    found, names = {}, []
     with contextlib.suppress(OSError):
         names = [e for e in os.listdir(registry_dir()) if HEX64.fullmatch(e)]
     for e in names:
         with contextlib.suppress(Refused, OSError):
             _, mk = strict_json(bounded_read(registry_dir() / e, RECORD_LIMIT, 'EVIDENCE_MARKER'), 'EVIDENCE_MARKER')
             if set(mk) == MARKER_KEYS and is_int(mk['n']):
-                found[e], highest = mk, max(highest, mk['n'])
-    return found, max(highest, len(names))
+                found[e] = mk
+    return found
 
-NOTHING_BACK = 'put nothing back and take nothing away, neither this directory nor the keychain nor the run directory. Contact the coordinator'
+def registry_line():
+    """Round 27: the one line about every damage of the record of used evidence. It does not say which of the two, the record or the keychain, is the older one: that is not known."""
+    return [{'directory': str(registry_dir()), 'what_it_means': 'the record of used evidence and the keychain do not fit together, or something in the record is missing, damaged or not from the runner. Which of the '
+             'two is right cannot be told here. Nothing goes on while it lasts', 'how': NOTHING_BACK}]
 
 def registry_told(e, ks, target=None, run=None):
-    """Round 26 (rt-revenant REV-1): the refusal of a registry that is not what the runner wrote, with what to do. A one-time step's own evidence comes first: a claim the keychain or the run does not
-    know says that the step was begun (onetime_not_lost), whatever is wrong with the registry. Then: which of the two is older. The directory is asked back only where the keychain is proven to be at
-    least as new as everything in it; an older copy of it then refuses again, for the keychain names the newest claim. In every other case nothing may be put back: following such an order gave a one-time
-    step its GO twice."""
-    code = str(e)
-    if code not in (*REGISTRY_DAMAGE, 'EVIDENCE_REGISTRY_CONFLICT'):
+    """The refusal of a registry that is not what the runner wrote, with what to do. A one-time step's own evidence comes first (round 26, rt-revenant REV-1): a claim the keychain or the run does not know says
+    that the step was begun (onetime_not_lost), whatever is wrong with the registry. Everything else has one line (round 27)."""
+    if str(e) not in (*REGISTRY_DAMAGE, 'EVIDENCE_REGISTRY_CONFLICT'):
         return e
-    claims, size = claims_as_they_stand()
-    anchor = None
     try:
         if target is not None:
-            onetime_not_lost(ks, target, claims, run)
-        anchor = re.fullmatch('([0-9]{1,9}):([0-9a-f]{64})', ks.get_registry(registry_id()) or '')
+            onetime_not_lost(ks, target, claims_as_they_stand(), run)
     except Refused as first:
         if not str(first).startswith('KEYSTORE_'):
-            return first  # also: a file of the run that gives no answer says nothing, so nothing is ordered
-    if code != 'EVIDENCE_REGISTRY_CONFLICT' and anchor is not None and size <= int(anchor.group(1)):
-        means = 'claims are missing in the record of used evidence, or damaged: the keychain knows %s of them. Nothing goes on while it lasts' % anchor.group(1)
-        how = ('put this one directory back as it was after the last command of any run, and give the same command again. An older copy is refused again. Put back nothing else, above all not the keychain. '
-               'If there is no such copy: contact the coordinator')
-    else:
-        means = ('the record of used evidence is whole, and it gives evidence of this run to another run or step' if code == 'EVIDENCE_REGISTRY_CONFLICT' else
-                 'the keychain does not know all the claims in the record of used evidence: the keychain is the older one (it was put back from a copy, or reset), or it is not proven which one is')
-        how = NOTHING_BACK
-    return refused_with(code, [{'directory': str(registry_dir()), 'what_it_means': means, 'how': how}])
+            return first  # also: a file of the run that gives no answer says nothing
+    return refused_with(str(e), registry_line())
 
 def registry_guard(fn, ks=None, target=None, run=None):
     """Run fn, a full read of the evidence registry. Round 22: a registry that is not what the runner wrote, or that gives this run's evidence to another
@@ -2954,8 +2960,7 @@ def registry_guard(fn, ks=None, target=None, run=None):
         raise Refused('EVIDENCE_REGISTRY_UNREADABLE:' + type(e).__name__) from None
     except Refused as e:
         if str(e) == REGISTRY_FOREIGN:
-            raise refused_with(REGISTRY_FOREIGN, [{'directory': str(registry_dir()), 'how': 'something is in it that the runner did not name. Move it out of there and keep it: if it is a directory, look '
-                                                   'into it first: it may be the record of used evidence itself, moved into this place. Then contact the coordinator'}]) from None
+            raise refused_with(REGISTRY_FOREIGN, registry_line()) from None
         told = registry_told(e, ks or keystore(), target, run)
         if told is e:
             raise
@@ -3184,18 +3189,18 @@ def next_of(name, writer):
     if writer == '':
         return 'the writer was started, and its state file cannot be read now: free the disk or look at the directory, then give status again'
     if writer == DAMAGED_STATE:
-        return ('the state file of the writer (writer-state.json) is damaged: it does not say what the writer did. If you have the exact file: put it back and give close ' + name +
-                ' --result PASS. Otherwise some values may be written in production, and the writer can be started only once: close ' + name + ' --result FAIL and contact the coordinator')
+        return ('the state file of the writer (writer-state.json) is damaged: it does not say what the writer did. Some values may be written in production, and the writer can be started only once. '
+                'Put nothing in its place, and contact the coordinator before you close ' + name + ': without the exact file only --result FAIL is left')
     if writer is not None:  # round 21 (J16): it was released and did not finish
         return ('the writer did NOT finish (its state file says ' + json.dumps(credential_plan.shortened(safe_text(writer), 80)) + '): some values may be written in production, and it can be started '
                 'only once; close ' + name + ' --result FAIL and contact the coordinator')
     # Round 22 (L14): the record of this step is written before the writer gets its go-ahead, so nothing here says whether it got it.
     return ('no writer-state.json in the run directory. The runner cannot tell whether the writer was released: either it never was, or it ran and its state file is gone. It can be '
-            'started only once (R6-Q1). If you have the exact file, put it back and give close ' + name + ' --result PASS. Otherwise some values may be written in production: close '
-            + name + ' --result FAIL and contact the coordinator')
+            'started only once (R6-Q1). Some values may be written in production. Put nothing in its place, and contact the coordinator before you close ' + name +
+            ': without the exact file only --result FAIL is left')
 
-STOP_OF_A_PATH = ('nothing proves which run is here, so this stop holds for this path only. Leave the STOP file where it is, and give status again when the key store answers, or when the '
-                  'directory is back at its own place')
+STOP_OF_A_PATH = ('nothing proves which run is here, so this stop holds for this path only. Leave the STOP file where it is, and give status again when the key store answers. '
+                  'If it stays so, contact the coordinator')
 A_COPY = 'this directory is a copy of the one of run %s. Nothing done here stops that run: give `stop` in its own directory'
 NOT_FOR_EVERY_RUN = 'NOT_FOR_EVERY_RUN'  # status "stopped": a stop is here, and a run it is meant for is not held by it, or could not be asked
 
@@ -3219,8 +3224,12 @@ def whose_stop(who, sighting, latched):
     if who.unproven:
         out['could_not_be_asked'] = {'why': [credential_plan.shortened(safe_text(x), 80) for x in who.unproven], 'how':
                                      'nobody can say yet whether the run whose directory this is, is stopped. Leave the STOP file in it, do not go on with any run in it, and give '
-                                     '`stop` again when the key store answers, or when the directory is back at its own place'}
+                                     '`stop` again when the key store answers. If it stays so, contact the coordinator'}
     return out, not missing and not who.unproven and (bool(who.runs) or who.copy_of is None)
+
+def key_is_gone(d):
+    """Whether the key store answers that it has no key of the run here (no answer: False)."""
+    return any(['the key of this run' in x['not_in_the_key_store'] for x in items_gone(d)])
 
 def why_stopped(chain, d, known):
     """Round 25 (rt-inquisitor p76): what the first STOP record of the run says, in the words of ENDS. Round 26 (INQ-3, rt-blackout BLACKOUT-2): that there is none is said only when every record was read;
@@ -3239,6 +3248,8 @@ def why_stopped(chain, d, known):
                 unread_ones += 1
         whole = names is not None and not unread_ones and None not in records and bool(names)
         records, more = [x for x in records if x is not None], '' if whole else '. Not every record of the run could be read or proven: `chain` says what is the matter'
+        if (known is None or known.key is None) and key_is_gone(d):  # round 27 (rt-inquisitor R26-INQ-9): proven absent is not "no answer"
+            return 'not known: the key of this run is not in the keychain any more, so no record can be proven. Asking again changes nothing. The stop holds all the same (stop_held_by). Contact the coordinator'
         if names is None or (unread_ones and not any([x['status'] == 'STOP' for x in records])):
             return 'not known now: the records could not be read. The stop holds all the same (stop_held_by). Give `status` again'
     r = next((r for r in records if r['status'] == 'STOP'), None)
@@ -3354,7 +3365,7 @@ def status(d):
                 raise registry_told(e, keystore(), None if m is None else m['target'], loaded) from None
             if loaded is not None:
                 onetime_not_lost(keystore(), m['target'], claims, loaded)
-                reserved = [n for n in ONE_TIME_STEPS if n in KIND_STEPS[m['kind']] and loaded.status(n) is None and onetime_holder(loaded, n) == m['run_id']]
+                reserved = reserved_by(loaded)
             registry = 'VALID'
         except (Refused, OSError) as e:
             if str(e) == 'EVIDENCE_REGISTRY_BUSY':
@@ -3389,8 +3400,6 @@ def status(d):
                'registry': registry, 'stop_latch': latch}
         if repair:
             out['repair'] = list(repair)
-        if reserved:
-            out['reserved_for_this_run'] = {'steps': reserved, 'what_it_means': 'a begin was cut off before its record. It is not begun, and only this run can begin it'}
         if sitting1 is not None:
             out['sitting1'] = sitting1
         if kind_of[0] == 'sitting' and state.get('closed-configuration') == 'PASS':
@@ -3414,30 +3423,22 @@ def status(d):
                 out['guard_doubts'] = unread(e)
             else:
                 if doubts:
-                    out['guard_doubts'] = 'UNREADABLE:' + ','.join(doubts) + ':THE_MANIFEST_OR_THE_KEY_OF_THE_RUN_GAVE_NO_ANSWER'
+                    gone = (known is None or known.key is None) and key_is_gone(d)
+                    out['guard_doubts'] = 'UNREADABLE:' + ','.join(doubts) + (':THE_KEY_OF_THE_RUN_IS_GONE' if gone else ':THE_MANIFEST_OR_THE_KEY_OF_THE_RUN_GAVE_NO_ANSWER')
         answered(out, latch)
         if out['stop_held_by']:
             out['stopped_because'] = why_stopped(chain if loaded_chain else None, d, known)
-        opened = next((n for n, st in state.items() if st == 'UNKNOWN'), None)
-        if opened is not None and out['stopped'] is False:
-            # Round 20: a step that is begun although its command could not say so (a terminal gone, no answer): its actions again.
-            s = BY_NAME[opened]
-            out['open_step'] = {'step': opened, 'actions': s['actions'], 'rollback': s['rollback'], 'next': next_of(opened, writer_word(chain, d)),
-                                **({'before_you_commit': NO_COMMIT_HERE if nothing_to_commit(types.SimpleNamespace(chain=chain), opened) else note_the_time(opened)} if opened in COMMITTED_STEPS else {})}
-        if out['stopped'] is False and known is not None and kind_of[0]:
-            # Round 25 (rt-nemesis NEM-3): the same rule as at begin and close: when it is too late for the step that is open, or for the next one, no action is asked for.
-            at = opened or next((n for n in KIND_STEPS[kind_of[0]] if state.get(n) != 'PASS'), None)
-            late = too_late(types.SimpleNamespace(chain=chain, m=m), at) if at is not None else None
-            if late is not None:
-                out['too_late'] = {'step': at, 'code': late, 'how': credential_plan.how_of(late) or LATE_HOW}
-                if opened is not None:
-                    out['open_step'] = {'step': opened, 'actions': [], 'rollback': BY_NAME[opened]['rollback'],
-                                        'next': 'nothing on Railway: do none of the actions that are not done yet. It is too late for this step (' + late.split(':')[0] + '). ' + out['too_late']['how']}
-            if at == CUSTODY_STEP and opened is None and not baseline_young_enough(types.SimpleNamespace(chain=chain, m=m), dt.datetime.now(dt.timezone.utc)):  # round 26 (rt-inquisitor INQ-9)
-                out['too_late'] = {'step': at, 'code': BASELINE_TOO_OLD, 'how': credential_plan.how_of(BASELINE_TOO_OLD)}
-            lost = lost_by_time(types.SimpleNamespace(chain=chain, m=m))
-            if lost is not None and late is None:
-                out['too_late'] = {'step': at, 'code': lost, **LOST_BY_TIME, 'how': 'begin nothing more. ' + LATE_HOW[0].upper() + LATE_HOW[1:]}
+        now = what_now(types.SimpleNamespace(chain=chain, m=m), kind_of[0], out['stopped']) if known is not None and kind_of[0] else types.SimpleNamespace(late=None, opened=None)
+        if reserved:
+            out['reserved_for_this_run'] = {'steps': reserved, 'can_begin_here': out['stopped'] is False and now.late is None, 'what_it_means': reservation_says(out['stopped'], now.late)}
+        if now.late is not None:
+            out['too_late'] = now.late
+        if now.opened is not None and out['stopped'] is False:
+            # Round 20: a step that is begun although its command could not say so (a terminal gone, no answer): its actions again. Round 27: none when it is too late.
+            s = BY_NAME[now.opened]
+            out['open_step'] = {'step': now.opened, 'actions': [], 'rollback': s['rollback'], 'next': 'nothing on Railway: do none of the actions that are not done yet. It is too late (' + now.late['code'] + '). ' + now.late['how']} if now.late is not None else {
+                'step': now.opened, 'actions': actions_of(now.opened, kind_of[0]), 'rollback': s['rollback'], 'next': next_of(now.opened, writer_word(chain, d)),
+                **({'before_you_commit': NO_COMMIT_HERE if nothing_to_commit(types.SimpleNamespace(chain=chain), now.opened) else note_the_time(now.opened)} if now.opened in COMMITTED_STEPS else {})}
         # Round 12 (rt-inquisitor claim-falsified:1927): the run line only for a run whose every check READ as valid:
         # the registry VALID and, for an admission run, the sitting-1 binding VALID (never while either is BUSY).
         if (kind_of[0] and out['stopped'] is False and chain_ok == 'VALID' and registry == 'VALID' and sitting1 in (None, 'VALID')
@@ -4201,7 +4202,7 @@ def ids_are_what_they_say(ids, run):
                 raise refused_with('READBACK_ID_OF_OTHER_SERVICE:' + name + ':' + was[1], [{'this_id': i, 'this_file_gives_it_to': name, 'recorded_for': was[1], 'recorded_by': was[3], 'how':
                                    'look at this deployment on Railway. It belongs to ' + was[1] + ': copy the ids again, correct this file and give the same command again. It belongs to ' + name + ': then the file of '
                                    + was[3] + ' had the two exchanged, and a record cannot be corrected. ' + ('Deploy ' + name + ' and ' + was[1] + ' once more (the latest deployment of each, same configuration), wait '
-                                   'until they run, and make this file again' if role == 'deployment' else 'Change nothing and call the coordinator')}])
+                                   'until ' + as_it_must_look((name, was[1]), run) + ', and make this file again' if role == 'deployment' else 'Change nothing and call the coordinator')}])
             need(created is None or second_of(created) == second_of(was[2]), 'DEPLOYMENT_CREATED_AT_CHANGED:' + name)
 
 def deployments_seen(run):
@@ -4322,6 +4323,13 @@ def compliance_place(run, frozen):
     return (active if frozen['kind'] == 'admission' or at >= SITTING_STEPS.index('owner-activation:compliance') else
             commissioned if at >= SITTING_STEPS.index('compliance-commission') else before)
 
+def as_it_must_look(names, run):
+    """Round 27 (rt-labyrinth R26-LAB-2): what to wait for after a deployment of these services, at this place of the run: they run; Compliance only from its owner activation on (freeze_plan.COMPLIANCE_STATE)."""
+    others = sorted(set(names) - {'compliance'})
+    ends = 'compliance' in names and freeze_plan.COMPLIANCE_STATE['SUCCESS'][freeze_plan.COMPLIANCE_PLACES.index(compliance_place(run, run.m))] != 'fine'
+    run_now = others if ends or 'compliance' not in names else sorted(names)
+    return ' and '.join([*([', '.join(run_now) + (' runs' if len(run_now) == 1 else ' run')] if run_now else []), *(['compliance has ended at config.load (CRASHED: that is right before its owner activation, it is not to run yet)'] if ends else [])])
+
 def compliance_may_be_known(ld, run, frozen):
     """Round 23 (after N15), round 25: the one table of Compliance's state (freeze_plan.compliance_unfit), at every export."""
     no = freeze_plan.compliance_unfit(ld, compliance_place(run, frozen))
@@ -4432,14 +4440,14 @@ def same_moment(given, made):
 def begin_if_copied(ev, run, step, name):
     """Round 25 (coordinator, after rt-nemesis NEM-2): the begin of `step`, if the committed_at recorded for `name` there is (typed in whole seconds: to the second) the creation time of a deployment this
     export or this run shows, else None. Such a time was copied from the list of deployments, so it is not the time of the commit, and nobody can type it any more: then the creation times themselves
-    count, from the begin of the step on. A time given for this service alone is compared with this service's deployments alone."""
+    count, from the begin of the step on. Round 27 (rt-labyrinth R26-LAB-1): for whichever service it was typed, it is compared with the deployments of ALL services."""
     f = chain_facts(run.chain, step) or {}
     own = (f.get('committed_at_by_service') or {}).get(name)
     given = own or f.get('committed_at')
     if step not in COMMITTED_STEPS or given is None:
         return None
-    made = [(s['service']['name'], s['latestDeployment']['at']) for s in ev['services'] if s['latestDeployment'] is not None] + [(n, at) for n, rows in deployments_seen(run).items() for _, at, _ in rows]
-    return chain_record(run.chain, step, 'UNKNOWN')['at'] if any([same_moment(given, at) for n, at in made if own is None or n == name]) else None
+    made = [s['latestDeployment']['at'] for s in ev['services'] if s['latestDeployment'] is not None] + [at for rows in deployments_seen(run).values() for _, at, _ in rows]
+    return chain_record(run.chain, step, 'UNKNOWN')['at'] if any([same_moment(given, at) for at in made]) else None
 
 COPIED_HOW = ('committed_at of this step is the time of a deployment, to the second: it was probably copied from the list of deployments, and is not the time of the commit. Nothing has to be deployed for that. The runner knows only that these '
               'deployments were made after the step was begun, not that they came after its commit. Look at the activity of the production environment on Railway now: a service that was deployed BEFORE the '
@@ -4647,16 +4655,28 @@ def at_the_commit(run, step, kind, ev, now):
             e.more = [{'read_before_the_commit': path.removeprefix('?'), 'at': read, 'last_commit': last, 'how': 'take this readback again, after the last commit'}, *e.more]
             raise e
     # Round 25 (rt-nemesis NEM-2): a deployment is created after the commit it comes from. A time that IS the creation time of one was copied from the list of deployments.
-    taken = made_at(kind, ev, last, own, 'exact')
+    taken = made_at(kind, ev, run, last, own, 'exact')
     if taken:
         raise refused_with('COMMITTED_AT_IS_THE_TIME_OF_A_DEPLOYMENT:' + taken[0], [{'your_committed_at': last if not own else own, 'is_when_railway_made_the_deployment_of': taken, 'how': TAKEN_HOW}])
     run = copy.copy(run)
     run.committed = (step, last, own)
     return run, (last, own)
 
-def made_at(kind, ev, given, own, how):
-    """The services whose deployment, as this close file shows it, was made at the very time given for them (own: one for each service; else given, for all): 'exact', or in the same 'second'."""
-    return sorted({n for role, n, _, created in shown_ids_of(kind, ev) if role == 'deployment' and (own.get(n) if own else given) is not None and same_moment(own.get(n) if own else given, created) == how})
+def about_the_commit_time(run, name, kind, ev, facts):
+    """What is shown before the question of EVERY close with a commit (round 27, rt-counterfeit R26-CF2; until then only where the file showed no deployment at all). A deployment made in the same second is
+    named and asked about: a commit can be so quick. Whose deployments the file does not show is said: a time copied from one of those rows cannot be seen here."""
+    own = facts.get('committed_at_by_service') or {}
+    same = made_at(kind, ev, run, facts['committed_at'], own, 'second')
+    staged = ev.get('staged_services') or {'compliance-commission': ['compliance'], 'portal': ['client-portal']}.get(name, [])
+    unseen = sorted(set(staged) - {n for role, n, _, _ in shown_ids_of(kind, ev) if role == 'deployment'})
+    return {'look_at_committed_at': own or facts['committed_at'], **({'in_the_same_second_railway_made_the_deployment_of': same} if same else {}),
+            **({'this_file_shows_no_deployment_of': unseen} if unseen else {}), 'how': NOT_FROM_THE_LIST}
+
+def made_at(kind, ev, run, given, own, how):
+    """The services of which a deployment was made at a typed time: 'exact', or in the same 'second'. Round 27 (rt-labyrinth R26-LAB-1): EVERY typed time (own: one for each service; else given) against EVERY
+    deployment this close file shows and every one the run was shown before, of whichever service."""
+    rows = [(n, created) for role, n, _, created in shown_ids_of(kind, ev) if role == 'deployment'] + [(n, at) for n, seen in deployments_seen(run).items() for _, at, _ in seen]
+    return sorted({n for n, created in rows for t in (own.values() if own else [given]) if t is not None and same_moment(t, created) == how})
 
 TAKEN_HOW = ('the time in the file was taken from the list of deployments. A deployment is made after its commit, so the commit was earlier. Do not deploy anything for this. Look at the activity of the '
              'production environment on Railway for the time of the commit, or give a time a little before it and after this begin, correct committed_at, and give the same command again')
@@ -4738,7 +4758,7 @@ def _verify_kind(kind, ev, d, frozen, step, ctx, evidence_sha, now):
         need(type(ev.get('measured_at')) is str and ISO_INSTANT.fullmatch(ev['measured_at']) is not None,
              'CAPACITY_MEASURED_AT_NOT_CANONICAL')
         try:
-            result = capacity_report.sitting_report({k: v for k, v in ev.items() if k not in ('end_state_export', 'portal_health_read_from')}, now, profile=json.loads(gate5_text('capacity_profile.json')),
+            result = capacity_report.sitting_report({k: v for k, v in ev.items() if k not in set(CAPACITY_CLOSE['sitting']) - set(CAPACITY_MEASURED)}, now, profile=json.loads(gate5_text('capacity_profile.json')),
                                                     future_skew_seconds=CAPTURE_SKEW.total_seconds())  # round 11
         except (ValueError, TypeError, AttributeError, KeyError) as e:
             # Only capacity_report's own codes are shown; any other message (e.g. a fromisoformat error that repeats
@@ -4752,7 +4772,10 @@ def _verify_kind(kind, ev, d, frozen, step, ctx, evidence_sha, now):
         note = result['note']
         run = run_of(d, ctx)
         if run.m['kind'] != 'sitting':
-            need(not {'end_state_export', 'portal_health_read_from'} & set(ev), 'CAPACITY_SCHEMA')
+            extra = sorted(set(ev) - set(CAPACITY_CLOSE[run.m['kind']]))
+            if extra:
+                raise refused_with('CAPACITY_SCHEMA', [{'take_these_keys_out': [credential_plan.outside(x) for x in extra], 'how': 'in an admission run the close file of capacity has exactly ' + ' and '.join(CAPACITY_CLOSE['admission']) +
+                                                        ': take the others out and give the same command again'}])
             return note, None
         # Round 19 (class D): sitting 1's last step also proves what sitting 1 left: a full export equal to the plan's end state.
         need('end_state_export' in ev, 'CAPACITY_END_STATE_EXPORT_REQUIRED')
@@ -5998,10 +6021,13 @@ def halt(run, name, cause, detail='', revoke=False, revoke_steps=()):
                     run.append(n, 'FAIL', note=credential_plan.shortened(safe_text(reason), 200))
             except (Refused, OSError) as e:
                 code = str(e) if isinstance(e, Refused) else type(e).__name__
-                raise Refused('STEP_FAILED_STOPPED:' + name + ':' + writing + ':' + credential_plan.shortened(safe_text(code), 80)
-                              + undurable(marked, latched)) from None
+                raise refused_with('STEP_FAILED_STOPPED:' + name + ':' + writing + ':' + credential_plan.shortened(safe_text(code), 80) + undurable(marked, latched),
+                                   [] if isinstance(e, Refused) or undurable(marked, latched) else [{'the_disk': type(e).__name__, 'how': DISK_REFUSES}]) from None
         if not (latched or filed):
             raise Refused('STEP_FAILED_STOPPED:' + name + ':STOP_NOT_LATCHED' + (undurable(marked) or ':RUN_STOP_COMMAND_FIRST'))  # round 23: kept nowhere: no further command at all
+
+DISK_REFUSES = ('the disk of this Mac is full or refuses: the stop holds already, only its record could not be written. Make room on this Mac (or connect the disk), then give `stop` on this run again until it answers 0. '
+                'Do nothing more on Railway for this run')  # round 27 (rt-siphon R26-SI2)
 
 def stop_complete(run):
     """Every layer holds: the key-store latch, the chained STOP record, and no step left open."""
@@ -6164,7 +6190,9 @@ class Command:
         if run is None:
             return 'nothing'  # the run was never loaded: there was nothing to write a record with
         if run.halted or run.chain.pending is not None:
-            return 'stopped' if stop_complete(run) else None
+            if not stop_complete(run):
+                return None
+            return 'stopped' if run.reserved is None or run.status(run.reserved) is not None else credential_plan.STANDS['stopped'] + '. ' + run.reserved + ': ' + reservation_says(True, None)
         if run.landed not in ('UNKNOWN', 'PASS') and run.wrote:
             return credential_plan.NO_STEP_BUT + '; '.join(dict.fromkeys(run.wrote))
         return {'UNKNOWN': 'begun', 'PASS': 'closed'}.get(run.landed, 'nothing')
@@ -6179,14 +6207,22 @@ class Command:
                 load_chain(self.d, m, m_sha)
 
     def look_at_sitting1(self, run):
-        """Round 20 (rt-splitsecond p16): the last look of an admission run covers sitting 1's STOP file and markers too."""
-        if run is None or run.m['kind'] != 'admission' or run.halted:
-            return
-        d1, bound = Path(run.m['sitting1']['run_dir']), run.m['sitting1']['run_id']
-        sighting = stop_sighted(d1, 'STOP_SEEN_BY_ADMISSION_RUN', who=Owners(bound))
-        if sighting is not None:
-            halt(run, self.name, 'SITTING1_STOPPED', 'STOP_SEEN_AT_END_OF_COMMAND', revoke_steps=self.passed(run))
-            raise sitting1_is_stopped(d1, sighting, bound)
+        """Round 20 (rt-splitsecond p16): the last look of an admission run covers sitting 1 too."""
+        if run is not None and not run.halted:
+            sitting1_goes_on(run, self.name, 'STOP_SEEN_AT_END_OF_COMMAND', self.passed(run))
+
+def sitting1_goes_on(run, name, where, revoke_steps=()):
+    """Round 27 (rt-usurper R26-USURPER-1, rt-splitsecond R26-SPLIT-1): the look for a stop of the sitting 1 an admission run is bound to: its STOP file, its markers AND its latch in the key store, wherever the run's own
+    are asked: after each record and before the screen speaks (init too). No answer refuses."""
+    if run.m['kind'] != 'admission':
+        return
+    d1, bound = Path(run.m['sitting1']['run_dir']), run.m['sitting1']['run_id']
+    who = Owners(bound)
+    latched = look_patiently(lambda: latch_read(d1, bound, run.ks, who))
+    sighting = stop_sighted(d1, 'STOP_SEEN_BY_ADMISSION_RUN', who=who, found=('KEY_STORE',) if latched else ())
+    if sighting is not None:
+        halt(run, name, 'SITTING1_STOPPED', where, revoke_steps=revoke_steps)
+        raise sitting1_is_stopped(d1, sighting, bound)
 
 def ends_for(run, name, error):
     """Round 20: the ONE decision about an exception that leaves a begin or close once the run is loaded: (cause, detail) of ENDS, or
@@ -6461,6 +6497,8 @@ def doubts_of_sitting1(m):
         return []
     bound = m['sitting1']
     try:
+        who = owners(Path(bound['run_dir']), keystore())  # round 27 (rt-usurper R26-USURPER-4): of its own directory only: another one there has no doubts, and that says nothing
+        need(who.own == who.place == bound['run_id'], NOT_THE_RUNS_DIRECTORY)
         return own_doubts(types.SimpleNamespace(d=Path(bound['run_dir']), m=bound, key=keystore().get_key(bound['run_id'])))
     except (Refused, OSError) as e:
         return [{'not_read': 'UNREADABLE:' + credential_plan.shortened(safe_text(e), 100)}]
@@ -6582,11 +6620,89 @@ def onetime_id(run, name):
     t = run.m['target']
     return sha((name + ':' + t['project_id'] + ':' + t['environment_id']).encode())
 
+def reservation_says(stopped, late):
+    """Round 27 (rt-nemesis R26-NEM-4, rt-inquisitor R26-INQ-4): what a one-time step that a run holds without having begun it can still become. The ONE sentence of status, `stop` and every refusal."""
+    if stopped is True or late:
+        return ('it was reserved for this run and never started. This run ' + ('is stopped' if stopped is True else 'can no longer be completed') + ', so the step can never begin here, and no other run can begin it either. '
+                'Change nothing and contact the coordinator')
+    if stopped is not False:
+        return 'it is reserved for this run and not begun. Whether this run is stopped is not known now: give `status` again before anything else'
+    return 'a begin was cut off before its record. It is not begun, and only this run can begin it'
+
+def reserved_by(run):
+    """The one-time steps this run holds and has not begun; nothing where the key store does not answer (`status` says that)."""
+    with contextlib.suppress(Refused):
+        return [n for n in ONE_TIME_STEPS if n in KIND_STEPS[run.m['kind']] and run.status(n) is None and onetime_holder(run, n) == run.m['run_id']]
+    return []
+
+def still_reserved(run):
+    """What `stop` says of a one-time step that this run holds and never began."""
+    names = reserved_by(run)
+    return {'reserved_for_this_run': {'steps': names, 'can_begin_here': False, 'what_it_means': reservation_says(True, None)}} if names else {}
+
 def onetime_free(run, name):
     """Free, or held by this very run (its begin was killed between the latch and the record; nothing was started). Whether
     this run already began the step is step_ready's question (STEP_ALREADY_BEGUN_NO_RETRY)."""
     if name in ONE_TIME_STEPS:
         need_the_latch(name, onetime_holder(run, name) or run.m['run_id'], run.m['run_id'])
+        not_begun_elsewhere(run, name)
+
+def every_directory(top):
+    """Every directory below top, at any depth, without the runner's own two and without following a link: (path, its entries, or None where it could not be read)."""
+    todo = [Path(top)]
+    while todo:
+        d = todo.pop()
+        try:
+            names = sorted(names_in(d))
+            todo += [d / n for n in names if n not in (STOP_MARKERS, REGISTRY_NAME) and is_kind(d / n, stat.S_ISDIR)]
+        except FileNotFoundError:
+            continue  # it went away meanwhile
+        except OSError:
+            names = None
+        yield d, names
+
+def begun_there(d, names, name, target):
+    """(what the directory d says of the one-time step, the run it names): 'begun' (a record of it, or the bytes prepared for one, for this production or for one that nobody can name), 'unread', 'damaged', or
+    None. A warning and no proof: the key of that run may be gone with the keychain, so no signature is asked for."""
+    found, of_run = None, None
+    for n in [n for n in names if RECORD_FILE.fullmatch(n) or PREPARED.fullmatch(n)]:
+        try:
+            data = whole_file(d / n)
+        except Refused:
+            return 'unread', None
+        try:
+            r = strict_json(data or b'', 'RECORD')[1]
+        except (Refused, RecursionError):
+            r = {}
+        if r.get('step') == name and r.get('status') in ('UNKNOWN', 'PASS', 'FAIL'):
+            found, of_run = 'begun', credential_plan.shortened(safe_text(r.get('run_id')), 8)
+        elif 'step' not in r and RECORD_FILE.fullmatch(n):  # prepared bytes that were cut off came never to a record, and so never to GO
+            found = found or 'damaged'
+    if found is not None:
+        try:
+            of = strict_json(whole_file(d / MANIFEST) or b'', 'MANIFEST')[1].get('target')
+        except (Refused, RecursionError):
+            of = None
+        ids = ('project_id', 'environment_id')
+        if type(of) is dict and all([type(of.get(k)) is str and freeze_plan.UUID.fullmatch(of[k]) for k in ids]) and any([of[k] != target[k] for k in ids]):
+            return None, None  # the run of another production
+    return found, of_run
+
+def not_begun_elsewhere(run, name):
+    """Round 27 (rt-revenant R26-REV-2): before a one-time step takes its latch, every directory below the private root is asked too. With the keychain and the record of used evidence both older than a begin,
+    only the record in that run's own directory still says that the step was given its GO. A copy of this run counts like any other run."""
+    if not isinstance(run.d, Path):
+        return  # a rehearsal: no directory is its own; the repoint asks this for the real run (repoint_readiness)
+    for d, names in every_directory(PRIVATE_ROOT.resolve()):
+        if names is not None and same_file(d, run.d):
+            continue
+        what, of_run = ('unread', None) if names is None else begun_there(d, names, name, run.m['target'])
+        if what == 'begun':
+            raise refused_with('ONE_TIME_STEP_BEGUN_IN_ANOTHER_DIRECTORY', [{'step': name, 'begun_by_run': of_run, 'its_directory': str(d)}, *ask_railway(name, 'a record of it stands in this other directory')])
+        if what is not None:
+            raise refused_with('ONE_TIME_STEP_NOT_KNOWN_FROM_ANOTHER_DIRECTORY', [{'step': name, 'its_directory': str(d), 'how': (
+                'this directory gave no answer, so nobody can say whether the step was begun there. Look whether its disk is connected and give the same command again. If it stays so: contact the coordinator' if what == 'unread' else
+                'a record in this directory is damaged, so nobody can say whether the step was begun there. ' + NOTHING_BACK[0].upper() + NOTHING_BACK[1:])}])
 
 LATCH_LOST = 'ONE_TIME_LATCH_LOST'
 
@@ -6603,15 +6719,15 @@ def onetime_not_lost(ks, target, claims, run=None):
     for name in ONE_TIME_STEPS:
         claimed = {i: mk['run_id'] for i, mk in claims.items() if mk['step'] == name}
         if claimed and onetime_holder(of, name) is None:
-            raise refused_with(LATCH_LOST + ':' + name, ask_railway(name, 'the key store does not know it any more: the keychain was put back from an older copy or reset'))
+            raise refused_with(LATCH_LOST + ':' + name, ask_railway(name, 'the key store does not know it any more: the keychain is an older one, or it was reset'))
         if run is not None and run.status(name) is None and {i for i, r in claimed.items() if r == run.m['run_id']}.difference(*cut_off(run.d, run.key, run.m['run_id']).get(name, {}).values()):
-            raise refused_with(RECORD_GONE + ':' + name, ask_railway(name, 'its record is not here any more: a file of this run was removed, or the run and the keychain were put back from older copies'))
+            raise refused_with(RECORD_GONE + ':' + name, ask_railway(name, 'its record is not here any more: a file of this run was removed, or the run and the keychain are older ones'))
 
 def ask_railway(name, how_so):
     return [{'first': 'look on Railway, before anything else: ' + ('did the credential writer run? Which names of the credential plan are set on the services, and since when?'
                                                                    if name == 'secret-provision' else 'did the one-shot of Compliance run? Is its store still empty?'),
              'what_it_means': name + ' was begun once, and ' + how_so + '. It must not start again',
-             'how': 'put nothing back and take nothing away. Contact the coordinator with what Railway shows'}]
+             'how': NOTHING_BACK}]
 
 def cut_off(d, key, run_id):
     """The one-time steps whose begin was cut off before its record was in place: {step: {the name of the bytes it prepared: the claims they account for, the evidence they
@@ -6642,29 +6758,47 @@ def take_onetime(run, name):
     holds this run's id, so this run can begin again. Another run's value refuses. Never released, never cleared: a run
     that stops between the latch and the record keeps every other run out."""
     if name in ONE_TIME_STEPS:
+        # Round 27 (rt-nemesis R26-NEM-1, rt-splitsecond R26-SPLIT-2): minutes can lie between the begin and here (the writer's hidden entries). What can have changed is asked again before anything is taken that is never given back.
+        look_patiently(run.ask_the_latch)
+        stop_seen(run, name, 'STOP_SEEN_AT_RECORD')
+        step_in_time(run, name, dt.datetime.now(dt.timezone.utc))
         onetime_not_lost(run.ks, run.m['target'], registry_guard(lambda: evidence_claims(run.ks), run.ks, run.m['target'], run), run)
         again = name + ' (a step that starts once per production) for this run in the key store: begin it again in THIS run, for no other run can'
+        not_begun_elsewhere(run, name)
         holder = latch_onetime(run, name, lambda: run.wrote.append('it may have reserved ' + again))
         need_the_latch(name, holder, run.m['run_id'])
-        run.wrote[:] = ['it reserved ' + again]
+        run.wrote[:], run.reserved = ['it reserved ' + again], name
 
 def need_the_latch(name, holder, run_id):
     """Round 26 (rt-inquisitor INQ-2): the refusal names the run that holds the step: it may have been cut off right before its begin, and then the step is begun there and nowhere else."""
     if holder in (None, run_id):
         need(holder is not None, 'KEYSTORE_READ_FAILED')
         return
-    raise refused_with('ONE_TIME_STEP_ALREADY_STARTED', [{'step': name, 'held_by_run': holder[:8], 'its_directory': directory_of(holder) or 'not found below ' + str(PRIVATE_ROOT.resolve()), 'how':
-                       'give `status` with the directory of that run. Is the step NOT_STARTED there, and the run not stopped: begin it there. Otherwise look on Railway what the step did, change nothing and call '
-                       'the coordinator'}])
+    own, others = directories_of(holder)
+    how, says = 'look on Railway what the step did, change nothing and call the coordinator', None
+    if own is not None:
+        with contextlib.suppress(Refused, OSError):
+            says = status(own)
+    held = (says or {}).get('reserved_for_this_run') or {}
+    if name in held.get('steps', ()):  # round 27 (rt-nemesis R26-NEM-4): what that run says of itself, not what it may have been
+        how = 'its own `status` says: ' + held['what_it_means'] + ('. So begin it there, with the directory above' if held['can_begin_here'] else '')
+    raise refused_with('ONE_TIME_STEP_ALREADY_STARTED', [{'step': name, 'held_by_run': holder[:8], 'its_directory': str(own) if own is not None else 'not found: none below ' + str(PRIVATE_ROOT.resolve()) + ' is proven to be its own',
+                                                          **({'only_copies_of_it': others} if others else {}), 'how': how}])
 
-def directory_of(run_id):
-    """Where a run of this id says it is, or None: a help for the reader, no proof."""
-    with contextlib.suppress(OSError):
-        for d in sorted(PRIVATE_ROOT.resolve().iterdir()):
+def directories_of(run_id):
+    """(the run's own directory, or None; every other directory below the private root that names this run). Round 27 (rt-labyrinth R26-LAB-3, rt-inquisitor R26-INQ-8, rt-usurper R26-USURPER-3): its own is the one the
+    key store and the inode say (owners); a copy has the same manifest, and nothing can be begun or learned there."""
+    own, others = None, []
+    for d, names in every_directory(PRIVATE_ROOT.resolve()):
+        if MANIFEST in (names or ()):
             with contextlib.suppress(Refused, OSError):
                 if (_load_manifest(d)[0] or {}).get('run_id') == run_id:
-                    return str(d)
-    return None
+                    who = owners(d, keystore())
+                    if who.own == who.place == run_id:
+                        own = d
+                    else:
+                        others.append(str(d))
+    return own, others
 
 def repair_onetime(run, best_effort=False):
     """Round 18 (rt-blackout latch_gap): at every load, under the run lock, before anything else: a one-time step of THIS run
@@ -6754,7 +6888,7 @@ def _stop(d):
         # Round 22: a run that is not stopped yet is stopped by it. Round 23 (N4, rt-inquisitor p51, rt-splitsecond race_stop_again): when every layer of a stop is there
         # already, by whichever command, that is the answer (0), not a refusal: nothing is typed and nothing written.
         if not (unanchored or uncommitted or open_steps or revoke or not run.latched or not run.chain.stop_recorded):
-            run.later.append(({'run': 'STOPPED', 'anchored': True, 'nothing_left_to_write': 'the STOP record, the FAIL of every begun step and the latch in the key store are there'}, None))
+            run.later.append(({'run': 'STOPPED', 'anchored': True, 'nothing_left_to_write': 'the STOP record, the FAIL of every begun step and the latch in the key store are there', **still_reserved(run)}, None))
             return 'STOPPED'
         with interruptible():
             confirm('STOP ' + run.head_code())
@@ -6776,7 +6910,7 @@ def _stop(d):
             clear_leftovers(run)
         fsync_dir(d)
         run.later.append(({'run': 'STOPPED', 'anchored': True, 'step': name, 'revoked': sorted(revoke),
-                           'evidence_claims': written}, None))
+                           'evidence_claims': written, **still_reserved(run)}, None))
     return 'STOPPED'
 
 def stop_without_the_records(d, code):
@@ -6797,10 +6931,10 @@ def stop_without_the_records(d, code):
         'the_runs_it_stops': {who.own[:8]: 'the run whose directory this is', who.place[:8]: 'the run whose place this is: its own directory is elsewhere'}}
     show(json.dumps({'why_no_record_can_be_written': code, **named, 'what_it_means':
                      'another command is running in this run directory. Type the phrase to put your STOP beside it: that command then ends the run before its next record, before it lets the writer start, and before it says that '
-                     'something may be done. While the writer runs: within a second, or within some seconds if only the key store takes your stop' if locked else
-                     'the phrase stops BOTH of these runs. To stop only one of them: do not answer, put each directory back at its own place, and give `stop` there' if len(ids) == 2 else
+                     'something may be done. While the credential writer runs: within a second if the disk takes your stop; if the disk is full, only Ctrl-C in its own terminal ends it' if locked else
+                     'the phrase stops BOTH of these runs. If only one of them is to stop: do not answer, and contact the coordinator' if len(ids) == 2 else
                      'the key store or the disk gave no answer in time, or refused. That says nothing about the run. Type the phrase to stop it now, without its records' if silent else
-                     'this run cannot go on as it is. If this is not the Mac and the user it was begun with, or if you have the missing files: go back to them. Otherwise stop it '
+                     'this run cannot go on as it is. If this is not the Mac and the user it was begun with: go to those. Otherwise stop it '
                      'here and contact the coordinator'}))
     try:
         with interruptible():
@@ -6821,8 +6955,8 @@ def stop_without_the_records(d, code):
                      'held_by': (['MARKER' if who.runs else 'MARKER_OF_THIS_PATH'] if sighted.durable else []) + (['KEY_STORE'] if latched else []) + (['STOP_FILE'] if filed else []),
                      **(lines if away(who) or not who.runs or not everyone else {}),
                      **({'next': 'when the other command has ended: give `stop` again, it writes the records', **({} if sighted.durable or filed else {'the_disk_did_not_take_it':
-                         'only the key store holds this stop. If the credential writer is running just now, it is ended within some seconds if the key store answers there too. Look at its terminal; if it goes on, press Ctrl-C there'})} if locked else
-                        {'next': 'the records are not written yet: unlock the keychain, look whether the disk is connected, and give `stop` again until it answers 0: it writes them (STOP, and FAIL for a begun step)'} if silent else
+                         'the disk is full or refuses, so only the key store holds this stop. The credential writer does not see that while it runs: if it is running just now, press Ctrl-C in its terminal. Every other command sees it before its next record. Make room on this Mac'})} if locked else
+                        {'next': 'the records are not written yet: unlock the keychain, look whether the disk is connected and has room, and give `stop` again until it answers 0: it writes them (STOP, and FAIL for a begun step)'} if silent else
                         {'next': 'the stop holds without its records: they cannot be written while files of the run, or its items in the keychain, are missing or not what the runner wrote. Giving `stop` again changes nothing until '
                                  'then. Contact the coordinator'} if done else {})}))
     return 'STOPPING'  # round 26: 0 only when the stop and its records stand
@@ -6907,24 +7041,15 @@ def keep_plan(d, path, plan_sha):
 
 def registry_is_sound(ks):
     """Round 22 (K18): before a new run writes anything, that the registry of used evidence can serve it. A key store that was reset lost more than the
-    registry's anchor: the latches of the one-time steps (R6-Q1) were in it too, and the old registry is their last trace. So no way is offered when it
-    holds the claim of a one-time step, or cannot be read whole."""
+    registry's anchor: the latches of the one-time steps (R6-Q1) were in it too, and the old registry is their last trace. So no way is offered
+    (round 27: also not when no claim of such a step is seen in it)."""
     try:
         return registry_check(ks, create=False)
     except Refused as e:
         code = str(e)
         if code not in REGISTRY_DAMAGE:
             raise
-    used = code != 'EVIDENCE_REGISTRY_UNANCHORED'  # anything else is damage, not a reset; and then every marker was read (registry_state)
-    if not used:
-        steps = [strict_json(bounded_read(registry_dir() / e, RECORD_LIMIT, 'EVIDENCE_MARKER'), 'EVIDENCE_MARKER')[1]['step']
-                 for e in os.listdir(registry_dir()) if not e.startswith('.tmp-')]
-        used = any([step in ONE_TIME_STEPS for step in steps])
-    raise refused_with(code + ':NOTHING_WAS_WRITTEN', [{'directory': str(registry_dir()), 'what_it_means': 'the record of the evidence that earlier runs used does not fit this key store'
-                       + ('' if used else ': the keychain was reset, or this is another Mac or another user'), 'how':
-                       'do not remove anything. Contact the coordinator: a step that runs once per project may have been used, or the directory is damaged' if used else
-                       'if this is not the Mac and the user of the earlier runs: go back to them. If the keychain was reset, its record of the one-time steps is gone too: look on Railway first that '
-                       'the credential writer never ran (no credential name of the plan is set there) and that Compliance was never commissioned. Only then put this directory away and give init again'}])
+    raise refused_with(code + ':NOTHING_WAS_WRITTEN', registry_line())
 
 def begin(d, name, frozen_path, binding=None, evidence=None, export=None):
     with Command(d, name) as seen:
@@ -6948,6 +7073,29 @@ def step_ready(run, frozen, kind, name, now):
         need(not blocking, 'ADMISSION_BLOCKED_BY_DECISIONS:' + ','.join(blocking))
     step_in_time(run, name, now)
 
+def what_now(run, kind, stopped, now=None):
+    """Round 27 (rt-nemesis R26-NEM-1, 3, 4): the ONE answer to what may be done next in a run, for every step of both kinds: opened (the step that is begun, or None), step (that one, or the next), and late (None, or
+    why nothing more may be done: the lines `status` shows). What a refusal of begin or close says about time comes from the same rules (in_time, lost_by_time, the age of the baseline)."""
+    now, state = now or dt.datetime.now(dt.timezone.utc), chain_state(run.chain)
+    opened = next((n for n, st in state.items() if st == 'UNKNOWN'), None)
+    at, late = opened or next((n for n in KIND_STEPS[kind] if state.get(n) != 'PASS'), None), None
+    if stopped is False and at is not None:
+        code = too_late(run, at)
+        if code is not None:
+            late = {'step': at, 'code': code, 'how': credential_plan.how_of(code) or LATE_HOW}
+        elif old_baseline(run, at, now):
+            late = {'step': at, 'code': BASELINE_TOO_OLD, 'how': credential_plan.how_of(BASELINE_TOO_OLD)}
+        else:
+            code = lost_by_time(run, now)
+            if code is not None:
+                late = {'step': at, 'code': code, **LOST_BY_TIME, 'how': 'begin nothing more. ' + LATE_HOW[0].upper() + LATE_HOW[1:]}
+    return types.SimpleNamespace(opened=opened, step=at, late=late)
+
+def old_baseline(run, name, now):
+    """Whether the baseline is too old for the repoint, and the repoint is still to come (round 26, INQ-9; round 27, rt-inquisitor R26-INQ-14: also while a step before it is the next one)."""
+    state = chain_state(run.chain)
+    return state.get('baseline') == 'PASS' and state.get(CUSTODY_STEP) is None and name in SITTING_STEPS and SITTING_STEPS.index(name) <= SITTING_STEPS.index(CUSTODY_STEP) and not baseline_young_enough(run, now)
+
 def step_in_time(run, name, now):
     """The clock rules of a begin (repeated after the typed confirmation, which has no time limit)."""
     if run is not None:
@@ -6958,7 +7106,7 @@ def step_in_time(run, name, now):
         if code is not None:
             raise refused_with(code, [LOST_BY_TIME, {'how': 'do not begin this step: it starts once per production, and this run can no longer be completed. ' + LATE_HOW[0].upper() + LATE_HOW[1:]}])
 
-LOST_BY_TIME = {'this_run_cannot_be_completed_any_more': 'the first due that closed-configuration recorded is over, or less than an hour away: control-activation and schedule-activation will refuse'}
+LOST_BY_TIME = {'this_run_cannot_be_completed_any_more': 'the first due that closed-configuration recorded is over, or less than an hour away: the activations that are still to come (control-activation, schedule-activation) will refuse'}
 
 def lost_by_time(run, now=None):
     """Round 26 (rt-nemesis NEM-4): why this run can no longer be completed, from closed-configuration until schedule-activation: the refusal its last activation would give now; or None."""
@@ -7023,10 +7171,21 @@ def first_due_shown(now):
     return {'BACKUP_FIRST_DUE_UTC_SECONDS_of_observer': first_due_for(now), 'right_if_you_close_before': midnight.isoformat(),
             'how': 'if the close comes later than that, the number of the next day is needed: then set it on observer anew, commit and deploy observer before you close'}
 
+# Round 27 (rt-nemesis R26-NEM-5): the keys of the close file of capacity, by the kind of the run: the begin screen, the check at the close and the examples come from here.
+CAPACITY_MEASURED = ('measured_at', 'stores')
+CAPACITY_CLOSE = {'sitting': (*CAPACITY_MEASURED, 'end_state_export', 'portal_health_read_from'), 'admission': CAPACITY_MEASURED}
+
+def actions_of(name, kind):
+    """The actions of a step as this kind of run does them."""
+    if name == 'capacity' and kind == 'admission':
+        return (BY_NAME[name]['actions'][0], 'Close evidence: exactly ' + ' and '.join(CAPACITY_CLOSE[kind]) + ' (docs/deploy/gate5-examples/admission.capacity.close.json). No end_state_export and no '
+                'portal_health_read_from: they belong to the sitting, whose end state the baseline of this run has compared already')
+    return BY_NAME[name]['actions']
+
 def begin_screen(name, kind, head, pre):
     """What every begin shows before its typed confirmation: the step's actions and rollback, word for word."""
     s = BY_NAME[name]
-    return {'step': name, 'run_kind': kind, 'chain_head': head, 'actions': s['actions'] + ((ADMISSION_RUN_NOTE,) if kind == 'admission' else ()),
+    return {'step': name, 'run_kind': kind, 'chain_head': head, 'actions': actions_of(name, kind) + ((ADMISSION_RUN_NOTE,) if kind == 'admission' else ()),
             'rollback': s['rollback'], 'pre_check': pre, 'forbidden_during_sitting': list(FORBIDDEN_DURING_SITTING),
             **({'starts_only_once': STARTS_ONLY_ONCE} if name in ONE_TIME_STEPS else {}),
             **({'before_you_commit': note_the_time(name)} if name in COMMITTED_STEPS else {}), **must_run_first(name),
@@ -7058,6 +7217,7 @@ def _begin(d, name, frozen_path, binding, evidence, seen, export=None):
         stop_seen(run, name, 'STOP_SEEN_AT_BEGIN')  # round 6b/17: durable before refusing
     sitting1_check(run, name)  # round 11: after this run's own STOP-file halt (again at the record, under sitting 1's lock)
     step_ready(run, frozen, kind, name, dt.datetime.now(dt.timezone.utc))
+    need(run is None or name == CUSTODY_STEP or not old_baseline(run, name, dt.datetime.now(dt.timezone.utc)), BASELINE_TOO_OLD)  # round 27 (rt-inquisitor R26-INQ-14); the repoint asks it itself, with all it needs (repoint_readiness)
     pre, pre_sha, pre_ev, exp, exp_facts, pre_facts, parts = None, None, None, None, None, None, []
     need(export is None or s['pre_export'], 'STEP_TAKES_NO_PRODUCTION_EXPORT')
     if s['pre']:
@@ -7684,6 +7844,7 @@ def repoint_readiness(run, frozen, now=None):
     need(not exists(run.d / 'writer-state.json'), 'NOT_READY:secret-provision:WRITER_STATE_ALREADY_PRESENT')
     latches = {}
     for n in ONE_TIME_STEPS:
+        not_begun_elsewhere(run, n)
         lid = onetime_id(run, n)
         latches[lid] = run.ks.get_onetime(lid)
     try:
@@ -7835,28 +7996,13 @@ def look_patiently(look):
 
 class StopWatch:
     """The look for a stop every WRITER_STOP_POLL_SECONDS while the writer runs. Round 20: a look that gets no answer is repeated; no
-    answer for STOP_LOOK_PATIENCE_SECONDS ends the writer (a stop could not be seen any more)."""
+    answer for STOP_LOOK_PATIENCE_SECONDS ends the writer (a stop could not be seen any more). Round 27: the disk only. A stop that only the key store took (a full disk) is not seen here: whoever gives it is
+    told to press Ctrl-C in the writer's terminal. (Round 26 asked the key store from a second thread: descriptors, signals and the terminal had to be right for two at once.)"""
     def __init__(self, d):
-        self.d, self.blind_since, self.latch, self.told = d, None, None, False
-    def ask_the_latch_too(self):
-        """From GO on: a stop that only the key store took (LatchWatch)."""
-        who = proven_bound(self.d) if self.d is not None else None
-        if who is not None and who.place is not None:
-            self.who, self.latch = who, LatchWatch(keystore(), who.place)
-    def end(self):
-        if self.latch is not None:
-            self.latch.over.set()
+        self.d, self.blind_since = d, None
     def look(self):
         if self.d is None:
             return
-        if self.latch is not None and self.latch.seen.is_set():
-            with contextlib.suppress(Refused):  # its marker; if the disk gives no answer: the latch itself holds the stop
-                stop_sighted(self.d, STOP_DURING_WRITER, found=('KEY_STORE',), of=self.who.place, who=self.who)
-            raise Refused(STOP_DURING_WRITER)
-        if self.latch is not None and self.latch.blind.is_set() and not self.told:
-            self.told = True
-            with contextlib.suppress(Refused):
-                show(json.dumps({'the_key_store_gave_no_answer': 'it is not asked for a stop any more while the writer runs. A `stop` in another terminal still ends the writer if the disk takes it; Ctrl-C here does always'}))
         try:
             seen = stop_sighted(self.d, STOP_DURING_WRITER) is not None
         except Refused:
@@ -7865,27 +8011,6 @@ class StopWatch:
             return
         self.blind_since = None
         need(not seen, STOP_DURING_WRITER)
-
-WRITER_LATCH_POLL_SECONDS = 3.0
-
-class LatchWatch(threading.Thread):
-    """Round 26 (coordinator, after rt-splitsecond R25-S1): asks the key store every WRITER_LATCH_POLL_SECONDS whether this run is stopped, while the writer runs after GO. In a thread of its own, so that a key
-    store that hangs or asks for a password delays nobody: the look at the disk and the wait for the writer go on, and no answer is no stop; after the first one it asks no more (blind). It only reads, and it ends nothing itself: it says what
-    it saw (seen), and the runner's own look acts on it. It takes no signal (they are the main thread's), and nobody waits for its end."""
-    def __init__(self, ks, run_id):
-        super().__init__(daemon=True)
-        self.ks, self.run_id, self.seen, self.blind, self.over = ks, run_id, threading.Event(), threading.Event(), threading.Event()
-        self.start()
-    def run(self):
-        signal.pthread_sigmask(signal.SIG_BLOCK, TRAP)
-        while not self.over.wait(WRITER_LATCH_POLL_SECONDS):
-            held = 'no answer'
-            with contextlib.suppress(Exception):
-                held = self.ks.get_stop(self.run_id)
-            if held == 'STOP':
-                return self.seen.set()
-            if held is not None:  # no answer: a locked keychain may open a window for its password each time it is asked, so it is asked no more, and that is said (StopWatch.look)
-                return self.blind.set()
 
 def _wait_watching_stop(p, timeout, stop_dir):
     """Round 5: while the writer runs, a plain STOP file in the run directory (out of band, unlocked) ends it: the
@@ -7994,7 +8119,9 @@ def run_writer_process(args, timeout, on_ready=None, write_seconds=None):
     try:
         p = subprocess.Popen(args, preexec_fn=child, pass_fds=tuple(fds[1:3]) if fds else ())
         if fds:
-            os.close(ready_w); os.close(go_r)
+            for fd in (ready_w, go_r):  # the writer's ends; round 27 (rt-splitsecond R26-SPLIT-3): a number that is closed belongs to nobody here any more
+                fds.remove(fd)
+                os.close(fd)
             rc = _wait_ready(p, timeout, stop_dir, ready_r, go_w, on_ready, write_seconds or writer_write_seconds)
         else:
             with interruptible():
@@ -8027,14 +8154,7 @@ def _wait_ready(p, timeout, stop_dir, ready_r, go_w, on_ready, write_seconds=Non
     Anything else on the pipe refuses WRITER_READY_INVALID (the caller kills the group). Round 15 (rt-blackout
     partial-write-left:3654): READY after the preflight deadline refuses WRITER_TIMEOUT before on_ready (nothing is
     recorded, no latch, no GO); round 23: while on_ready runs, writer_lives asks this writer; when GO is answered a new deadline starts: write_seconds(n) for the n planned writes."""
-    watch = StopWatch(stop_dir)
-    try:
-        return _wait_ready_watched(p, timeout, watch, ready_r, go_w, on_ready, write_seconds)
-    finally:
-        watch.end()
-
-def _wait_ready_watched(p, timeout, watch, ready_r, go_w, on_ready, write_seconds):
-    deadline, buf, answered = time.monotonic() + timeout, b'', False
+    deadline, buf, answered, watch = time.monotonic() + timeout, b'', False, StopWatch(stop_dir)
     while True:
         watch.look()
         need(time.monotonic() < deadline, 'WRITER_TIMEOUT')
@@ -8057,7 +8177,6 @@ def _wait_ready_watched(p, timeout, watch, ready_r, go_w, on_ready, write_second
                 deadline = time.monotonic() + (write_seconds or writer_write_seconds)(n)  # the write phase's own
                 os.write(go_w, b'GO\n')
                 answered = True
-                watch.ask_the_latch_too()
         rc = p.poll()
         if rc is not None:
             return rc
@@ -8232,13 +8351,10 @@ def _close_locked(run, frozen, name, result, evidence, confirmed, reason=None, t
             # limitations, whose statement it is) is on the screen before it is confirmed.
             say(run.d, run, name, json.dumps({'step': name, 'pass_will_record': note}))
             show_facts(facts)
-            if name == 'capacity' or (facts or {}).get('committed_at') and name in COMMITTED_STEPS:
+            if name == 'capacity' and run.m['kind'] == 'sitting' or (facts or {}).get('committed_at') and name in COMMITTED_STEPS:
                 nothing_by_hand(run, name, raw_sha)
             if (facts or {}).get('committed_at') and name in COMMITTED_STEPS:  # behind that question, so that "answer no" means the last one
-                # Round 25 (NEM-2): no deployment is in this file to compare it with. Round 26 (CF2): or one was made in that very second: a commit can be so quick, so it is asked, not refused.
-                same = made_at(s['evidence'], ev, facts['committed_at'], facts.get('committed_at_by_service') or {}, 'second')
-                if same or not any([x[0] == 'deployment' for x in shown_ids_of(s['evidence'], ev)]):
-                    show(json.dumps({'look_at_committed_at': facts.get('committed_at_by_service') or facts['committed_at'], **({'in_the_same_second_railway_made_the_deployment_of': same} if same else {}), 'how': NOT_FROM_THE_LIST}))
+                show(json.dumps(about_the_commit_time(run, name, s['evidence'], ev, facts)))
             export = ev if s['evidence'] in ('baseline', 'adopt') else next(
                 (ev[k] for k in NESTED_EXPORTS.get(s['evidence'], ()) if ev and k in ev), None)
             for line in export_words(export) if export else ():

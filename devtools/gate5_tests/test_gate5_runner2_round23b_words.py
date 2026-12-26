@@ -82,7 +82,7 @@ class NoStop(state.StopAlwaysWorks):
         put = {"away": (lambda: self.run.rename(away), lambda: away.rename(self.run)), "mode": (lambda: self.run.chmod(0o755), lambda: self.run.chmod(0o700)),
                "another": (lambda: (self.run.rename(away), self.run.mkdir(mode=0o700)), lambda: (self.run.rename(other), away.rename(self.run))),
                "manifest": (lambda: (self.run / "manifest.json").rename(other), lambda: other.rename(self.run / "manifest.json"))}
-        for store, what, code in (("silent", "away", "RUN_DIR_MODE_0700"), ("silent", "mode", "RUN_DIR_MODE_0700"), ("reset", "away", "RUN_DIR_MODE_0700"), ("reset", "mode", "RUN_DIR_MODE_0700"),
+        for store, what, code in (("silent", "away", "RUN_DIR_MISSING:AND_THE_KEY_STORE_GAVE_NO_ANSWER"), ("silent", "mode", "RUN_DIR_MODE_0700"), ("reset", "away", "RUN_DIR_MODE_0700"), ("reset", "mode", "RUN_DIR_MODE_0700"),
                                   ("reset", "another", "RUN_NOT_INITIALISED"), ("reset", "manifest", "RUN_DIR_NOT_EMPTY")):
             with self.subTest(store + ", " + what):
                 for p in (away, other):
@@ -103,7 +103,7 @@ class NoStop(state.StopAlwaysWorks):
                     self.assertEqual(self.stop(), 3)  # it holds; the records follow when the key store answers
                 self.assertTrue(rs.stop_marker(self.root, self.run).exists())
         self.assertIn("**When `stop` cannot work**", CHECKLIST)
-        for x in ("RUN_DIR_MODE_0700", "RUN_NOT_INITIALISED", "RUN_DIR_NOT_EMPTY", "Mend ONE of the two"):
+        for x in ("RUN_DIR_MODE_0700", "RUN_NOT_INITIALISED", "RUN_DIR_NOT_EMPTY", "RUN_DIR_MISSING:AND_THE_KEY_STORE_GAVE_NO_ANSWER", "Unlock the keychain"):
             self.assertIn(x, CHECKLIST[CHECKLIST.index("**When `stop` cannot work**"):][:1300])
 
 

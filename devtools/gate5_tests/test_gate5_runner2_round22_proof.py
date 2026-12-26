@@ -38,13 +38,13 @@ PROOF = {
     ("stop_sighted", "load_chain"): ["c: every record by its HMAC, the head"], ("stop_sighted", "status.look"): ["look; found: what the callers above proved"],
     ("stop_sighted", "stop_without_the_records"): ["a: the typed stop"], ("stop_sighted", "Run.sighted"): ["its callers, below"],
     ("stop_sighted", "sitting1_seen_stopped"): ["look"], ("stop_sighted", "_sitting1_read"): ["look"], ("stop_sighted", "stop_seen_unbound"): ["look"],
-    ("stop_sighted", "Command.__enter__"): ["look", "look", "look"], ("stop_sighted", "Command.__exit__"): ["look"], ("stop_sighted", "Command.look_at_sitting1"): ["look"],
-    ("stop_sighted", "StopWatch.look"): ["look", "b: the latch of this very run, seen while the writer runs"], ("stop_sighted", "left_the_question"): ["look, for proven owners only"],
+    ("stop_sighted", "Command.__enter__"): ["look", "look", "look"], ("stop_sighted", "Command.__exit__"): ["look"], ("stop_sighted", "sitting1_goes_on"): ["look"],
+    ("stop_sighted", "StopWatch.look"): ["look"], ("stop_sighted", "left_the_question"): ["look, for proven owners only"],
     ("sighted", "Run.stopped"): ["look"], ("sighted", "Run.append"): ["look"], ("sighted", "Run._commit"): ["look"], ("sighted", "stop_seen"): ["look"],
     ("sighted", "_stop"): ["look", "a: the typed stop"], ("sighted", "_close_locked"): ["a: the typed FAIL"], ("sighted", "halt"): ["its callers, below"],
     ("set_stop", "latches"): ["what stop_sighted held it for"], ("set_stop", "latch_stop"): ["halt"], ("_mark_stop", "stop_sighted"): ["the one place"],
     ("halt", "Run.append"): ["a: STOP seen"], ("halt", "Run._commit"): ["a: STOP seen", "d: the link reported an error after it was made"], ("halt", "stop_seen"): ["a, b or c: seen"],
-    ("halt", "sitting1_bound.__enter__"): ["a, b or c of sitting 1, which this run's manifest binds"], ("halt", "Command.look_at_sitting1"): ["a: STOP seen in sitting 1"],
+    ("halt", "sitting1_bound.__enter__"): ["a, b or c of sitting 1, which this run's manifest binds"], ("halt", "sitting1_goes_on"): ["a or b of sitting 1, which this run's manifest binds"],
     ("halt", "end_or_leave"): ["d: a signal, a record announced and not in place, a writer released and not finished"], ("halt", "guard_doubt"): ["a: the typed phrase, about the guard it read"],
     ("halt", "_stop"): ["a: the typed stop"], ("halt", "_run_writer"): ["a: STOP seen", "d: the writer it started wrote a state without GO"],
     ("halt", "_close_locked"): ["a: the typed FAIL; d: the writer it released did not finish"]}
@@ -70,10 +70,10 @@ class WhoWritesAStop(unittest.TestCase):
             who |= {(where, ast.unparse(k.value)) for k in n.keywords if k.arg == "who"} if name == "stop_sighted" else set()
             if name in ("Owners", "owners", "own_run"):
                 made.add((where, name))
-        self.assertEqual(who, {("_key_store_first", "who"), ("latch_read", "who"), ("Run.sighted", "self.own_place()"), ("StopWatch.look", "self.who"), ("status.look", "here[0]"),
-                               ("sitting1_is_stopped", "who"), ("Command.look_at_sitting1", "Owners(bound)"), ("stop_without_the_records", "who"),
+        self.assertEqual(who, {("_key_store_first", "who"), ("latch_read", "who"), ("Run.sighted", "self.own_place()"), ("status.look", "here[0]"),
+                               ("sitting1_is_stopped", "who"), ("sitting1_goes_on", "who"), ("stop_without_the_records", "who"),
                                ("left_the_question", "who")})  # round 25: what stop_without_the_records got from owners()
-        self.assertEqual(made, {("", "Owners"), ("owners", "Owners"), ("owners", "own_run"), ("Run.own_place", "Owners"), ("Command.look_at_sitting1", "Owners"), ("sitting1_is_stopped", "Owners"),
+        self.assertEqual(made, {("", "Owners"), ("owners", "Owners"), ("owners", "own_run"), ("Run.own_place", "Owners"), ("sitting1_goes_on", "Owners"), ("directories_of", "owners"), ("doubts_of_sitting1", "owners"), ("sitting1_is_stopped", "Owners"),
                                 ("sitting1_is_stopped", "owners"), ("_key_store_first", "owners"), ("status", "owners"), ("stop_without_the_records", "owners")})
 
 
@@ -121,7 +121,7 @@ class UnderAnotherName(r18.Base):
     def test_the_same_directory(self):
         """(a): held by the key store, whoever removes the file."""
         said, stopped, begin = self.looked_at(self.renamed, self.what_status_says)
-        self.assertEqual(said, (True, "INVALID:RUN_DIR_NOT_BOUND_TO_MANIFEST:PUT_THE_ORIGINAL_DIRECTORY_BACK_A_COPY_CANNOT_GO_ON", ["STOP_FILE", "MARKER", "KEY_STORE"]))
+        self.assertEqual(said, (True, "INVALID:RUN_DIR_NOT_BOUND_TO_MANIFEST:THIS_IS_NOT_THE_RUNS_OWN_DIRECTORY_CALL_THE_COORDINATOR", ["STOP_FILE", "MARKER", "KEY_STORE"]))
         self.assertEqual((stopped, begin, self.ks.get_stop(self.rid())), (True, "RUN_STOPPED", "STOP"))
         said, stopped, _ = self.looked_at(self.renamed, self.typed_stop)
         self.assertEqual((said, stopped, self.ks.get_stop(self.rid())), ("STOPPING", True, "STOP"))  # round 26: it holds; its records cannot be written there
@@ -159,7 +159,7 @@ class UnderAnotherName(r18.Base):
         self.new_run("baseline")
         away = self.root / "moved"
         self.run.rename(away)
-        self.assertEqual(self.what_status_says(away), ("UNKNOWN", "INVALID:RUN_DIR_NOT_BOUND_TO_MANIFEST:PUT_THE_ORIGINAL_DIRECTORY_BACK_A_COPY_CANNOT_GO_ON", []))
+        self.assertEqual(self.what_status_says(away), ("UNKNOWN", "INVALID:RUN_DIR_NOT_BOUND_TO_MANIFEST:THIS_IS_NOT_THE_RUNS_OWN_DIRECTORY_CALL_THE_COORDINATOR", []))
         self.assertIsNotNone(refused(self.call, "begin", "decisions", run=away))
         self.assertIsNotNone(refused(self.call, "close", "baseline", "--result", "FAIL", run=away))
         away.rename(self.run)
@@ -347,7 +347,7 @@ class Proof(r18.Base):
             self.assertEqual(st["stopped"], "UNKNOWN")
             said = json.dumps(st["repair"])
             behind = ", ".join(f.name for f in recs[-back:])
-            for words in ("keep all of them", "names record %d as the last one" % (len(recs) - back), "does not know yet: %s\"" % behind, "the newer keychain back", "`stop`"):
+            for words in ("keep all of them", "names record %d as the last one" % (len(recs) - back), "does not know yet: %s\"" % behind, "ut nothing back and take nothing away", "`stop`"):
                 self.assertIn(words, said)
             for words in ("remove", "delete", "Move"):
                 self.assertNotIn(words, said)
@@ -444,7 +444,7 @@ class Proof(r18.Base):
             with self.assertRaises(sr.Refused) as c:
                 self.call("close", "decisions", "--result", "PASS")
             self.assertEqual({x["file"]: x["it_is"] for x in c.exception.more if "file" in x}, {**dict.fromkeys(gone, "missing"), **dict.fromkeys(cut, "not what the runner wrote")})
-            self.assertIn("ALL of these files back into this same directory, from a copy, exactly as they were, BEFORE you give any command", c.exception.more[-1]["how"])
+            self.assertIn("put nothing back and take nothing away", c.exception.more[-1]["how"])  # round 27: no order; the exact bytes are still taken
             for n, b in data.items():
                 self.assertEqual(self.status()[1]["stopped"], "UNKNOWN")
                 (self.run / n).write_bytes(b)
@@ -573,8 +573,8 @@ class Proof(r18.Base):
         (reg / "aside").mkdir()
         with self.assertRaises(sr.Refused) as c:
             sr.registry_guard(lambda: sr.registry_check(self.ks))
-        self.assertEqual(str(c.exception), "EVIDENCE_REGISTRY_ENTRY:MOVE_THE_FOREIGN_ENTRY_ASIDE_DO_NOT_DELETE_IT")
-        self.assertIn("keep it", c.exception.more[0]["how"])
+        self.assertEqual(str(c.exception), "EVIDENCE_REGISTRY_ENTRY:CHANGE_NOTHING_THERE_CALL_THE_COORDINATOR")
+        self.assertIn("put nothing back and take nothing away", c.exception.more[0]["how"])
 
     def test_no_run_in_the_runners_own_directories(self):
         for name in (".gate5-stops", ".GATE5-stops", ".gate5-evidence-used", ".gate5-evidence-used/x"):

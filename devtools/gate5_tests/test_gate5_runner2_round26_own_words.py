@@ -14,22 +14,22 @@ import sitting_runner as sr  # noqa: E402
 FILES = ("sitting_runner", "freeze_plan", "writer_binding", "provision_operator", "credential_plan", "capacity_report", "converged_values_readback")
 # function: for each of its own sentences, in the order of the source, the words it must hold ("|" between them)
 MUST = {
-    "typed_instant": ["the last second of that minute (:59)|deploy it once more"],
+    "typed_instant": ["Look again|do not make them up"],
     "not_one_of_ours": ["do not delete or change it|with the evidence file of this step"],
-    "run_dir": ["there is nothing at this path|make the directory first"],
+    "run_dir": ["unlock the keychain|Look whether the disk is connected", "there is nothing at this path|make the directory first"],
     "(module)": ["Give no further command on this run|Call the coordinator", "crash of a NEW one|make the approved crash once more", "do not begin it again: status", "do not give this command again. status",
                  "without it, change nothing else"],
-    "damaged": ["put the exact file back|this run is lost: give `stop`"],
+    "damaged": ["put nothing back and take nothing away|contact the coordinator|`stop` stops this run for good"],
     "not_read": ["Give the same command again|do not delete it and call the coordinator"],
-    "items_gone": ["another Mac or another user|`stop` stops it; contact the coordinator"],
-    "all_damage": ["put ALL of these files back|BEFORE you give any command", "keep all of them|the newer keychain back|look on Railway first", "Move it out of this directory, do not delete it"],
+    "items_gone": ["another Mac or another user|put nothing back and take nothing away|contact the coordinator|`stop` stops this run for good"],
+    "all_damage": ["put nothing back and take nothing away|contact the coordinator|`stop` stops this run for good", "keep all of them|put nothing back and take nothing away|Look on Railway|contact the coordinator", "Move it out of this directory, do not delete it"],
     "another_writing": ["the runner never corrects the key store|look on Railway first"],
     "create_manifest": ["Make a new directory, type its name by hand"],
     "_load_chain": ["Move it out of there, do not delete it"],
     "plan_of": ["copy it to where the plan was, or give it with --plan"],
-    "registry_guard": ["Move it out of there and keep it|contact the coordinator"],
     "whose_stop": ["given in its own directory at its own place", "Leave the STOP file in it, do not go on with any run in it"],
-    "status": ["do none of the actions that are not done yet|It is too late for this step", "begin nothing more"],
+    "status": ["do none of the actions that are not done yet|It is too late"],
+    "what_now": ["begin nothing more|activate, commit and deploy nothing more, and contact the coordinator"],
     "changes_since": ["a value that is not reported cannot be approved|put it back as sitting 1 left it, or call the coordinator"],
     "end_state_check": ["correct the one that differs|call the coordinator"],
     "converge_values": ["exporting again does not help"],
@@ -37,7 +37,7 @@ MUST = {
     "for_each": ["first see that your file shows what Railway shows now|Then deploy each of these once more|no second commit is needed", "Wait, then export again"],
     "verify_facts": ["contains a value of this run|the mail provider's own page"],
     "at_the_commit": ["the time just before its last commit", "a time for each service in staged_services and no other", "after the last commit"],
-    "_verify_kind": ["the first due time is 11:00 UTC|If only the file is wrong, correct it", "change nothing, deploy nothing, and contact the coordinator"],
+    "_verify_kind": ["in an admission run|take the others out", "the first due time is 11:00 UTC|If only the file is wrong, correct it", "change nothing, deploy nothing, and contact the coordinator"],
     "ledger_path_is_the_plans": ["If the file is wrong: correct it|Put the path back"],
     "repoint_check": ["Give under `before` the deployment that ran when you read it"],
     "too_old": ["read it on Railway again now, write a new file"],
@@ -46,12 +46,10 @@ MUST = {
     "keep_doubt": ["Change nothing on Railway. Contact the coordinator with this screen"],
     "guard_doubt": ["if the file was wrong: read the guard again|leave the step as it is and contact the coordinator"],
     "guard_in_form": ["save it again with the encoding UTF-8", "Correct it|give the same begin again"],
-    "ask_railway": ["put nothing back and take nothing away. Contact the coordinator"],
-    "need_the_latch": ["give `status` with the directory of that run|look on Railway what the step did, change nothing and call the coordinator"],
+    "not_begun_elsewhere": ["Look whether its disk is connected|contact the coordinator|put nothing back and take nothing away"],
     "_stop": ["there is no run in this directory"],
     "stop_without_the_records": ["when the other command has ended: give `stop` again", "unlock the keychain|give `stop` again until it answers 0", "the stop holds without its records|Contact the coordinator"],
     "init": ["Give --sitting1 letter for letter as the plan says"],
-    "registry_is_sound": ["do not remove anything. Contact the coordinator|go back to them"],
     "step_in_time": ["do not begin this step: it starts once per production"],
     "first_due_shown": ["set it on observer anew, commit and deploy observer before you close"],
     "_begin": ["perform actions, then close with evidence"],
@@ -70,8 +68,8 @@ MUST = {
 # expressions without a sentence of their own: a constant, another function's answer or a list. Constants: the words they must hold
 NAMED = {
     "COMMITTED_HOW": None, "OWN_CHANGES_WAIT": None, "TAKEN_HOW": None, "STAGED_OVER_HOW": None, "WAIT_HOW": "Look again in 5 minutes|Change nothing|do not look again, contact the coordinator", "NOT_FROM_THE_LIST": None, "STAGED_PARTLY_HOW": None,
-    "HOW_NONE": None, "WAYS_OUT[reason]": None, "NO_SENTENCES": None}
-ANSWERS = {"typed_commits(obj['committed_at'])", "how", "said", "next_of(opened, writer_word(chain, d))", "credential_plan.how_of(late) or LATE_HOW", "credential_plan.how_of(BASELINE_TOO_OLD)", "list(again)", "wait",
+    "NOTHING_BACK": "put nothing back and take nothing away|Look on Railway|contact the coordinator with this screen", "DISK_REFUSES": "Make room on this Mac|the stop holds already|until it answers 0", "HOW_NONE": None, "WAYS_OUT[reason]": None, "NO_SENTENCES": None}
+ANSWERS = {"typed_commits(obj['committed_at'])", "how", "said", "next_of(now.opened, writer_word(chain, d))", "credential_plan.how_of(code) or LATE_HOW", "credential_plan.how_of(BASELINE_TOO_OLD)", "list(again)", "wait",
            "committed[0]", "instant_of(ev['captured_at'])", "credential_plan.how_of(code)", "credential_plan.how_of('THE_EARLIER_STOP_HOLDS')", "at", "next_of(name, None)", "['compliance']"}
 
 
@@ -94,7 +92,8 @@ def own_words(sources):
 
 
 def words_of(expression):
-    return "".join(n.value for n in ast.walk(expression) if isinstance(n, ast.Constant) and type(n.value) is str)
+    """Its literal words, and those of a constant that is a part of it (round 27: NOTHING_BACK and the like)."""
+    return " ".join(n.value if isinstance(n, ast.Constant) else str(getattr(sr, n.id, "")) for n in ast.walk(expression) if isinstance(n, ast.Constant) and type(n.value) is str or isinstance(n, ast.Name) and n.id.isupper())
 
 
 def faults(sources):

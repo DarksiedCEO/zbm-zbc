@@ -1280,20 +1280,23 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                        {'tuple': ['begun',
                                                   'the writer was released, or left a state file, and did not finish']}]]},
                     'STOP_UNREADABLE': 'STOP_FILE_UNREADABLE:NOT_KNOWN_WHETHER_STOPPED_TRY_AGAIN',
+                    'NOTHING_BACK': 'put nothing back and take nothing away: not in this directory, not in the record of used '
+                                    'evidence, not in the keychain, and no copy of them. Look on Railway what was done last, '
+                                    'change nothing there, and contact the coordinator with this screen',
                     'KEYSTORE_VALUE': {'re': '[0-9A-Za-z:-]{1,200}', 'flags': 32},
                     'KEYCHAIN_MAY_ASK': 'writing the record: macOS may ask for the keychain password now. There are %d seconds '
                                         'for it. If the command then refuses KEYSTORE_WRITE_FAILED, unlock the keychain and '
                                         'give the same command again.',
                     'DIR_ANCHOR': {'re': '([0-9a-f-]{36}):([0-9a-f]{64}):([0-9]{1,20})', 'flags': 32},
                     'TRAP': {'tuple': [15, 1, 2]},
-                    'NOT_THE_RUNS_DIRECTORY': 'RUN_DIR_NOT_BOUND_TO_MANIFEST:PUT_THE_ORIGINAL_DIRECTORY_BACK_A_COPY_CANNOT_GO_ON',
+                    'NOT_THE_RUNS_DIRECTORY': 'RUN_DIR_NOT_BOUND_TO_MANIFEST:THIS_IS_NOT_THE_RUNS_OWN_DIRECTORY_CALL_THE_COORDINATOR',
                     'COMMITTED': 'COMMITTED',
                     'UNANCHORED_RECORD': 'UNANCHORED_RECORD',
                     'INTENT_WITHOUT_RECORD': 'INTENT_WITHOUT_RECORD',
                     'NESTED_EXPORTS': {'dict': [['staged', {'tuple': ['converged_export']}],
                                                 ['capacity', {'tuple': ['end_state_export']}]]},
                     'REGISTRY_NAME': '.gate5-evidence-used',
-                    'REGISTRY_FOREIGN': 'EVIDENCE_REGISTRY_ENTRY:MOVE_THE_FOREIGN_ENTRY_ASIDE_DO_NOT_DELETE_IT',
+                    'REGISTRY_FOREIGN': 'EVIDENCE_REGISTRY_ENTRY:CHANGE_NOTHING_THERE_CALL_THE_COORDINATOR',
                     'MARKER_KEYS': {'set': ['n', 'prev', 'run_id', 'step']},
                     'REGISTRY_LOCK_WAIT_SECONDS': 5.0,
                     'REGISTRY_DAMAGE': {'tuple': ['EVIDENCE_REGISTRY', 'EVIDENCE_REGISTRY_BROKEN', 'EVIDENCE_REGISTRY_MISSING',
@@ -1328,8 +1331,8 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                     'DECISION_TEXT_PREFIX': '  | ',
                     'DAMAGED_STATE': 'DAMAGED',
                     'STOP_OF_A_PATH': 'nothing proves which run is here, so this stop holds for this path only. Leave the STOP '
-                                      'file where it is, and give status again when the key store answers, or when the '
-                                      'directory is back at its own place',
+                                      'file where it is, and give status again when the key store answers. If it stays so, '
+                                      'contact the coordinator',
                     'A_COPY': 'this directory is a copy of the one of run %s. Nothing done here stops that run: give `stop` in '
                               'its own directory',
                     'NOT_FOR_EVERY_RUN': 'NOT_FOR_EVERY_RUN',
@@ -1724,6 +1727,9 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                     'MOST_DEPLOYMENTS': 1000,
                     'STOP_DEADLINE_SECONDS': 60.0,
                     'HALT_DEADLINE_SECONDS': 30.0,
+                    'DISK_REFUSES': 'the disk of this Mac is full or refuses: the stop holds already, only its record could '
+                                    'not be written. Make room on this Mac (or connect the disk), then give `stop` on this run '
+                                    'again until it answers 0. Do nothing more on Railway for this run',
                     'CANNOT_PRINT': 'CANNOT_PRINT',
                     'LANDED': {'dict': [['PASS', 'PASS_COMMITTED_THEN_'], ['UNKNOWN', 'STEP_IS_BEGUN_THEN_']]},
                     'SEE_STATUS': {'dict': [['the_step_is_begun',
@@ -1787,7 +1793,8 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                     'RECORD_GONE': 'ONE_TIME_STEP_WAS_BEGUN_ITS_RECORD_IS_GONE',
                     'LOST_BY_TIME': {'dict': [['this_run_cannot_be_completed_any_more',
                                                'the first due that closed-configuration recorded is over, or less than an hour '
-                                               'away: control-activation and schedule-activation will refuse']]},
+                                               'away: the activations that are still to come (control-activation, '
+                                               'schedule-activation) will refuse']]},
                     'TOO_LATE': {'tuple': ['BASELINE_STALE', 'ADMISSION_BASELINE_STALE', 'ADMISSION_CAPACITY_STALE',
                                            'FIRST_DUE_IN_PAST', 'FIRST_DUE_TOO_SOON']},
                     'LATE_HOW': 'activate, commit and deploy nothing more, and contact the coordinator',
@@ -1857,6 +1864,11 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                         'is begun, nothing gives a second start: not a new run, not `stop`, not a FAIL. If it '
                                         'goes wrong after that, only the coordinator can plan what comes next. If you are not '
                                         'ready to finish it now, do not type the phrase',
+                    'CAPACITY_MEASURED': {'tuple': ['measured_at', 'stores']},
+                    'CAPACITY_CLOSE': {'dict': [['sitting',
+                                                 {'tuple': ['measured_at', 'stores', 'end_state_export',
+                                                            'portal_health_read_from']}],
+                                                ['admission', {'tuple': ['measured_at', 'stores']}]]},
                     'ALL_NEW': 'each of these must show, in converged_export, a deployment made after your commit, also one '
                                'that you do not list in staged_services. Railway may deploy nothing for a service whose values '
                                'did not change: then deploy it once more yourself; no second commit. Compliance stops at '
@@ -1875,7 +1887,6 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                     'WRITER_STOP_POLL_SECONDS': 0.1,
                     'STOP_DURING_WRITER': 'STOP_DURING_WRITER',
                     'STOP_LOOK_PATIENCE_SECONDS': 2.0,
-                    'WRITER_LATCH_POLL_SECONDS': 3.0,
                     'WRITER_ANSWER_SECONDS': 5.0,
                     'READY_LINE': {'re': 'READY (0|[1-9][0-9]{0,3})\\n', 'flags': 0},
                     'WRITER_GONE_SECONDS': 2.0,

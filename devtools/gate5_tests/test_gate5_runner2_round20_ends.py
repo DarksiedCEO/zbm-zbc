@@ -42,14 +42,14 @@ CAUSES = {"STOP_SEEN": "operator", "STOP_COMMAND": "operator", "OPERATOR_FAIL": 
           "RAILWAY_CONFIG_APPLY_USED": "fact", "COMPLIANCE_STARTED_PAST_CONFIG_LOAD": "fact",
           "RECORD_UNCERTAIN": "begun", "WRITER_UNFINISHED": "begun"}
 # every call that ends a run, and every one that makes a stop durable for a cause or a computed source: (function, as written)
-HALTS = {("Command.look_at_sitting1", "'SITTING1_STOPPED'"), ("Run._commit", "'RECORD_UNCERTAIN'"), ("Run._commit", "'STOP_SEEN'"), ("Run.append", "'STOP_SEEN'"),
+HALTS = {("sitting1_goes_on", "'SITTING1_STOPPED'"), ("Run._commit", "'RECORD_UNCERTAIN'"), ("Run._commit", "'STOP_SEEN'"), ("Run.append", "'STOP_SEEN'"),
          ("_close_locked", "'OPERATOR_FAIL' if reason is None else 'WRITER_UNFINISHED'"), ("_run_writer", "'STOP_SEEN'"),
          ("_run_writer", "'WRITER_UNFINISHED'"), ("end_or_leave", "*ends"), ("guard_doubt", "phrases[answer]"),
          ("sitting1_bound.__enter__", "'SITTING1_STOPPED'"),
          ("_stop", "'STOP_COMMAND'"), ("stop_seen", "'STOP_SEEN'")}
-SEEN = {("StopWatch.look", "found=('KEY_STORE',),of=self.who.place,who=self.who"), ("_close_locked", "decided='OPERATOR_FAIL'"), ("halt", "decided=cause"), ("latch_read", "found=('KEY_STORE',),of=run_id,who=who"), ("load_chain", "found=('CHAIN',)"),
+SEEN = {("_close_locked", "decided='OPERATOR_FAIL'"), ("halt", "decided=cause"), ("latch_read", "found=('KEY_STORE',),of=run_id,who=who"), ("load_chain", "found=('CHAIN',)"),
         ("_key_store_first", "found=('CHAIN',),of=x,who=who"), ("_key_store_first", "found=('KEY_STORE',),of=x,who=who"), ("_key_store_first", "who=who"),
-        ("status.look", "found=tuple(found),of=here[0].place or here[0].own,who=here[0]"), ("sitting1_is_stopped", "who=who"), ("Command.look_at_sitting1", "who=Owners(bound)"),
+        ("status.look", "found=tuple(found),of=here[0].place or here[0].own,who=here[0]"), ("sitting1_is_stopped", "who=who"), ("sitting1_goes_on", "who=who,found=('KEY_STORE',) if latched else ()"),
         ("Run.sighted", "who=self.own_place()"), ("_stop", "decided='STOP_COMMAND'"),
         ("stop_without_the_records", "decided='STOP_COMMAND',who=who"), ("left_the_question", "who=who,found=('KEY_STORE',) if 'SET' in latched.values() else ()")}  # round 21 (J6): the same typed stop; no record can be written
 
@@ -123,7 +123,7 @@ CLAUSES = {
     "Command.__enter__": ["OSError raise", "Refused raise", "BaseException raise"], "Command.__exit__": ["Refused raise", "Refused raise"],
     "Rehearsal.write_secrets": ["(provision_operator.Refused, credential_plan.Refused) raise"], "Run._anchor": ["Refused raise"],
     "Run._commit": ["Refused raise", "Refused answer", "FileExistsError raise", "OSError raise"], "Run._sync_record": ["OSError raise"],
-    "Run.append": ["Refused answer"], "RunLock.__enter__": ["OSError raise"], "StopWatch.look": ["Refused answer"],
+    "Run.append": ["Refused answer", "Refused raise"], "RunLock.__enter__": ["OSError raise"], "StopWatch.look": ["Refused answer"],
     "WriterQuestion.ask": ["BrokenPipeError raise"], "_begin": ["BaseException raise"], "_close": ["BaseException answer"],
     "_drop": ["FileNotFoundError answer", "OSError answer"], "_git": ["UnicodeDecodeError raise"],
     "_key_store_first": ["Refused answer", "Refused answer", "Refused answer", "Refused answer"],
@@ -135,14 +135,14 @@ CLAUSES = {
     "_wait_watching_stop": ["subprocess.TimeoutExpired raise"], "all_damage.read": ["Refused answer"],
     "ask": ["(EOFError, UnicodeError) raise", "Refused raise", "(OSError, ValueError, AttributeError) raise"],
     "baseline_check": ["Refused raise", "freeze_plan.Refused raise", "(KeyError, TypeError, AttributeError, ValueError, IndexError) raise"],
-    "begin": ["Interrupted raise"],
+    "begin": ["Interrupted raise"], "begun_there": ["Refused answer", "(Refused, RecursionError) answer", "(Refused, RecursionError) answer"],
     "binding_check": ["(provision_operator.Refused, ValueError, TypeError, KeyError, AttributeError) raise", "freeze_plan.Refused raise"],
     "bounded_read": ["(OSError, TypeError, ValueError) raise", "OSError raise"], "canonical_instant": ["(ValueError, OverflowError) raise"],
     "claim_held": ["FileExistsError raise"], "confirm": ["Refused raise"], "confirm_custody": ["Refused raise"],
     "confirm_decisions": ["freeze_plan.Refused raise"], "confirm_replaced": ["Refused raise"],
     "create_manifest": ["(Refused, ValueError) raise", "Refused raise", "FileExistsError raise", "OSError raise"],
     "decisions_obj": ["freeze_plan.Refused raise"], "doubt_files": ["OSError raise"], "doubts_of_sitting1": ["(Refused, OSError) answer"],
-    "exists": ["FileNotFoundError answer"],
+    "every_directory": ["FileNotFoundError answer", "OSError answer"], "exists": ["FileNotFoundError answer"],
     "export_for": ["freeze_plan.Refused raise", "(KeyError, TypeError, AttributeError, ValueError, IndexError, OverflowError, RecursionError) raise"],
     "for_each": ["Refused raise"], "group_gone": ["ProcessLookupError answer", "PermissionError answer"], "guard_doubt": ["Refused answer"],
     "guard_faults.is_a_time": ["Refused answer"], "guard_first": ["Refused raise"],
@@ -162,7 +162,7 @@ CLAUSES = {
     "registry_locked": ["BlockingIOError raise"], "registry_state": ["Refused raise", "(Refused, OSError) answer"],
     "registry_told": ["Refused answer"], "rehearse": ["(Refused, freeze_plan.Refused) raise", "Exception raise"],
     "rehearse_at_freeze": ["Refused raise"], "repair_onetime": ["(Refused, OSError) raise"], "repoint_readiness": ["Refused raise"],
-    "run_dir": ["Refused raise", "OSError raise", "Refused answer", "OSError raise"],
+    "run_dir": ["Refused raise", "OSError raise", "Refused raise", "OSError raise"],
     "run_tool": ["(OSError, ValueError, subprocess.SubprocessError) raise"],
     "run_writer_process": ["(ValueError, OSError) answer", "BaseException raise", "OSError answer", "OSError answer"], "said_it": ["Refused raise"],
     "same_file": ["OSError answer"], "show": ["(OSError, ValueError) raise"],
@@ -407,7 +407,7 @@ class NoAnswer(r18.Base):
         with patch.object(sr.os, "stat", stat(7, 0)):
             self.assertEqual((self.status()[1]["stopped"], refused(self.call, "begin", "decisions")), (False, None))
         self.new_run("baseline")
-        way = "RUN_DIR_NOT_BOUND_TO_MANIFEST:PUT_THE_ORIGINAL_DIRECTORY_BACK_A_COPY_CANNOT_GO_ON"
+        way = "RUN_DIR_NOT_BOUND_TO_MANIFEST:THIS_IS_NOT_THE_RUNS_OWN_DIRECTORY_CALL_THE_COORDINATOR"
         own = self.run.stat().st_ino
         with patch.object(sr.os, "stat", stat(0, 1)):
             self.assertIn(way, self.status()[1]["chain"])

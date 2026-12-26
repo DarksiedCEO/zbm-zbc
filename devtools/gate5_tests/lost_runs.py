@@ -24,8 +24,8 @@ LOST_RUNS = (  # (what happens, the test that shows it)
      "test_gate5_runner2_round21_texts.Lost.test_ctrl_c_at_the_question_of_a_close"),
     ("Compliance ran past config.load, or `railway config apply` was used, and you typed that it is so. The guard file alone ends nothing: what it says is recorded (`guard-doubt-<n>.json`), shown and asked back; any other answer refuses, and a wrong file is corrected.", "test_gate5_runner2_round20_ends.GuardText.test_each_kind_of_file"),
     ("A file of the run (the manifest, a record), its directory (`RUN_DIR_MISSING`), the registry of used evidence or an item of the run in the key store (`KEYSTORE_ITEM_MISSING`: the "
-     "keychain was reset, or this is another Mac or another user: then go back to the first) is damaged or gone, and there is no exact copy. Nothing is ended by it: every "
-     "command refuses, and with the exact files back in the same directory the run goes on. `stop` stops the run all the same.",
+     "keychain was reset, or this is another Mac or another user: then go to the first) is damaged or gone. Nothing is ended by it: every "
+     "command refuses. Put nothing back and take nothing away, and contact the coordinator: only with the exact files can the run go on. `stop` stops the run all the same.",
      "test_gate5_runner2_round19_stop.Table.test_damage_is_no_stop"),
     ("control-activation or schedule-activation is not closed 60 minutes before the first due (11:00 UTC on the day after closed-configuration, Los Angeles "
      "date): both must be closed by 10:00 UTC, 02:00 in Los Angeles in winter, 03:00 in summer. The wait after a command that ran while the Mac's clock was ahead "

@@ -65,7 +65,11 @@ MEANS = [
     ("does not show the repository, branch or commit", "READBACK_NOT_PRODUCTION_* REPOINT_SOURCE REPOINT_COMMIT IMAGES_BEFORE_COMMIT"),
     ("an image digest is not one, or is the same for two services", "IMAGE_DIGEST IMAGE_DIGEST_OF_TWO_SERVICES IMAGE_DIGEST_OF_ANOTHER_SERVICE"),
     ("Redeploy on ITS row, no new build", "REPOINT_IMAGE_CHANGED"),
-    ("If it is really another image, change nothing more", "READBACK_IMAGE_NOT_REPOINT_IMAGE READBACK_LEDGER_NOT_OWNER_IMAGE LEDGER_OWNER_IMAGE_NOT_IN_PLAN"),
+    ("does not run the image it ran before, or the digest was copied wrong. Copy the digest of the running deployment again. If it is really another image, change nothing more", "READBACK_IMAGE_NOT_REPOINT_IMAGE"),
+    ("from the ledger switch on the Ledger must run its NEW owner image", "READBACK_LEDGER_NOT_OWNER_IMAGE"),
+    ("the plan does not name the owner image of the Ledger", "LEDGER_OWNER_IMAGE_NOT_IN_PLAN"),
+    ("says that this step was begun there. It starts once per production. Put nothing back", "ONE_TIME_STEP_BEGUN_IN_ANOTHER_DIRECTORY"),
+    ("nobody can say whether this step was begun there", "ONE_TIME_STEP_NOT_KNOWN_FROM_ANOTHER_DIRECTORY"),
     ("Take the row of the one that runs now", "IMAGES_BEFORE_NOT_RUNNING"),
     ("path of the Ledger's log is not one on its volume", "LEDGER_LOG_PATH_NOT_ON_VOLUME LEDGER_LOG_PATH_NOT_THE_PLANS LEDGER_VOLUME_CHANGED"),
     ("the names of Compliance on Railway are not those this step leaves", "COMMISSION_LEDGER_URL_STILL_ON_COMPLIANCE LEDGER_SWITCH_COMPLIANCE_NAMES"),
@@ -132,7 +136,7 @@ MEANS = [
     ("a copy stops nothing", "THIS_IS_A_COPY_OF_A_RUN_DIRECTORY"),
     ("there is no directory at the path given with --run", "RUN_DIR_MISSING"),
     ("the run directory could not be read", "RUN_DIR_UNREADABLE RUN_STATE_UNREADABLE"),
-    ("another directory stands where the run's own one was", "RUN_DIR_NOT_BOUND_TO_MANIFEST"),
+    ("this is not the run's own directory", "RUN_DIR_NOT_BOUND_TO_MANIFEST"),
     ("in the run directory that the runner did not write", "RUN_DIR_UNEXPECTED_ENTRY RUN_DIR_NOT_EMPTY"),
     ("cannot take a new run any more", "RUN_DIR_ANCHORED INIT_HALF_DONE_USE_A_NEW_RUN_DIRECTORY RUN_STOPPED:USE_A_NEW_RUN_DIRECTORY"),
     ("there is no run in this directory yet", "RUN_NOT_INITIALISED"),
@@ -145,7 +149,7 @@ MEANS = [
     ("something that is no key of a run", "KEYSTORE_KEY_INVALID"),
     ("there is no macOS keychain here", "KEYSTORE_UNAVAILABLE"),
     ("another run is writing down its evidence just now", "EVIDENCE_REGISTRY_BUSY"),
-    ("put neither of them back, take nothing away, and call the coordinator", """
+    ("Put nothing back, take nothing away, look on Railway what was done last, and call the coordinator", """
         EVIDENCE_REGISTRY EVIDENCE_REGISTRY_MISSING EVIDENCE_REGISTRY_BROKEN EVIDENCE_REGISTRY_CONFLICT EVIDENCE_REGISTRY_UNANCHORED EVIDENCE_REGISTRY_ANCHOR_INVALID EVIDENCE_REGISTRY_ENTRY
         EVIDENCE_MARKER_MALFORMED"""),
     ("the disk gave no answer when the runner looked at its own record", "EVIDENCE_REGISTRY_UNREADABLE"),

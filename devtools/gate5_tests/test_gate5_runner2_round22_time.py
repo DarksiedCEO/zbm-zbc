@@ -274,6 +274,7 @@ class OneCommitPerService(run20.Base):
     def test_a_time_for_each(self):
         for step, kind, rows in (("closed-configuration", "staged", run20.SEVEN), ("routing", "routing", ("detection", "orchestrator", "stripe-gateway"))):
             ev, run, now, own = self.own(step, kind)
+            own = {n: stamp(when(t) + 7 * US) for n, t in own.items()}  # round 27: the time of nobody's deployment, also not of a service this step does not touch
             ev["committed_at"] = own
             for order in (sorted(own), sorted(own, reverse=True)):
                 times = dict(zip(order, sorted(own.values(), key=when)))

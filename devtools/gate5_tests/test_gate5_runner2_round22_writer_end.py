@@ -215,7 +215,7 @@ class Advice(landed.Landed):
             f.write_bytes(raw)
             said = sr.status(self.run)["open_step"]["next"]
             self.assertIn("is damaged: it does not say what the writer did", said, raw)
-            self.assertIn("--result FAIL and contact the coordinator", said)
+            self.assertIn("contact the coordinator before you close", said)  # round 27: he may still have the exact file
             self.assertNotIn("give status again", said)
         with patch.object(sr, "bounded_read", side_effect=sr.Refused("WRITER_STATE_UNREADABLE")):
             self.assertEqual(sr.writer_word([], self.run), "")
