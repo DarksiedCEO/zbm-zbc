@@ -394,7 +394,7 @@ class RepointEvidence(Base):
         def rows(new=()):
             ids = {**running(self.frozen), **{s: [deployment_id(), captured_at(15)] for s in new}}
             return {s: {"source_repo": "DarksiedCEO/zbm-zbc", "source_branch": "production", "deployment_commit": full,
-                        "image_sha256": IMAGES[s], "deployment_id": ids[s][0], "deployment_created_at": ids[s][1],
+                        "image_sha256": IMAGES[s], "deployment_id": ids[s][0], "deployment_created_at": ids[s][1], "deployment_status": "SUCCESS",
                         "captured_at": captured_at()} for s in FOUR}
         svc = rows()
         from runner2_support import merge_evidence

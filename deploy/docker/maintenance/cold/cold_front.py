@@ -18,8 +18,9 @@ class Server(DualStackMixin,ThreadingHTTPServer):
   try:super().process_request_thread(request,address)
   finally:self.connections.release()
 class Front:
- def __init__(self,targets,*,bind="127.0.0.1",port=0):
-  self.targets=dict(targets);self.ports={};self.servers=[];self.threads=[];self.cv=threading.Condition();self.opened=False;self.active=0;self.dispatched=0;self.slots=threading.BoundedSemaphore(8)
+ def __init__(self,targets,*,bind="127.0.0.1",port=0,alive=None):
+  # alive: what GET /health answers while this front is closed (200: the supervisor lives, it does not serve); None: 503 like every path.
+  self.alive=alive;self.targets=dict(targets);self.ports={};self.servers=[];self.threads=[];self.cv=threading.Condition();self.opened=False;self.active=0;self.dispatched=0;self.slots=threading.BoundedSemaphore(8)
   for member,target in self.targets.items():
    handler=self.handler(target);s=Server((bind,port),handler);s.daemon_threads=True;s.block_on_close=False
    t=threading.Thread(target=s.serve_forever,daemon=True);t.start();self.servers.append(s);self.threads.append(t);self.ports[member]=s.server_port
@@ -56,6 +57,7 @@ class Front:
    def do_PUT(self):self.route()
    def do_DELETE(self):self.route()
    def route(self):
+    if owner.alive is not None and not owner.opened and self.command=='GET' and self.path=='/health':return self.respond(200,owner.alive)
     if not owner.slots.acquire(False):return self.respond(503,b'{"error":"temporarily unavailable"}',{'Retry-After':'60'})
     admitted=False;conn=None
     try:

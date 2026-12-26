@@ -1,10 +1,10 @@
 {
  "backup_first_due_utc_seconds": 1798542000,
- "captured_at": "2026-12-28T17:30:05.000000Z",
- "committed_at": "2026-12-28T17:26:58.000000Z",
+ "captured_at": "2026-12-28T17:28:01.000000Z",
+ "committed_at": "2026-12-28T17:24:54.000000Z",
  "converged_export": "<a full export: see full-export.json>",
  "converged_values": {
-  "captured_at": "2026-12-28T17:29:03.000000Z",
+  "captured_at": "2026-12-28T17:26:59.000000Z",
   "roles": {
    "backup-trigger": {
     "BACKUP_LAUNCH_ENABLED": "0"
@@ -63,7 +63,7 @@
   }
  },
  "own_start_commands": {
-  "captured_at": "2026-12-28T17:29:03.000000Z",
+  "captured_at": "2026-12-28T17:26:59.000000Z",
   "services": {
    "backup-trigger": {
     "deployment_id": "00000000-0000-4000-8000-000000000037",

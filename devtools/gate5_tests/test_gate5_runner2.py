@@ -91,7 +91,7 @@ def baseline():
 
 
 def staged(step):
-    return {"staged_services": list(PHASE_SET[step]), "unrelated_staged_changes": 0,
+    return {**({"ledger_deployment_status": "SUCCESS"} if step in ("ledger-switch", "owner-limits") else {}), "staged_services": list(PHASE_SET[step]), "unrelated_staged_changes": 0,
             "readback_matches_frozen_plan": True, "captured_at": __import__("runner2_support").captured_at()}
 
 
@@ -101,7 +101,7 @@ def readback(names=FOUR, commit=FULL, image=None, new=()):
     from runner2_support import captured_at, deployment_id, running
     ids = {**running(), **{s: [deployment_id(), captured_at(15)] for s in new}}
     return {s: {"source_repo": "DarksiedCEO/zbm-zbc", "source_branch": "production", "deployment_commit": commit,
-                "image_sha256": image or IMAGES[s], "deployment_id": ids[s][0], "deployment_created_at": ids[s][1],
+                "image_sha256": image or IMAGES[s], "deployment_id": ids[s][0], "deployment_created_at": ids[s][1], "deployment_status": "SUCCESS",
                 "captured_at": captured_at()} for s in names}
 
 
@@ -112,7 +112,7 @@ def ledger_row(**kw):
     """Round 8: routing's Ledger row: the owner image, plus a fresh deployment id and captured_at like the others."""
     from runner2_support import captured_at, deployment_id
     return {"source": "image", "image_sha256": LEDGER_OWNER_SHA, "deployment_id": deployment_id(),
-            "deployment_created_at": captured_at(15), "captured_at": captured_at(), **kw}
+            "deployment_created_at": captured_at(15), "deployment_status": "SUCCESS", "captured_at": captured_at(), **kw}
 
 
 def routing_rb(ledger=None):
@@ -877,7 +877,6 @@ class EvidenceFuzzNeverCrashes(Base):
                                                                     for m in K.capacity_report.MEMBERS}}),
             # Round 12 (path A): ADOPT and the CONVERGE pre-evidence are production exports on the plan's target.
             "adopt": __import__("runner2_support").plan_export(self.frozen),
-            "close_export": __import__("runner2_support").close_export(self.frozen, self.run, "owner-limits", {}, begun=now.isoformat()),
             "converge": __import__("runner2_support").plan_export(self.frozen),
         }
 
@@ -910,7 +909,7 @@ class EvidenceFuzzNeverCrashes(Base):
                     "baseline", "owner-activation:seo",  # R10-Q1/Q2: baseline and seo readbacks after their begin
                     "new-resources",  # round 12: the ADOPT export is captured after its begin
                     "owner-limits", "ledger-switch", "crash-notification", "schedule-activation")  # round 17: every readback
-        steps = {"staged": "owner-limits", "close_export": "owner-limits", "ledger_switch": "ledger-switch", "routing": "routing", "attest": "backup-proof"}
+        steps = {"staged": "owner-limits", "ledger_switch": "ledger-switch", "routing": "routing", "attest": "backup-proof"}
         tried = 0
         for kind, good in self.good().items():
             self.assertTrue(sr.verify(kind, good, self.run, self.frozen, step=steps.get(kind)), kind)
@@ -1470,7 +1469,7 @@ class StagedServicesPerStep(Base):
     rt-mutagen M31 — staged services must equal the frozen phase's set for THAT step."""
 
     def test_each_staged_step(self):
-        extras = {"control-activation": control_ok, "owner-activation:legal": owner_ok}
+        extras = {"owner-limits": lambda: {"ledger_deployment_status": "SUCCESS"}, "control-activation": control_ok, "owner-activation:legal": owner_ok}
         for name, good in (("owner-limits", PHASE_SET["owner-limits"]), ("control-activation",
                                                                            PHASE_SET["control-activation"]),
                            ("owner-activation:legal", ["legal"])):
@@ -1479,7 +1478,7 @@ class StagedServicesPerStep(Base):
                 self.run.mkdir(mode=0o700)
                 fresh_registry(sr.KEYSTORE, self.root)
                 self.begin_open(name)
-                x = extras.get(name, dict)()
+                x = extras[name]()
                 for wrong in ([], ["seo"], good + ["detection"]):
                     if wrong == good:
                         continue

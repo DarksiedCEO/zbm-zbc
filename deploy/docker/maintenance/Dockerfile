@@ -8,7 +8,8 @@ COPY deploy/docker/maintenance/vendor/restic /opt/zbm-maintenance/bin/restic
 ARG TARGETARCH
 RUN test "$TARGETARCH" = amd64 && test "$(uname -m)" = x86_64 && echo "20d4142678d0d95ec11a4759def1b73fd9190abc9ca19e4b62d067c0b387e639  /opt/zbm-maintenance/bin/restic" | sha256sum -c - && chmod -R go-w /opt/zbm-maintenance && chmod 0755 /opt/zbm-maintenance/bin/restic
 ENV BACKUP_LAUNCH_ENABLED=0 PYTHONDONTWRITEBYTECODE=1
-# Explicit root build profile is a separate rollout approval, never an env toggle.
-USER 10001:10001
+# Root by Andre's approval of 2026-12-26: coordinator and observer own the volume's control folder; no application runs in this image.
+# Every other role (trigger, repair, test-alert, recover-trigger) gives root up for 10001:10001 before it does anything: admin_entrypoint.give_up_root.
+USER 0:0
 ENTRYPOINT ["/opt/venv/bin/python", "-I", "-B", "/opt/zbm-maintenance/admin_launcher.py"]
 CMD ["observer"]

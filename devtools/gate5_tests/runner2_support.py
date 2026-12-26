@@ -5,7 +5,6 @@ import functools
 import json as _json
 import os
 import re as _re
-import types as _types
 import uuid as _uuid
 from pathlib import Path
 
@@ -251,7 +250,7 @@ def claimed(frozen, images=None):
 def repoint_row(n, i, at, image=None, before=None):
     """One service of the close file of the repoint: what runs now, and what ran at the begin (the same, unless `before` is given)."""
     row = {'deployment_commit': PRODUCTION, 'image_sha256': image or IMAGES[n], 'deployment_id': i, 'deployment_created_at': at}
-    return {**row, 'source_repo': 'DarksiedCEO/zbm-zbc', 'source_branch': 'production', 'branch_head_commit': PRODUCTION, 'before': before or dict(row)}
+    return {**row, 'deployment_status': 'SUCCESS', 'source_repo': 'DarksiedCEO/zbm-zbc', 'source_branch': 'production', 'branch_head_commit': PRODUCTION, 'before': before or dict(row)}
 
 
 def images_before(frozen=None, **change):
@@ -1395,52 +1394,7 @@ def with_converge_evidence(argv, frozen_path, write):
                 argv = argv[:i] + [write({**ev, "trigger_runs": trigger_runs(ev)})] + argv[i + 1:]
         except Exception:  # noqa: BLE001 - a file the test broke: the runner says so itself
             return argv
-    if argv[:1] == ["close"] and argv[1] in TWO_FILES and "--evidence" in argv and "--run" in argv and "--production-export" not in argv and "FAIL" not in argv:
-        try:
-            ev = sr.strict_json(_data(argv[argv.index("--evidence") + 1]), "EVIDENCE")[1]
-            argv = [*argv, "--production-export", write(close_export(_json.loads(_text(frozen_path)), argv[argv.index("--run") + 1], argv[1], ev))]
-        except Exception:  # noqa: BLE001 - a file or a run the test broke: the runner says so itself
-            return argv
     return argv
-
-
-# Round 30, by hand: the closes that take a production export of their own.
-TWO_FILES = ("production-branch-repoint", "merge", "secret-commit", "compliance-commission", "ledger-switch", "routing", "owner-limits", "owner-activation:ledger", "owner-activation:legal", "owner-activation:compliance",
-             "owner-activation:finance", "owner-activation:seo", "control-activation", "crash-notification", "schedule-activation", "portal")
-
-
-def close_export(frozen, run_dir, step, ev, begun=None):
-    """Production right after the step, as an honest export shows it: what the evidence file names, a new deployment of every other service the step changes, and of the rest the one the run was shown last."""
-    from pathlib import Path
-    run_dir = Path(run_dir)
-    m, sha = sr.load_manifest(run_dir)
-    chain = sr._load_chain(run_dir, m, sha)
-    e = plan_export(frozen, captured=captured_at()) if step in ("production-branch-repoint", "merge") else commission_export(frozen, run_dir)
-    run = _types.SimpleNamespace(m=m, chain=chain)
-    since = _dt.datetime.fromisoformat(begun or [r["at"] for r in chain if (r["step"], r["status"]) == (step, "UNKNOWN")][-1])  # begun: for a file whose form alone is asked, in a run where the step is not begun
-    times = ev.get("committed_at")
-    times = max([_dt.datetime.fromisoformat(t.replace("Z", "+00:00")) for t in (times.values() if type(times) is dict else [times] if times else [])], default=since)
-    shown_last = lambda ld: _dt.datetime.fromisoformat(ld["at"].replace("Z", "+00:00")) if ld else since  # noqa: E731 - the files of a test can be stamped a little ahead
-    new = lambda ld: {"id": deployment_id(), "at": (max(times, since, shown_last(ld)) + _dt.timedelta(microseconds=2)).astimezone(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ"), "status": "SUCCESS"}  # noqa: E731
-    rows = {n: r for n, r in (ev.get("services") or {}).items()} if type(ev.get("services")) is dict else {}
-    rows |= {"compliance": ev["after_the_one_shot"]} if "after_the_one_shot" in ev else {"backup-trigger": ev["trigger_runs"]} if "trigger_runs" in ev else {"backup-trigger": ev} if step == "crash-notification" else {}
-    for n, shown in sr.deployments_seen(sr.known_before(frozen, run)).items():  # what this run saw last still stands there
-        i, at, _ = max(shown, key=lambda x: _dt.datetime.fromisoformat(x[1].replace("Z", "+00:00")))
-        next(s for s in e["services"] if s["service"]["name"] == n)["latestDeployment"] = {"id": i, "at": at, "status": "SUCCESS"}
-    changed = sr.services_changed(frozen, run, step) if step not in ("production-branch-repoint", "merge", "crash-notification") else set()
-    for s in e["services"]:
-        n = s["service"]["name"]
-        if n == "client-portal" and step == "portal":
-            s["config"]["source"], s["latestDeployment"] = {"image": "example/portal@sha256:" + "5" * 64}, new(s["latestDeployment"])
-        elif n in rows:
-            s["latestDeployment"] = {"id": rows[n]["deployment_id"], "at": rows[n]["deployment_created_at"], "status": "CRASHED" if step == "crash-notification" else "SUCCESS"}
-        elif n in changed and n != "client-portal":
-            s["latestDeployment"] = new(s["latestDeployment"])
-    compliance = next(s for s in e["services"] if s["service"]["name"] == "compliance")["latestDeployment"]
-    if compliance is not None:
-        runs = step in ("owner-activation:compliance", "owner-activation:finance", "owner-activation:seo", "control-activation", "crash-notification", "schedule-activation", "portal")
-        compliance["status"] = "SUCCESS" if runs else "CRASHED"
-    return {**e, "captured_at": captured_at()}
 
 
 # By hand, from the frozen phase closed-configuration.
@@ -1458,7 +1412,7 @@ def trigger_runs(ev):
     """The deployment that takes cron and launch over: made just after the readback of the file."""
     at = _dt.datetime.fromisoformat(ev["captured_at"].replace("Z", "+00:00"))
     stamp = lambda n: (at + _dt.timedelta(microseconds=n)).astimezone(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")  # noqa: E731
-    return {"deployment_id": deployment_id(), "deployment_created_at": stamp(1), "start_command": ADMIN_COMMANDS["backup-trigger"], "captured_at": stamp(2)}
+    return {"deployment_id": deployment_id(), "deployment_created_at": stamp(1), "deployment_status": "SUCCESS", "start_command": ADMIN_COMMANDS["backup-trigger"], "captured_at": stamp(2)}
 
 
 COMMITTED = ("closed-configuration", "secret-commit", "compliance-commission", "routing", "owner-activation:ledger", "owner-activation:legal", "owner-activation:compliance",

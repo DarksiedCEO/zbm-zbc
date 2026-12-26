@@ -24,5 +24,10 @@ def main():
  return 0
 if __name__=='__main__':
  try:raise SystemExit(main())
- except Exception:
+ except Exception as exc:
+  try:
+   if '/opt/zbm-maintenance/cold' not in sys.path:sys.path.insert(0,'/opt/zbm-maintenance/cold')
+   from supervisor_log import refused
+   member=os.environ.get('BACKUP_MEMBER');refused('owner',exc,member=member if member in ('ledger','finance','legal','compliance','seo') else None)
+  except Exception:pass
   print('maintenance launcher: cold owner refused',file=sys.stderr);raise SystemExit(1)

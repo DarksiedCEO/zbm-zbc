@@ -183,15 +183,12 @@ class NothingCompletesACloseEvidence(r18.Base):
         begun = dt.datetime.fromisoformat(sr.chain_record(sr.open_run(self.run, self.plan)[0].chain, "secret-commit", "UNKNOWN")["at"])
         good = {**self.close_evidence(), "committed_at": (begun + dt.timedelta(microseconds=1)).isoformat()}  # round 21
 
-        export = rs.close_export(self.frozen, self.run, "secret-commit", good)
-
-        def close(ev, *second):
+        def close(ev):
             with contextlib.redirect_stdout(io.StringIO()):
-                return refused(sr.main, ["close", "secret-commit", "--run", str(self.run), "--plan", str(self.plan), "--result", "PASS", "--evidence", self.ev(ev), *second])
+                return refused(sr.main, ["close", "secret-commit", "--run", str(self.run), "--plan", str(self.plan), "--result", "PASS", "--evidence", self.ev(ev)])
         for k in ("live_names_captured_at", "live_variable_names", "captured_at", "staged_names", "services", "staged_services"):
             self.assertEqual(close({a: b for a, b in good.items() if a != k}), "SECRET_COMMIT_SCHEMA", k)
-        self.assertEqual(close(good), "CLOSE_EXPORT_REQUIRED")  # round 30
-        self.assertIsNone(close(good, "--production-export", self.ev(export)))
+        self.assertIsNone(close(good))
 
     def test_the_helper_leaves_every_close_as_it_is(self):
         for step in ("secret-commit", "compliance-commission", "routing", "capacity"):

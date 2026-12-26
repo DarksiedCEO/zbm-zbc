@@ -91,43 +91,27 @@ class Files(r4.Base):
 
 
 class TwoRows(seven.Base):
-    def exchanged(self):
+    def test_two_ids_exchanged_in_a_readback(self):
+        """The readback of routing had detection and orchestrator exchanged; capacity then names both ways, and the second one is followed to the end."""
         self.up_to("routing")
         self.assertIsNone(self.begin("routing", self.files("routing")))
-        good = self.close_file("routing")
-        ev = copy.deepcopy(good)
+        ev = self.close_file("routing")
         a, b = ev["services"]["detection"], ev["services"]["orchestrator"]
         for k in ("deployment_id", "deployment_created_at"):
             a[k], b[k] = b[k], a[k]
-        return good, ev
-
-    def test_two_ids_exchanged_in_a_readback(self):
-        """The readback of routing had detection and orchestrator exchanged. Round 30: the export of the same close says so, and the right file passes; until then it was found at the end of the sitting."""
-        good, ev = self.exchanged()
-        self.assertEqual(self.close("routing", ev), "THE_EXPORT_SHOWS_ANOTHER_DEPLOYMENT:detection")
-        self.assertIn("make both files new", c.how_of("THE_EXPORT_SHOWS_ANOTHER_DEPLOYMENT:detection"))
-        self.assertIsNone(self.close("routing", good))
-
-    def test_should_such_a_record_stand_all_the_same(self):
-        """The next export names both ways, and the second one is followed to its end."""
-        _, ev = self.exchanged()
-        real = sr.with_its_evidence
-
-        def unasked(*a):
-            run = real(*a)
-            run.rows = []
-            return run
-        with patch.object(sr, "both", lambda facts, of_the_export: facts), patch.object(sr, "with_its_evidence", unasked):
-            self.assertIsNone(self.close("routing", ev))
-        self.assertIsNone(self.begin("owner-limits", self.files("owner-limits")))
-        got = self.close("owner-limits", self.close_file("owner-limits"))
+        self.assertIsNone(self.close("routing", ev))
+        for s in o22.STEPS[o22.STEPS.index("routing") + 1:o22.STEPS.index("capacity")]:
+            self.assertIsNone(self.begin(s, self.files(s)), s)
+            self.assertIsNone(self.close(s, self.close_file(s)), s)
+        self.assertIsNone(self.begin("capacity", self.files("capacity")))
+        got = self.close("capacity", self.close_file("capacity"))
         self.assertTrue(got.startswith("READBACK_ID_OF_OTHER_SERVICE:"), got)
         how = self.told[0]["how"]
         self.assertEqual(self.told[0]["recorded_by"], "routing")
         self.assertIn("Deploy detection and orchestrator once more" if got.split(":")[1] == "detection" else "Deploy orchestrator and detection once more", how)
         for n in ("detection", "orchestrator"):
             self.production.deploy(n)
-        self.assertIsNone(self.close("owner-limits", self.close_file("owner-limits", again=True)))
+        self.assertIsNone(self.close("capacity", self.close_file("capacity", again=True)))
 
 
 class Clock(unittest.TestCase):

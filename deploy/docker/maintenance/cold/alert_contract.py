@@ -9,7 +9,7 @@ sys.path.insert(0,str(SOURCE))
 from resend_receipts import FrozenResendRequest,ResendTransportProfile,validate_request
 
 RECIPIENT='andre@zbestmedia.com'
-ERRORS={'LOCKED','UPLOAD_FAILED','OVERDUE','MISSING_TRIGGER','STALLED','DISK_PRESSURE','CAPTURE_FAILED'}
+ERRORS={'LOCKED','UPLOAD_FAILED','OVERDUE','MISSING_TRIGGER','STALLED','DISK_PRESSURE','CAPTURE_FAILED','TEST'}
 
 def prepare(profile,event,first_attempt_at):
     """Freeze the complete provider body once, before the first delivery attempt."""
@@ -21,7 +21,7 @@ def prepare(profile,event,first_attempt_at):
     last=event['last_complete']
     if last is not None and (type(last) is not int or not 0<=last<=253402300799):raise ValueError('invalid completion timestamp')
     if not isinstance(first_attempt_at,datetime) or first_attempt_at.utcoffset()!=timedelta(0):raise ValueError('UTC required')
-    text='ZBM backup requires attention.\n'+''.join(key+': '+('unknown' if event[key] is None else str(event[key]))+'\n' for key in ['set_id','phase','error','retained_bytes','last_complete'])
+    text=('This is a test of the backup alert. Nothing is wrong.\n' if event['error']=='TEST' else 'ZBM backup requires attention.\n')+''.join(key+': '+('unknown' if event[key] is None else str(event[key]))+'\n' for key in ['set_id','phase','error','retained_bytes','last_complete'])
     body=json.dumps({'from':profile.sender,'to':[RECIPIENT],'subject':'ZBM backup: '+event['error'],'text':text},sort_keys=True,separators=(',',':')).encode()
     identity=json.dumps({k:event[k] for k in ['set_id','phase','error']},sort_keys=True,separators=(',',':')).encode()
     key='backup/'+hashlib.sha256(identity).hexdigest()

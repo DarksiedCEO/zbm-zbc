@@ -15,6 +15,9 @@ class Journal:
    if self.path.stat().st_size>CAP:raise Refused('journal bound')
    self.doc=decode(self.path.read_bytes())
    if self.doc.get('member')!=member:raise Refused('journal member mismatch')
+   # Written by a supervisor that was up and never got a run: nothing to recover, this boot takes it over.
+   if set(self.doc)=={'schema','member','boot','run','operations'} and self.doc['schema']==1 and self.doc['run']is None and self.doc['operations']=={}:
+    self.persist(dict(self.doc,boot=boot));self.doc=dict(self.doc,boot=boot);self.recovered=False
   else:
    self.doc={'schema':1,'member':member,'boot':boot,'run':None,'operations':{}}
    self.persist(self.doc)
@@ -29,6 +32,13 @@ class Journal:
    try:os.fsync(parent)
    finally:os.close(parent)
   except BaseException:raise
+ def start_over(self,boot):
+  """After a first start that never opened anything (start_over.py asked for every condition): the old file is kept aside, one of them."""
+  from start_over import unopened
+  if not unopened(self.doc,self.doc['run']):raise Refused('a run that was opened is not begun again')
+  os.replace(self.path,self.path.with_name('owner-state-before.json'))
+  new={'schema':1,'member':self.doc['member'],'boot':boot,'run':None,'operations':{}}
+  self.persist(new);self.doc=new;self.recovered=False
  def begin(self,run,op,action,*,resolved=None):
   if self.recovered:raise Refused('recovered run requires supported repair')
   recovery=self.doc.get('last_recovery')

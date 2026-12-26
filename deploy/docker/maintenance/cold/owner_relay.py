@@ -1,6 +1,6 @@
 """Fixed owner-local dependency ports; no caller-selected destination or raw fallback."""
 import threading
-from dependency_relay import Authority,Client,BoundedServer,handler,http_exchange,decode,enc,Refused,MEMBERS,profile
+from dependency_relay import Authority,Client,BoundedServer,handler,http_exchange,decode,enc,headers,Refused,NotTaken,MEMBERS,profile
 PORTS={'ledger':27110,'legal':27111,'compliance':27112,'finance':27113}
 TARGETS={'ledger':(), 'finance':('ledger','legal','compliance'), 'legal':('ledger','compliance'), 'compliance':('ledger','legal'), 'seo':('ledger','finance','compliance')}
 ENV_KEYS={'finance':{'legal':'FIN_LEGAL_URL','compliance':'FIN_COMPLIANCE_URL'},'legal':{'compliance':'LEGAL_COMPLIANCE_URL'},'compliance':{'legal':'COMPLIANCE_LEGAL_URL'},'seo':{'finance':'SEO_FINANCE_URL','compliance':'SEO_COMPLIANCE_URL'},'ledger':{}}
@@ -15,17 +15,23 @@ def configure_environment(member,env):
 def local_callback(owner,target):
  if target not in TARGETS[owner.member]:raise Refused('fixed source target')
  def local(method,path,hs,body):
-  profile(owner.member,target,method,path,body) # malformed local input never dispatched
-  if owner.relay.boots is None or owner.relay.unknown or owner.fenced or owner.journal.recovered or owner.relay_mode not in ('STARTUP','NORMAL','DRAIN'):raise Refused('source closed')
+  profile(owner.member,target,method,path,body);headers(hs,target) # malformed local input never dispatched
+  relay=owner.relay;write=method!='GET'
+  with relay.lock:
+   if relay.boots is None or relay.unknown or owner.fenced or owner.journal.recovered or owner.relay_mode not in ('STARTUP','NORMAL','DRAIN'):raise Refused('source closed')
+   relay.outgoing+=write;boots=relay.boots
   def exchange(meta,data,sig):
    status,raw,out=http_exchange(target+'.railway.internal',27003,'/dependency',data,{'Content-Length':str(len(data)),'X-Context':enc(meta).hex(),'X-MAC':sig})
    if status!=200 or len(raw.get_all('X-Context',[]))!=1 or len(raw.get_all('X-MAC',[]))!=1:raise Refused('target unavailable')
    return decode(bytes.fromhex(raw['X-Context'])),out,raw['X-MAC']
-  try:return Client(owner.token,owner.relay.boots,owner.member,target,exchange).call(method,path,hs,body)
+  try:return Client(owner.token,boots,owner.member,target,exchange).call(method,path,hs,body)
+  except NotTaken:raise # Certainly no effect. The application still hears "unconfirmed".
   except BaseException:
-   # Forwarding uncertainty never means cancellation or permission to capture.
-   owner.relay.unknown=True
+   # Write uncertainty never means cancellation or permission to capture.
+   if write:relay.unknown=True
    raise
+  finally:
+   with relay.lock:relay.outgoing-=write
  return local
 
 def install_dependency_relay(owner):
@@ -39,7 +45,8 @@ def install_dependency_relay(owner):
  listeners += [(('127.0.0.1',PORTS[target]),local_callback(owner,target),False) for target in TARGETS[owner.member]]
  try:
   for address,callback,remote in listeners:
-   server=BoundedServer(address,handler(callback,remote));thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start();owner.relay_servers.append(server);owner.relay_threads.append(thread)
+   # Four sources with two calls each: the surplus hears a signed refusal, not a closed line.
+   server=BoundedServer(address,handler(callback,remote),8 if remote else 2);thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start();owner.relay_servers.append(server);owner.relay_threads.append(thread)
   configure_environment(owner.member,owner.env)
  except BaseException:
   close_dependency_relay(owner)

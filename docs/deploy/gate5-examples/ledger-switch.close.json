@@ -1,6 +1,6 @@
 {
- "captured_at": "2026-12-28T17:56:04.000000Z",
- "compliance_names_captured_at": "2026-12-28T17:57:06.000000Z",
+ "captured_at": "2026-12-28T17:51:56.000000Z",
+ "compliance_names_captured_at": "2026-12-28T17:52:58.000000Z",
  "compliance_variable_names": [
   "BACKUP_B2_APPLICATION_KEY",
   "BACKUP_B2_KEY_ID",
@@ -22,6 +22,7 @@
   "PORT",
   "RAILWAY_RUN_UID"
  ],
+ "ledger_deployment_status": "SUCCESS",
  "readback_matches_frozen_plan": true,
  "staged_services": [
   "compliance",

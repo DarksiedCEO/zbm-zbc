@@ -18,6 +18,13 @@ def unpack(value):
  return FrozenResendRequest(**value)
 
 class FallbackDispatcher:
+ def provider_ids(self,event,now):
+  """What the provider called the two mails of an event: evidence to compare with the provider's own page, no secret."""
+  key=prepare(self.profile,event,now).idempotency_key;db=sqlite3.connect(self.root/'fallback.sqlite')
+  try:row=db.execute('SELECT value FROM events WHERE id=?',(key,)).fetchone()
+  finally:db.close()
+  state=json.loads(row[0]) if row else {}
+  return [v for v in (state.get(k,{}).get('provider_message_id') for k in ('primary','secondary')) if v]
  def __init__(self,root,profile,send,*,secondary=None):
   if secondary is not None and (not _email(secondary) or secondary.lower()==RECIPIENT):raise ValueError('invalid secondary recipient')
   self.root=Path(root);self.root.mkdir(parents=True,exist_ok=True);self.profile=profile;self.send=send;self.secondary=secondary

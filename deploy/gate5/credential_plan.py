@@ -418,10 +418,7 @@ HOW=(
  ('the export shows staged changes, and at this point none may be waiting. Open the project on Railway and look at them. If one belongs to a step of this sitting, or if you do not know whose it is: '
   'commit nothing, discard nothing and call the coordinator. Only what you staged yourself by mistake is discarded. Then make the export again and give the same command with it','BASELINE_STAGED STAGED_CHANGES_PRESENT STAGED_VOLUME_CHANGES'),
  ('not every change of this step is staged yet. Stage the ones that are missing, exactly as the step says, make the export again and give the same command with it',
-  'CONVERGE_STAGED_MISSING'),
- ('LEDGER_SERVICE_URL or the start command of the one-shot is not staged on Compliance. First look at the variables and at the deployments of Compliance: if one of the two is live already, a Deploy was pressed too early and the one-shot '
-  'may have run: change nothing and contact the coordinator. Only if none of them is live: stage both, exactly as the step says, make both files new and give the same command with them',
-  'COMMISSION_LEDGER_URL_NOT_STAGED COMMISSION_START_COMMAND_NOT_STAGED'),
+  'CONVERGE_STAGED_MISSING COMMISSION_LEDGER_URL_NOT_STAGED COMMISSION_START_COMMAND_NOT_STAGED'),
  ('the names behind the code are names the credential writer wrote, and the export does not show them as staged, while others of the writer are. Type no value for any of them: the writer made some '
   'of these values and nobody else knows them. If the export was copied wrong, make it again. If a part was committed already: commit the rest that is staged, and nothing else, then export again. If '
   'a name is nowhere on Railway, call the coordinator','STAGED_INCOMPLETE SECRET_COMMIT_STAGED_INCOMPLETE'),
@@ -714,15 +711,6 @@ HOW=(
  # --- round 28
  ('there is too little room on the disk of this Mac for a step that starts once. Make room, but touch nothing below ~/.codex/private, and give the same command again','TOO_LITTLE_ROOM_ON_THE_DISK'),
  ('the export says something of Compliance that must not be. Look at Railway again: correct the file, or contact the coordinator','THE_EXPORT_SAYS_WHAT_MUST_NOT_BE'),
- ('the close of this step takes a second file: --production-export, a full export of production, made after the last deployment of this step has come to its end. Make it now and give the same command with both files','CLOSE_EXPORT_REQUIRED'),
- ('the export shows another newest deployment of this service than the file of this step. Either the id or the time was not copied right, or something was deployed in between. Look at the service on Railway, read its newest '
-  'deployment again, make both files new and give the same command','THE_EXPORT_SHOWS_ANOTHER_DEPLOYMENT'),
- ('this step makes a crash, and the export does not show it as the newest deployment of the service: it shows another word. Look at the deployment on Railway. It is still starting: wait, then export again. It did not crash: '
-  'make no second one by yourself and contact the coordinator','THE_EXPORT_SHOWS_NO_CRASH'),
- ('this file was read before a deployment that nobody could explain, so it does not show it. Change nothing on Railway and contact the coordinator. When he says that the step may go on: read production again and give the same command '
-  'with the new files','FILE_OLDER_THAN_A_FINDING'),
- ('this creation time cannot be right: the runner looked at this service later than that, and another deployment was the newest. Look at the page of this deployment again and copy its creation time, with the right time zone (UTC ends '
-  'in Z). If it really says so: change nothing and contact the coordinator','DEPLOYMENT_TIME_BEFORE_A_LOOK_THAT_DID_NOT_SHOW_IT'),
  ('this export was read before a file that said what must not be, so it proves nothing against that one. Look at Compliance on Railway, take a new export, and give the same command with it','EXPORT_OLDER_THAN_A_DOUBT'),
  ('the file says that Compliance runs and that its log has ended. Only one can be right: look at both again','COMPLIANCE_RUNS_AND_ITS_LOG_ENDS'),
  ('this step starts once per production, and the steps from here to schedule-activation need more time than is left. Do not begin it: activate, commit and deploy nothing more, and contact the coordinator','TOO_LITTLE_TIME_FOR_THE_STEPS_AHEAD'),
@@ -762,8 +750,7 @@ HOW_KEYS=frozenset({'how','next','if_they_differ','the_step_is_begun','the_step_
 # A code that nobody gave a row: only what is always true. The tests refuse it wherever it is printed (runner2_support.on_the_screen).
 HOW_NONE='for this refusal there is no explanation yet. Change nothing on Railway, give `status` on the run, and send the whole screen to the coordinator'
 # What the command did, proven by the runner where the command ended (sitting_runner.Command.what_it_did). No other sentence says it.
-STANDS={'nothing':'it recorded nothing: no step was begun or closed by it','begun':'the step IS begun','closed':'the step IS closed PASS and stays so','stopped':'the run is stopped and stays stopped',
- 'initialised':'the run IS made: do not give init again. Nothing is begun in it. `status` shows what comes next'}
+STANDS={'nothing':'it recorded nothing: no step was begun or closed by it','begun':'the step IS begun','closed':'the step IS closed PASS and stays so','stopped':'the run is stopped and stays stopped'}
 # Before what a command wrote although no step came of it (sitting_runner: Run.wrote).
 NO_STEP_BUT='no step was begun or closed by it. But: '
 # After the typed phrase of `stop`, when something then failed.

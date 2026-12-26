@@ -118,8 +118,6 @@ class TheRepoint(r21.Commands):
 
         def changed(*a):
             note, facts = real(*a)
-            if a[0] != "repoint":  # its export (round 30)
-                return note, facts
             n.append(1)
             return note, {**facts, "images": {**facts["images"], "ledger": "9" * 64}} if len(n) == 2 else facts
         with patch.object(sr, "verify_close", changed):

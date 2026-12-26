@@ -7,6 +7,7 @@ from capacity_policy import capture_bytes,fingerprint
 from clean_receipt import python_receipt,ledger_receipt
 from cold_front import Front
 from cold_capture import source_inventory
+from supervisor_log import say,word
 import gate3_restic as engine
 PREFIX={'ledger':'LEDGER','finance':'FIN','legal':'LEGAL','compliance':'COMPLIANCE','seo':'SEO'}
 LOCK={'ledger':'ledger.jsonl.lock','finance':'fin.lock','legal':'legal.lock','compliance':'compliance.lock','seo':'seo.lock'}
@@ -26,6 +27,25 @@ def validate_config(config):
  if not isinstance(config['transport_credentials'],dict) or set(config['transport_credentials'])!={'key_id','key'} or any(not isinstance(x,str) or not 1<=len(x)<=4096 or '\x00' in x for x in config['transport_credentials'].values()):raise Refused('transport credential shape')
  return config
 class Owner:
+ _phase=None;_fenced=False;why='UNEXPECTED';leaving=False
+ @property
+ def phase(self):return self._phase
+ @phase.setter
+ def phase(self,value):
+  changed=self._phase is not None and value!=self._phase;self._phase=value
+  if changed:self.tell()
+ @property
+ def fenced(self):return self._fenced
+ @fenced.setter
+ def fenced(self,value):
+  changed=value!=self._fenced;self._fenced=value
+  if changed:self.tell()
+ def tell(self):say('owner',member=self.member,phase=self._phase,fenced=self._fenced or self.journal.recovered,boot=self.boot,reason=self.why)
+ def lost(self,exc):
+  """An effect that did not end as it must: shut, until somebody proved the state."""
+  with self.mutex:self.why=word(exc);self.fenced=True;self.phase='UNKNOWN';self.failure={'type':type(exc).__name__,'reason':str(exc)[:160] if isinstance(exc,Refused) else 'effect incomplete'}
+  try:self.front.close()
+  except BaseException:pass
  def __init__(self,config):
   validate_config(config)
   self.member=config['member']
@@ -44,14 +64,20 @@ class Owner:
   self.runtime=Path('/run/cold');self.runtime.mkdir(mode=0o777,exist_ok=True);self.runtime.chmod(0o777)
   if config['runtime_inputs']:raise Refused('packaged owner requires pre-materialized application secrets')
   self.scheduler_control=None
-  self.phase='RECOVERY_REQUIRED' if self.journal.recovered else 'CLOSED'
-  self.front=Front({self.member:27000},bind='::',port=27001)
+  self._phase='RECOVERY_REQUIRED' if self.journal.recovered else 'CLOSED'
+  self.front=Front({self.member:27000},bind='::',port=27001,alive=b'{"supervisor":"alive","open":false}')
   from owner_repair import OwnerRepairs
   self.repairs=OwnerRepairs(self)
   from owner_relay import install_dependency_relay
   install_dependency_relay(self)
   from recovery_owner import install as install_recovery
   install_recovery(self)
+  self.why='EARLIER_RUN' if self.journal.recovered else 'NEW'
+  if self.left_in_order():self.why='EARLIER_RUN_LEFT_IN_ORDER'
+  self.tell()
+ def left_in_order(self):
+  from left_in_order import found
+  return found(self)
  def req(self,path,headers=None):
   c=http.client.HTTPConnection('127.0.0.1',27000,timeout=3)
   try:c.request('GET',path,headers=headers or {});r=c.getresponse();data=r.read(1048577);assert len(data)<=1048576;return r.status,decode(data)
@@ -86,6 +112,8 @@ class Owner:
   self.relay_mode="STARTUP"
   if self.child is not None:raise Refused('duplicate child')
   if initial:self.initialize()
+  from left_in_order import used
+  used(self) # an application that runs has no note
   os.chown(self.source,10001,10001)
   self.seq+=1;self.child_nonce=secrets.token_hex(16);self.epoch='owner-'+str(self.seq)
   self.log=self.root/('child-'+str(self.seq)+'.log');self.log_handle=self.log.open('w+b')
@@ -106,11 +134,11 @@ class Owner:
   from native_privilege import owned_status
   privileges=owned_status(self.child)
   self.phase='READY_CLOSED';return {'pid':self.child.pid,'instance':self.child_nonce,'ready':True,'public':'CLOSED','privileges':privileges}
- def stop(self):
+ def stop(self,seconds=40):
   if self.phase!='CLOSED' or self.child is None:raise Refused('stop requires closed owned child')
-  child=self.child;pid=child.pid
+  end=time.monotonic()+seconds;child=self.child;pid=child.pid
   if type(pid)is not int or pid<=0 or child.poll()is not None or os.getpgid(pid)!=pid:raise Refused('owned live process group required')
-  os.killpg(pid,signal.SIGTERM);code=child.wait(40)
+  os.killpg(pid,signal.SIGTERM);code=child.wait(seconds)
   if not absent(self.child.pid):raise Refused('owned process group survives')
   self.log_handle.flush()
   if self.log.stat().st_size>262144:raise Refused('native log envelope')
@@ -121,14 +149,29 @@ class Owner:
   else:
    if code!=143:raise Refused('Python nonclean exit')
    proof=python_receipt(text,pid,self.child_nonce,self.member,self.epoch)
-  self.log_handle.close();self.child=None
+  self.log_handle.close()
+  with self.mutex:self.child=None
   if self.scheduler_control is not None:self.scheduler_control.close();self.scheduler_control=None
-  fd=os.open(self.source/LOCK[self.member],os.O_RDWR);fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB);self.guard=fd
+  fd=os.open(self.source/LOCK[self.member],os.O_RDWR);fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+  with self.mutex:self.guard=fd
   if self.member=='ledger' and decode((self.source/'ledger.jsonl.head').read_bytes())!=proof['head']:raise Refused('locked head mismatch')
-  if self.relay.unknown or self.relay.active:raise Refused('dependency outcome unresolved')
+  # The application gives up on a write after 5 s, the relay after 30 s: closed first, then every call has to have ended with a known outcome.
   self.relay_mode='CLOSED'
+  while not self.relay.settled():
+   if self.relay.unknown or time.monotonic()>=end:raise Refused('dependency outcome unresolved')
+   time.sleep(.05)
   self.phase='STOPPED_LOCKED';self.clean=proof;self.stopped_inventory=source_inventory(self.source,self.member)
   return {'pid':pid,'native':proof,'source_sha256':hashlib.sha256(canonical(self.stopped_inventory)).hexdigest(),'guard':self.guard_identity()}
+ def release_guard(self):
+  """Closed and forgotten in one step for everybody who asks: view() holds the same lock. Without it a status question in between was refused, and the coordinator left all five shut."""
+  with self.mutex:
+   fd=self.guard;self.guard=None
+   if fd is not None:os.close(fd)
+ def stop_for_good(self):
+  """The application ends with its clean receipt and the store's lock is given back; raises if one of both is missing."""
+  self.front.close();self.relay_mode='DRAIN'
+  if self.scheduler_control is not None:self.scheduler_control.command('pause')
+  self.why='STOP';self.phase='CLOSED';result=self.stop();self.release_guard();return result
  def guard_identity(self):
   if self.guard is None or self.child is not None:raise Refused('no stopped guard')
   fd=os.fstat(self.guard);path=(self.source/LOCK[self.member]).stat()
@@ -188,8 +231,9 @@ class Owner:
    if self.phase!='SEALED_LOCKED' or not any(x['action']=='seal' and x['phase']=='DONE' for x in self.journal.doc['operations'].values()):raise Refused('no durable seal')
    self.guard_identity()
    if engine.inventory(self.backup/'sealed')!=self.sealed['repository_files'] or (self.backup/'stage').exists():raise Refused('sealed state changed')
-   os.close(self.guard);self.guard=None;return self.start()
+   self.release_guard();return self.start()
   if action=='verify':
+   if not self.env.get(PREFIX[self.member]+'_SERVICE_TOKEN'):raise Refused('member service token missing')
    self.ready();h={'Authorization':'Bearer '+self.env[PREFIX[self.member]+'_SERVICE_TOKEN']}
    if self.member=='ledger':code,v=self.req('/ledger/verify',h);ok=code==200 and v.get('valid')is True
    elif self.member=='compliance':v=self.current_readiness();ok=v['integrity_ok']is True and v['ledger_valid']is True
@@ -202,13 +246,14 @@ class Owner:
    self.phase='VERIFIED_CLOSED';return {'pid':self.child.pid,'integrity':v,'public':'CLOSED'}
   raise Refused('unsupported action')
  def view(self,operation=None):
-  if self.relay.unknown:self.fenced=True
-  if self.child is not None and self.child.poll() is not None and self.phase in ('READY_CLOSED','VERIFIED_CLOSED','OPEN','OPEN_REPAIRED'):
-   self.fenced=True;self.phase='UNKNOWN'
+  if self.relay.unknown and not self.fenced:self.why='DEPENDENCY_CALL_IN_DOUBT';self.fenced=True
+  child=self.child # one look: a stop sets it to None meanwhile
+  if child is not None and child.poll() is not None and self.phase in ('READY_CLOSED','VERIFIED_CLOSED','OPEN','OPEN_REPAIRED'):
+   self.why='CHILD_ENDED';self.fenced=True;self.phase='UNKNOWN'
    with self.front.cv:self.front.opened=False
   if self.guard is not None:self.guard_identity()
   resources={n:(Path('/sys/fs/cgroup')/n).read_text() for n in ('memory.current','memory.peak','memory.events','memory.swap.current','pids.current','pids.events') if (Path('/sys/fs/cgroup')/n).exists()}
-  return {'capacity_policy_sha256':fingerprint(),'relay':{'mode':self.relay_mode,'active':self.relay.active,'unknown':self.relay.unknown,'counts':dict(self.relay.counts)},'backup_failure':getattr(self,'backup_failure',None),'last_success':self.journal.doc.get('last_success'),'failure':getattr(self,'failure',None),'resources':resources,'member':self.member,'boot':self.boot,'phase':self.phase,'run':self.journal.doc['run'],'child_pid':self.child.pid if self.child else None,'fenced':self.fenced or self.journal.recovered,'operations':{k:{kk:vv for kk,vv in v.items() if kk!='receipt' or k==operation} for k,v in self.visible_operations().items()}}
+  return {'capacity_policy_sha256':fingerprint(),'relay':{'mode':self.relay_mode,'active':self.relay.active,'unknown':self.relay.unknown,'counts':dict(self.relay.counts)},'backup_failure':getattr(self,'backup_failure',None),'last_success':self.journal.doc.get('last_success'),'failure':getattr(self,'failure',None),'resources':resources,'member':self.member,'boot':self.boot,'phase':self.phase,'run':self.journal.doc['run'],'child_pid':child.pid if child else None,'fenced':self.fenced or self.journal.recovered,'in_doubt':self.fenced,'left_in_order':self.left_in_order()is not None,'operations':{k:{kk:vv for kk,vv in v.items() if kk!='receipt' or k==operation} for k,v in self.visible_operations().items()}}
  def visible_operations(self):
   ops=dict(self.journal.doc['operations']);old=self.journal.doc.get('last_retirement')
   if old:ops[old['operation']]=old['record']
@@ -216,6 +261,7 @@ class Owner:
  def dispatch(self,path,body):
   with self.mutex:
    if not isinstance(body,dict) or body.get('member')!=self.member:raise Refused('member binding')
+   if self.leaving and path!='/status':raise Refused('owner is leaving')
    if path in ('/rearm','/rearm-status'):
     from owner_rearm import dispatch
     return dispatch(self,path,body)
@@ -228,6 +274,9 @@ class Owner:
    if path=='/submit' and body.get('action') in ('repaired-archive','repaired-ready'):
     from repaired_owner import dispatch
     return dispatch(self,body)
+   if path=='/submit' and body.get('action')=='start-over':
+    from start_over import owner
+    return owner(self,body)
    if path=='/submit' and body.get('action')=='metadata-retire':
     if set(body)!={'member','boot','run','action','advance_sha256'} or body['boot']!=self.boot:raise Refused('metadata command context')
     permission=Client('coordinator','coordinator.railway.internal',27002,self.token).call('/status',{'kind':'advance-permit','member':self.member,'boot':self.boot,'run':body['run']})
@@ -278,6 +327,7 @@ class Owner:
    if self.worker and self.worker.is_alive() or self.repairs.worker and self.repairs.worker.is_alive():raise Refused('operation active; poll status')
    if not self.journal.begin(body['run'],body['operation'],body['action'],resolved=self.repairs.resolved()):return self.view(body.get('operation'))
    def invoke():
+    self.why=body['action'].upper()
     try:
      receipt=self.effect(body['action'],body['run'])
      with self.mutex:
@@ -293,11 +343,15 @@ class Owner:
        try:self.journal.fail_backup(body['operation'],self.backup_failure)
        except BaseException:pass  # Original PENDING remains; no false completion.
       return
-     with self.mutex:self.fenced=True;self.phase='UNKNOWN';self.failure={'type':type(exc).__name__,'reason':str(exc)[:160] if isinstance(exc,Refused) else 'effect incomplete'}
-     try:self.front.close()
-     except BaseException:pass
+     self.lost(exc)
    self.worker=threading.Thread(target=invoke,name='native-owner-operation',daemon=False);self.worker.start();return self.view(body.get('operation'))
  def cleanup(self):
+  # Asked to end while open and idle: end in good order and leave the note. The
+  # platform kills after 45 s; what does not fit leaves no note and stays shut.
+  try:
+   from left_in_order import leave
+   leave(self,38)
+  except BaseException as exc:self.why='NO_NOTE_'+word(exc);self.tell()
   # Fixture/host termination is not a clean stop receipt or repair authority.
   try:self.front.close()
   except BaseException:pass

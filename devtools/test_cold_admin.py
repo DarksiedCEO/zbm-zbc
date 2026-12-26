@@ -1,4 +1,5 @@
 from pathlib import Path
+import os
 import sys
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'deploy/docker/maintenance/cold'))
 import unittest
@@ -11,6 +12,14 @@ class Config(unittest.TestCase):
   self.assertEqual(configuration(env,['trigger'])['role'],'trigger')
   for k in ('BACKUP_RESTIC_PASSWORD','BACKUP_B2_KEY_ID','BACKUP_B2_APPLICATION_KEY','BACKUP_RESEND_API_KEY'):
    with self.assertRaises(Refused):configuration(dict(env,**{k:'secret'}),['trigger'])
+ def test_every_role_but_three_gives_root_up(self):
+  import subprocess
+  if os.getuid()!=0:self.skipTest('needs root')
+  cold=str(Path(__file__).resolve().parents[1]/'deploy/docker/maintenance/cold')
+  say='import os,sys;sys.path.insert(0,sys.argv[1]);from admin_entrypoint import give_up_root;give_up_root(sys.argv[2:]);print(os.getresuid(),os.getresgid(),os.getgroups())'
+  for argv,uid in ((['coordinator'],0),(['observer'],0),(['recover'],0),(['trigger'],10001),(['repair','reopen'],10001),(['test-alert','1'],10001),(['recover-trigger'],10001),([],10001),(['x','coordinator'],10001)):
+   out=subprocess.run([sys.executable,'-B','-c',say,cold,*argv],capture_output=True,text=True,check=True,preexec_fn=lambda:os.setgroups([0])).stdout
+   self.assertEqual(out.strip(),f'{(uid,)*3} {(uid,)*3} '+('[0]' if uid==0 else '[]'),argv)
  def test_fixed_schedule(self):
   env={'BACKUP_LAUNCH_ENABLED':'1','BACKUP_COORD_TOKEN':'a'*64,'BACKUP_FIRST_DUE_UTC_SECONDS':'1793746800'}
   self.assertEqual(configuration(env,['observer'])['first_due'],1793746800)

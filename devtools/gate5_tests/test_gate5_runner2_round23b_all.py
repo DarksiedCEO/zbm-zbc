@@ -71,7 +71,7 @@ class Routing(seven.Base):
             ev["services"][n].update(deployment_id=i, deployment_created_at=at)
         code, more = self.more("close", "routing", "--result", "PASS", "--evidence", self.ev(ev))
         self.assertTrue(code.startswith("READBACK_REPLAYED:detection:"), code)
-        self.assertEqual(more[0]["why"], dict.fromkeys(FOUR, "READBACK_REPLAYED"))  # round 30: the export of ledger-switch's close showed the Ledger's too
+        self.assertEqual(more[0]["why"], {**dict.fromkeys(FOUR, "READBACK_REPLAYED"), "ledger": "DEPLOYMENT_NOT_AFTER_BEGIN"})  # the Ledger's was made after the last step that showed one
         self.assertIsNone(self.close("routing", self.close_file("routing", again=True)))
 
 

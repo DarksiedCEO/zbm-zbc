@@ -10,7 +10,7 @@ def handler(front):
  class Intake(base):
   def route(self):
    if self.command=='GET' and self.path=='/health':
-    return self.respond(200,b'{"supervisor":"alive","business_readiness":"separate"}')
+    return self.respond(200,b'{"supervisor":"alive","business_readiness":"separate","open":'+(b'true' if front.opened else b'false')+b'}')
    if type(self.path)is not str or '%' in self.path or '//' in self.path:
     return self.respond(400,b'{"error":"unsupported path"}')
    member=next((m for p,m in PREFIXES.items() if self.path.startswith(p)),None)

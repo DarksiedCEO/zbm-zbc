@@ -35,8 +35,7 @@ MEANS = [
     ("Compliance has not ended its start yet. Wait", "COMPLIANCE_HAS_NOT_ENDED_ITS_START COMPLIANCE_RUNS_BEFORE_COMMISSIONING"),
     ("did not stop where it must stop before it is commissioned", "COMPLIANCE_DID_NOT_STOP_AT_CONFIG_LOAD"),
     ("shows staged changes, and at this point none may be waiting", "BASELINE_STAGED STAGED_CHANGES_PRESENT STAGED_VOLUME_CHANGES"),
-    ("not every change of this step is staged yet", "CONVERGE_STAGED_MISSING"),
-    ("if one of the two is live already, a Deploy was pressed too early and the one-shot may have run: change nothing", "COMMISSION_LEDGER_URL_NOT_STAGED COMMISSION_START_COMMAND_NOT_STAGED"),
+    ("not every change of this step is staged yet", "CONVERGE_STAGED_MISSING COMMISSION_LEDGER_URL_NOT_STAGED COMMISSION_START_COMMAND_NOT_STAGED"),
     ("Type no value for any of them", "STAGED_INCOMPLETE SECRET_COMMIT_STAGED_INCOMPLETE"),
     ("what is staged is not exactly what this step stages", "STAGED_MISMATCH STAGED_SERVICES_NOT_FROZEN_PHASE COMMISSION_STAGED_MISMATCH REPOINT_STAGED_MISMATCH"),
     ("do not change production to make it fit", """
@@ -54,9 +53,6 @@ MEANS = [
     ("a word for the state of a deployment that this runner does not know", "DEPLOYMENT_STATUS_NOT_KNOWN"),
     ("made before sitting 1 ended", "BASELINE_NOT_AFTER_SITTING_1"),
     ("the same file as at the begin of the step", "CONVERGED_SAME_AS_BEGIN"),
-    ("takes a second file: --production-export, a full export of production, made after the last deployment of this step", "CLOSE_EXPORT_REQUIRED"),
-    ("shows another newest deployment of this service than the file of this step", "THE_EXPORT_SHOWS_ANOTHER_DEPLOYMENT"),
-    ("make no second one by yourself and contact the coordinator", "THE_EXPORT_SHOWS_NO_CRASH"),
     ("too close to the begin of the step to prove anything", "CONVERGED_VALUES_NOT_AFTER_BEGIN"),
     ("is not running yet. Wait", "SERVICE_NOT_RUNNING_YET"),
     ("no deployment of its own that this step can count", """
@@ -75,8 +71,6 @@ MEANS = [
     ("says that this step was begun there. It starts once per production. Put nothing back", "ONE_TIME_STEP_BEGUN_IN_ANOTHER_DIRECTORY"),
     ("too little room on the disk of this Mac for a step that starts once", "TOO_LITTLE_ROOM_ON_THE_DISK"),
     ("the export says something of Compliance that must not be", "THE_EXPORT_SAYS_WHAT_MUST_NOT_BE"),
-    ("read before a deployment that nobody could explain", "FILE_OLDER_THAN_A_FINDING"),
-    ("the runner looked at this service later than that, and another deployment was the newest", "DEPLOYMENT_TIME_BEFORE_A_LOOK_THAT_DID_NOT_SHOW_IT"),
     ("it proves nothing against that one. Look at Compliance on Railway, take a new export", "EXPORT_OLDER_THAN_A_DOUBT"),
     ("Only one can be right: look at both again", "COMPLIANCE_RUNS_AND_ITS_LOG_ENDS"),
     ("production itself shows that this step was started before. It starts once per production", "THIS_STEP_WAS_STARTED_BEFORE"),

@@ -179,7 +179,27 @@ def operator_rearm(client):
   time.sleep(.2)
  raise Refused('rearm status deadline; original intent retained; restore fallback required')
 
+def operator_reopen(client):
+ """One submit that names the last one it saw; then only reads. A lost answer never opens twice."""
+ seen=client.call('/repair-status',{'command':'reopen'})
+ try:client.call('/repair',{'command':'reopen','after':seen['number']})
+ except Refused as exc:
+  if str(exc)!='control outcome unavailable':raise
+ end=time.monotonic()+600;idle=0
+ while time.monotonic()<end:
+  try:v=client.call('/repair-status',{'command':'reopen'})
+  except Refused:
+   time.sleep(.2);continue
+  if v['number']>seen['number']+1:raise Refused('another reopening came first')
+  if v['number']==seen['number']+1 and v['last']['phase']=='DONE':return v['last']
+  # Ended without DONE, or refused before anything was touched: the coordinator's log line has the word.
+  idle=0 if v['active'] else idle+1
+  if idle>10:raise Refused('it stays shut')
+  time.sleep(.2)
+ raise Refused('rearm status deadline; original intent retained; restore fallback required')
+
 def operator_command(client,command):
+ if command=='reopen':return operator_reopen(client)
  if command=='rearm-idle':return operator_rearm(client)
  if command=='finish-repaired-run':
   from repaired_retirement import operator_finish

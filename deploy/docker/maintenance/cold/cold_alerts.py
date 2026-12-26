@@ -8,6 +8,7 @@ import threading
 from datetime import datetime,timedelta
 from fallback import FallbackDispatcher
 from owner_wire import Refused
+from supervisor_log import say
 
 class Alerts:
  def __init__(self,control,root,profile,send):
@@ -19,7 +20,7 @@ class Alerts:
   try:
    pending=self.control.tick();results=[]
    for row in pending[:1]:
-    event=row['body']['event'];error={'MISSING_TRIGGER':'MISSING_TRIGGER','MISSED_COMPLETION':'OVERDUE','BACKUP_FAILED':'LOCKED','ARCHIVE_FULL':'LOCKED','RECOVERY_LOCKED':'LOCKED'}.get(event['error'])
+    event=row['body']['event'];error={'MISSING_TRIGGER':'MISSING_TRIGGER','MISSED_COMPLETION':'OVERDUE','BACKUP_FAILED':'LOCKED','ARCHIVE_FULL':'LOCKED','RECOVERY_LOCKED':'LOCKED','TEST':'TEST'}.get(event['error'])
     if error is None:raise Refused('alert event unsupported')
     # Unknown retained bytes are not asserted as zero: this bridge does not
     # originate disk-pressure events; source is the durable schedule only.
@@ -27,6 +28,10 @@ class Alerts:
     outcome=self.dispatcher.step(mapped,now)
     terminal={'ACCEPTED','UNKNOWN','EXHAUSTED','EXPIRED'}
     if outcome['primary'] in terminal and outcome['secondary'] in terminal:
+     # Before the event is closed: whoever reads ACCEPTED finds the provider's names for the two mails.
+     ids=self.dispatcher.provider_ids(mapped,now)
+     if event['error']=='TEST':self.control.test_ids[event['trigger_id']]=ids
+     say('observer',reason='ALERT',event=mapped['set_id'],primary=outcome['primary'],secondary=outcome['secondary'],provider_message_ids=ids)
      status='ACCEPTED' if outcome['primary']==outcome['secondary']=='ACCEPTED' else ('UNKNOWN' if 'UNKNOWN' in (outcome['primary'],outcome['secondary']) else 'FAILED')
      with self.control.store() as store:
       if any(x['id']==row['id'] for x in store.pending()):store.attempt(row['id'],status)

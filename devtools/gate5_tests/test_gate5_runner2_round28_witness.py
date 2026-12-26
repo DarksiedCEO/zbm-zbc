@@ -255,7 +255,7 @@ class MadeByNobody(seven.Base):
 
     def test_between_two_steps(self):
         #     by hand before this step, the service, the step whose file shows it, at its begin
-        for before, service, asked_at, begin in (("secret-provision", "seo", "secret-provision", True), ("secret-commit", "ledger", "secret-commit", True), ("owner-limits", "orchestrator", "owner-limits", False)):  # round 30: its close shows it, no longer the end of the sitting
+        for before, service, asked_at, begin in (("secret-provision", "seo", "secret-provision", True), ("secret-commit", "ledger", "secret-commit", True), ("owner-limits", "orchestrator", "capacity", False)):
             with self.subTest(service):
                 rs.restart(self)
                 self.up_to(before)
@@ -277,10 +277,6 @@ class MadeByNobody(seven.Base):
                 kept = json.loads(sorted(self.run.glob("guard-doubt-*.json"))[-1].read_text())
                 self.assertEqual((kept["kind"], kept["step"], [x["deployment"] for x in kept["the_file_says"]]), ("HAND_DEPLOYMENT", asked_at, [its]))
                 self.assertEqual(self.chain()[-1]["status"], "PASS" if begin else "UNKNOWN")
-                if begin:
-                    self.assertEqual(act(), "FILE_OLDER_THAN_A_FINDING:READ_PRODUCTION_AGAIN")  # round 30 (rt-revenant R29-REV-1)
-                    files = self.files(asked_at)
-                    act = lambda files=files: self.begin(asked_at, files)
                 self.assertIsNone(act())  # every one was asked for: he types the words
 
     def test_the_rule_comes_before_the_question(self):
@@ -298,9 +294,14 @@ class MadeByNobody(seven.Base):
         self.assertIsNone(self.begin("owner-limits", self.files("owner-limits")))
         self.production.deploy("orchestrator")
         its = self.production.services["orchestrator"]["latestDeployment"]["id"]
-        ev = self.close_file("owner-limits")
+        self.assertIsNone(self.close("owner-limits", self.close_file("owner-limits")))
+        for step in seven.o22.STEPS[seven.o22.STEPS.index("owner-limits") + 1:seven.o22.STEPS.index("capacity")]:
+            self.assertIsNone(self.begin(step, self.files(step)), step)
+            self.assertIsNone(self.close(step, self.close_file(step)), step)
+        self.assertIsNone(self.begin("capacity", self.files("capacity")))
+        ev = self.close_file("capacity")
         with self.says_no():
-            self.assertEqual(self.close("owner-limits", ev), "HAND_DEPLOYMENT:NOT_RULED_OUT:CALL_THE_COORDINATOR")
+            self.assertEqual(self.close("capacity", ev), "HAND_DEPLOYMENT:NOT_RULED_OUT:CALL_THE_COORDINATOR")
         named = next(json.loads(x) for x in self.screen.splitlines() if x.startswith('{"no_step_of_this_run_explains'))
         self.assertEqual([x["deployment"] for x in named["no_step_of_this_run_explains_these_deployments"]], [its])
 

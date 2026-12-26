@@ -2,17 +2,25 @@
 import os,sys,signal,threading,time,re
 from pathlib import Path
 from datetime import datetime,timezone
-ROLES={'coordinator','observer','trigger','repair','recover','recover-trigger'}
-REPAIRS={'inspect','retry-upload','resume-originals','resume-sealed','finish-cleanup','recover-catalog','finish-advance','finish-repaired-run','rearm-idle'}
+ROLES={'coordinator','observer','trigger','repair','recover','recover-trigger','test-alert'}
+REPAIRS={'inspect','retry-upload','resume-originals','resume-sealed','finish-cleanup','recover-catalog','finish-advance','finish-repaired-run','rearm-idle','reopen'}
+ROOT={'coordinator','observer','recover'} # they own the volume's control folder
 class Refused(ValueError):pass
+
+def give_up_root(argv):
+ """The image starts as root; whatever is not one of the three, also a word that is no role, goes on as 10001 for good. Called by the launcher only: it changes the whole process."""
+ if os.getuid()!=0 or argv and argv[0]in ROOT:return
+ os.setgroups([]);os.setresgid(10001,10001,10001);os.setresuid(10001,10001,10001)
+ if os.getresuid()!=(10001,)*3 or os.getresgid()!=(10001,)*3 or os.getgroups():raise Refused('explicit supervisor root profile required')
 
 def configuration(env,argv):
  if not argv or argv[0]not in ROLES or env.get('BACKUP_LAUNCH_ENABLED')!='1':raise Refused('explicit fixed role required')
- if len(argv)!=(2 if argv[0]=='repair' else 1) or (argv[0]=='repair' and argv[1]not in REPAIRS):raise Refused('fixed role/command required')
+ if len(argv)!=(2 if argv[0]in ('repair','test-alert') else 1) or (argv[0]=='repair' and argv[1]not in REPAIRS) or (argv[0]=='test-alert' and re.fullmatch('[1-9][0-9]{0,3}',argv[1])is None):raise Refused('fixed role/command required')
  role=argv[0];token=env.get('BACKUP_COORD_TOKEN','')
  if not re.fullmatch('[0-9a-f]{64}',token):raise Refused('dedicated coordination credential required')
  result={'role':role,'token':token}
  if role=='repair':result['command']=argv[1]
+ if role=='test-alert':result['number']=int(argv[1]);return result # asks the observer; it may be typed inside its container
  if role in ('coordinator','recover'):
   from capacity_policy import parse
   policy=parse(env.get('BACKUP_CAPACITY_POLICY'))
@@ -46,6 +54,11 @@ def volume():
   p.mkdir(mode=0o700,exist_ok=True)
  return root
 
+def say_refused(exc):
+ from supervisor_log import refused
+ role=sys.argv[1] if len(sys.argv)>1 and sys.argv[1]in ROLES else None
+ refused({'recover':'coordinator'}.get(role,role),exc,member=getattr(exc,'member',None))
+
 def main(env=None,argv=None):
  env=dict(os.environ if env is None else env);argv=sys.argv[1:] if argv is None else argv
  c=configuration(env,argv)
@@ -64,6 +77,16 @@ def main(env=None,argv=None):
   client=Client('coordinator','coordinator.railway.internal',27002,c['token'])
   print(canonical(wait_result(client,c['request'])).decode(),flush=True)
   return 0
+ if c['role']=='test-alert':
+  from owner_wire import canonical
+  client=Client('observer','observer.railway.internal',27003,c['token'])
+  client.call('/submit',{'action':'test-alert','number':c['number']});end=time.monotonic()+90
+  while True:
+   v=client.call('/status',{'kind':'test_alert','number':c['number']})
+   if v['delivery']!='PENDING' or time.monotonic()>end:break
+   time.sleep(1)
+  print(canonical(v).decode(),flush=True)
+  return 0 if v['delivery']=='ACCEPTED' else 3
  if c['role']=='repair':
   from repair_cli import operator_command
   from owner_wire import canonical
@@ -85,6 +108,8 @@ def main(env=None,argv=None):
   from cold_alerts import Alerts
   sender=Sender.from_environment(env)
   control=Control(root/'control/monitor.sqlite',c['token'],first_due=c['first_due'],cadence=86400,grace=900)
+  from supervisor_log import say
+  say('observer',reason='ARMED',expected_due=control.dispatch('/status',{'kind':'monitor_status'})['monitoring']['expected_due'])
   alerts=Alerts(control,root/'control/outbox',sender.profile,sender);srv=control.server();thread=threading.Thread(target=srv.serve_forever,daemon=True);thread.start()
   try:
    while not stop.wait(1):alerts.tick(datetime.now(timezone.utc))
@@ -96,14 +121,18 @@ def main(env=None,argv=None):
   co=Coordinator(root/'control',c['token'],c['password'],recover=retained,transport_credentials=c['credentials'])
   srv=server(co.front);thread=threading.Thread(target=srv.serve_forever,daemon=True);thread.start()
   try:
-   if not retained:co.start()
-   # Retained state never automatically reopens or repeats an uncertain effect.
-   # The supported operator rearm/restore command must establish its own evidence.
-   stop.wait()
+   # A new run, a first start that never opened anything, or five owners that are
+   # still open: co.begin. Every other retained state stays shut, and the
+   # supported operator command must establish its own evidence.
+   co.begin(retained)
+   from self_open import SelfOpen,EVERY
+   watch=SelfOpen(co)
+   while not stop.wait(EVERY):watch.look()
   finally:
    co.front.close();srv.shutdown();srv.server_close();thread.join(3)
    co.catalog_server.shutdown();co.catalog_server.server_close()
  return 0
 if __name__=='__main__':
  try:raise SystemExit(main())
- except Exception:print('BACKUP_ADMIN_REFUSED',file=sys.stderr);raise SystemExit(2)
+ except Exception as exc:
+  say_refused(exc);print('BACKUP_ADMIN_REFUSED',file=sys.stderr);raise SystemExit(2)

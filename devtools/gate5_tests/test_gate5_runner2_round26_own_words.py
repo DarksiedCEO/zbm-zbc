@@ -14,8 +14,6 @@ import sitting_runner as sr  # noqa: E402
 FILES = ("sitting_runner", "freeze_plan", "writer_binding", "provision_operator", "credential_plan", "capacity_report", "converged_values_readback")
 # function: for each of its own sentences, in the order of the source, the words it must hold ("|" between them)
 MUST = {
-    "deployed_and_running": ["press Deploy for it. If nothing waits any more: press Redeploy|nobody has tried|a start command it does not take|Then take a new export"],
-    "not_confirmed": ["the run is there|Look at the disk, then give `status`|make a new, empty directory"],
     "typed_instant": ["Look again|do not make them up"],
     "not_one_of_ours": ["do not delete or change it|with the evidence file of this step"],
     "run_dir": ["unlock the keychain|Look whether the disk is connected", "there is nothing at this path|make the directory first"],

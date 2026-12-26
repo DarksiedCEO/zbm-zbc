@@ -1,0 +1,39 @@
+"""One line in the platform's log at every change of a supervisor. Fixed words only: never the text of an error, a value or a path.
+
+A line is ZBM_BACKUP and one JSON object. word() gives the fixed word of a refusal: only a text that stands here is told, everything else is
+UNCLASSIFIED_REFUSAL (a refusal of ours) or UNEXPECTED."""
+import json,re,sys
+WORDS=frozenset(t.upper().replace(' ','_').replace(';','').replace(',','').replace('-','_').replace('/','_') for t in (
+ # the environment of an owner
+ 'explicit recovery selector required','fixed opt-in member/command required','unknown backup setting','dedicated token required','supervisor credentials required','credential separation required',
+ 'fixed one-volume layout required','exact member source required','external ingress must use27001','raw application secret requires existing entrypoint materialization','application setting aliases backup credential',
+ 'unknown application setting; update trusted allowlist','invalid environment entry','canonical existing volume/source required','existing application store required',
+ 'application startup/shutdown source prerequisite missing','root opt-in required','owner capacity policy mismatch',
+ # an owner at work
+ 'owner already active','interrupted state replacement','journal bound','journal member mismatch','journal capacity','existing application data required; restore first','relay roster not bound','duplicate child',
+ 'native child not ready','readiness child absent','readiness child changed','native log envelope','stop requires closed owned child','owned live process group required','owned process group survives',
+ 'Ledger nonclean exit','Python nonclean exit','locked head mismatch','dependency outcome unresolved','seal state','stopped source changed','source changed during seal','no durable seal','sealed state changed',
+ 'member service token missing','actual integrity refusal','not verified','close state','guard replaced','no stopped guard','owner fenced','owner fenced; deploy it again first',
+ 'a run that was opened is not begun again','not left in order','owner is leaving','owner was not left in order','store is not as it was left','idle retired journal required','journal disk mismatch',
+ 'a recovered run is not begun again','fresh isolated owner PID namespace required','unexpected process in recovery namespace','owned backend group unresolved','owner active','original store missing; restore required',
+ 'original process group remains','rearm first stage refusal','unresolved repair remains','interrupted rearm requires restore','control safety headroom','control total byte envelope','control inode envelope',
+ # the coordinator
+ 'explicit fixed role required','fixed role/command required','dedicated coordination credential required','distinct supervisor credentials required','explicit supervisor root profile required',
+ 'fixed persistent volume required','volume alias','fixed first due required','coordinator already active','interrupted coordinator publication; recovery unresolved','retained coordinator bound',
+ 'retained coordinator schema','control outcome unavailable','owner uncertain','owner boot changed','owner not fresh closed','owner of another run','owner does not begin again','fixed run action bound',
+ 'backup operation failed; retained','owner completion context','operation completion unknown','not all owners currently ready','owner not open','stopped owner barrier changed','coordinator operation active',
+ 'existing rearm; restore fallback required','owner not idle retired','only idle advanced coordinator may rearm','no owner restart','observer next due not established','observer changed during rearm',
+ 'owner rearm unknown; restore required','owner rearm deadline; restore required','owner rearm status changed','current owner publication refusal','another reopening came first','it stays shut','coordinator busy','self open record',
+ # the observer
+ 'explicit alert enable required','alert credential shape','alert sender required','owned sender domain required','observer ownership/configuration refused','schedule/outbox evidence refused'))
+def word(exc):
+ text=getattr(exc,'code',None) or str(exc)
+ found=re.sub('[ /-]','_',re.sub('[;,]','',text)).upper() if len(text)<=160 else ''
+ if found in WORDS:return found
+ return 'UNCLASSIFIED_REFUSAL' if type(exc).__name__=='Refused' else 'UNEXPECTED'
+def say(who,**facts):
+ """Never the reason that something fails: a log that cannot be written changes nothing."""
+ try:
+  print('ZBM_BACKUP '+json.dumps(dict(facts,who=who),sort_keys=True),flush=True)
+ except (OSError,ValueError,TypeError):pass
+def refused(who,exc,**facts):say(who,phase='REFUSED',reason=word(exc),**facts)

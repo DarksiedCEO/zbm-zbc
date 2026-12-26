@@ -208,7 +208,7 @@ LATE = {
         CHAIN_HEAD_MISMATCH CODE_FILE_MISSING: CODE_FILE_MISSING:* CODE_LIST_INVALID CODE_UNLISTED:*
         EVIDENCE_REUSED_IN_CHAIN KEYSTORE_UNAVAILABLE MANIFEST_HMAC_INVALID MANIFEST_SCHEMA PLAN_TARGET RECORD_HMAC_INVALID
         RECORD_NOT_BOUND_TO_RUN RECORD_SCHEMA RECORD_TOO_LARGE RECORD_TRANSITION RUN_DIR_ANCHOR_MISMATCH RUN_DIR_MISSING RUN_DIR_MISSING:AND_THE_KEY_STORE_GAVE_NO_ANSWER RUN_DIR_NAME_CANNOT_BE_READ_AGAIN RUN_DIR_UNREADABLE:GIVE_THE_SAME_COMMAND_AGAIN INIT_HALF_DONE_USE_A_NEW_RUN_DIRECTORY RUN_DIR_NOT_EMPTY
-        THIS_STEP_WAS_STARTED_BEFORE:PRODUCTION_SHOWS_IT:* COMPLIANCE_RUNS_AND_ITS_LOG_ENDS:ONE_OF_THE_TWO_IS_WRONG CLOSE_EXPORT_REQUIRED CLOSE_EXPORT_STEP_NOT_BEGUN THE_EXPORT_SHOWS_NO_CRASH:*:* THE_EXPORT_SHOWS_ANOTHER_DEPLOYMENT:* EXPORT_OLDER_THAN_A_DOUBT:READ_PRODUCTION_AGAIN FILE_OLDER_THAN_A_FINDING:READ_PRODUCTION_AGAIN DEPLOYMENT_TIME_BEFORE_A_LOOK_THAT_DID_NOT_SHOW_IT:* THE_EXPORT_SAYS_WHAT_MUST_NOT_BE:NOTHING_ENDED TOO_LITTLE_ROOM_ON_THE_DISK ONE_TIME_STEP_BEGUN_IN_ANOTHER_DIRECTORY ONE_TIME_STEP_NOT_KNOWN_FROM_ANOTHER_DIRECTORY WRITER_NAMES_THAT_WERE_THERE_BEFORE:* WRITER_STATE_NOT_ON_DISK:*:TRY_AGAIN MANIFEST_MISSING RECORD_MISSING WRITER_STATE_MISSING ONE_TIME_LATCH_LOST:* ONE_TIME_STEP_WAS_BEGUN_ITS_RECORD_IS_GONE:* RUN_DIR_ANCHOR_INVALID KEYSTORE_ITEM_MISSING PLAN_UNREADABLE *:NOTHING_WAS_WRITTEN THIS_PYTHON_CANNOT_WORK_INSIDE_AN_OPEN_DIRECTORY
+        THIS_STEP_WAS_STARTED_BEFORE:PRODUCTION_SHOWS_IT:* COMPLIANCE_RUNS_AND_ITS_LOG_ENDS:ONE_OF_THE_TWO_IS_WRONG EXPORT_OLDER_THAN_A_DOUBT:READ_PRODUCTION_AGAIN THE_EXPORT_SAYS_WHAT_MUST_NOT_BE:NOTHING_ENDED TOO_LITTLE_ROOM_ON_THE_DISK ONE_TIME_STEP_BEGUN_IN_ANOTHER_DIRECTORY ONE_TIME_STEP_NOT_KNOWN_FROM_ANOTHER_DIRECTORY WRITER_NAMES_THAT_WERE_THERE_BEFORE:* WRITER_STATE_NOT_ON_DISK:*:TRY_AGAIN MANIFEST_MISSING RECORD_MISSING WRITER_STATE_MISSING ONE_TIME_LATCH_LOST:* ONE_TIME_STEP_WAS_BEGUN_ITS_RECORD_IS_GONE:* RUN_DIR_ANCHOR_INVALID KEYSTORE_ITEM_MISSING PLAN_UNREADABLE *:NOTHING_WAS_WRITTEN THIS_PYTHON_CANNOT_WORK_INSIDE_AN_OPEN_DIRECTORY
         RUN_DIR_UNEXPECTED_ENTRY RUN_DIR_NOT_BOUND_TO_MANIFEST:THIS_IS_NOT_THE_RUNS_OWN_DIRECTORY_CALL_THE_COORDINATOR""",
     "ORDER: records of this run that every begin and close writes; the rehearsal writes them in the same order": """
         IMAGES_BEFORE_NOT_RECORDED COMMITTED_AT_NOT_RECORDED:* *_STEP_NOT_BEGUN CAPACITY_STEP_NOT_BEGUN ADOPT_STEP_NOT_BEGUN CONVERGE_ROLES_NOT_RECORDED CONVERGE_STEP_NOT_BEGUN CRASH_STEP_NOT_BEGUN
@@ -365,7 +365,7 @@ class Rehearsed(unittest.TestCase):
         at = [dt.datetime.fromisoformat(r["at"]) for r in run.chain]
         self.assertEqual(at, sorted(at))
         self.assertLess(now, at[0])
-        self.assertLess(at[-1], now + dt.timedelta(hours=2, minutes=20))  # a rehearsal is short: it does not foretell durations (round 30: 16 exports more, a minute each)
+        self.assertLess(at[-1], now + dt.timedelta(hours=2))  # a rehearsal is short: it does not foretell durations
         self.assertEqual(timed.count("closed-configuration"), 2)  # begin and close
         begun = sr.chain_record(run.chain, "secret-commit", "UNKNOWN")["facts"]
         self.assertEqual(begun["staged_writer_names"], [])
@@ -424,7 +424,7 @@ class Rehearsed(unittest.TestCase):
         """Mutants of the source: a refusal added to a check, with a literal, concatenated, %-formatted, f-string or variable code."""
         source = (GATE5 / "sitting_runner.py").read_text()
         for where in ("def _verify_kind(kind, ev, d, frozen, step, ctx, evidence_sha, now):\n",
-                      "def _close_locked(run, frozen, name, result, evidence, confirmed, reason=None, typed=None, export=None):\n",
+                      "def _close_locked(run, frozen, name, result, evidence, confirmed, reason=None, typed=None):\n",
                       "    def _append(self, name, status, evidence_sha, note, facts):\n"):
             self.assertEqual(source.count(where), 1)
             for code in ("'NEW_CODE'", "'NEW_CODE:' + str(ev)", "'NEW_CODE:%s' % ev", "f'NEW_CODE:{ev}'", "f'{ev}:NEW_CODE'", "code_of(ev)", "f'{ev}'"):

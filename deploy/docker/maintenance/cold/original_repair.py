@@ -33,7 +33,7 @@ def resume(o):
  if o.phase!='REPAIR_LOCKED' or not hasattr(o,'repair_source'):raise Refused('no current original lock proof')
  o.guard_identity()
  if source_inventory(o.source,o.member)!=o.repair_source:raise Refused('original changed under guard')
- os.close(o.guard);o.guard=None
+ o.release_guard()
  o.start(initial=False) # No seed initializer, actual existing-store constructor.
  proof=o.effect('verify',o.journal.doc['run'])
  # Disposable plaintext stage is never an encrypted backup. Only after actual

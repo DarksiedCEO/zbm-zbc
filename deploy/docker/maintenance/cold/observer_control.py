@@ -14,6 +14,7 @@ class Control:
  def __init__(self,path,token,*,first_due,cadence,grace):
   self._token=token
   self.completion=Client('coordinator','coordinator.railway.internal',27002,token)
+  self.test_ids={} # of this start of the observer; the durable answer is the delivery word
   self.path=Path(path);self.lock=threading.RLock();self.fd=None;self.schedule=None;self.closed=False
   self.path.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
   self.lock_path=self.path.with_suffix('.owner.lock')
@@ -46,6 +47,13 @@ class Control:
  def tick(self):
   with self.store() as s:return s.observe(int(time.time()))
  def dispatch(self,path,body):
+  if path=='/submit' and type(body)is dict and body.get('action')=='test-alert':
+   if set(body)!={'action','number'}:raise Refused('test alert schema')
+   with self.store() as store:return store.test_alert(body['number'])
+  if path=='/status' and type(body)is dict and body.get('kind')=='test_alert':
+   if set(body)!={'kind','number'}:raise Refused('test alert schema')
+   with self.store() as store:v=store.test_delivery(body['number'])
+   return dict(v,provider_message_ids=self.test_ids.get('test-%04d'%body['number'],[]))
   if path=='/status':
    if body!={'kind':'monitor_status'}:raise Refused('fixed observer status')
    with self.store() as s:return {'monitoring':s.monitoring(),'current':s.current()}

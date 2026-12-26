@@ -234,21 +234,8 @@ class Operator:
         no = self.command("begin", step, *[a for o, x in files for a in (o, self.given(x))], *more, **where)
         return no
 
-    def close_export(self):
-        """Round 30: production as it is now, by the same command as every other export."""
-        with contextlib.suppress(sr.Refused):  # Railway answers also while the key store of the Mac does not
-            self.chain_read = self.chain()
-        p, at = self.production, self.production.at
-        export = {**p.export(self.chain_read), "captured_at": sr.stamp(at + dt.timedelta(milliseconds=5))}
-        p.at = at + dt.timedelta(milliseconds=10)  # one command: it takes no time worth telling
-        return by_the_macs_clock(export, self.clock_ahead)
-
-    def close(self, step, ev, result="PASS", export=None, **where):
-        """export: another one than production shows now."""
-        more = []
-        if ev is not None and result == "PASS" and step in rs.TWO_FILES:
-            more = ["--production-export", self.given(self.close_export() if export is None else export)]
-        return self.command("close", step, "--result", result, *(["--evidence", self.given(ev)] if ev is not None else []), *more, **where)
+    def close(self, step, ev, result="PASS", **where):
+        return self.command("close", step, "--result", result, *(["--evidence", self.given(ev)] if ev is not None else []), **where)
 
     # ---- what he does about a refusal
     def until_it_passes(self, step, first, read_again, send, patience=4):

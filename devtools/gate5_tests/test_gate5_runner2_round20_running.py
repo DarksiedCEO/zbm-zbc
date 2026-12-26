@@ -179,7 +179,7 @@ class EndState(Base):
 
     def test_the_way_out_is_a_redeploy_and_a_fresh_export(self):
         ev, run, now = self.at("capacity", "capacity")
-        old = next(x for x in self.last(run, "observer") if x[0] == "owner-activation:seo")  # what ran before control-activation
+        old = self.newest(run, "observer")
         self.deploy(ev, "observer", {"id": old[1], "at": old[2], "status": "SUCCESS"})
         self.assertEqual(self.refusal(ev, run, now), "NOT_DEPLOYED_SINCE:control-activation:observer")
         self.deploy(ev, "observer", self.new(ev["end_state_export"]["captured_at"]))
@@ -203,15 +203,14 @@ class Converged(Base):
                 ev.pop("committed_at")  # the begin alone; the commit: test_gate5_runner2_round21_pairs
                 gone = "NOT_DEPLOYED:%s:closed-configuration" % name
                 late = what and when(what["at"]) > begun  # CRASHED: Compliance stops at config.load by design here: shown, not refused
-                ended = "SERVICE_NOT_RUNNING:%s:CRASHED:REDEPLOY_AND_EXPORT_AGAIN" % name if late and what["status"] == "CRASHED" and name in ("legal", "finance", "seo") else None  # round 30: measured, these three run here
                 with self.subTest(name=name, what=str(what)[-60:]):
                     self.assertEqual(self.verify("closed-configuration", "staged", self.deploy(ev, name, what), run, now),
-                                     gone if what is None else ended if late else "NOT_DEPLOYED_SINCE:closed-configuration:" + name)
+                                     gone if what is None else None if late else "NOT_DEPLOYED_SINCE:closed-configuration:" + name)
 
     def test_the_note_names_each_with_its_status(self):
         note = self.note("closed-configuration", "staged", lambda ev: svc(ev["converged_export"], "compliance")["latestDeployment"].update(status="CRASHED"))[0]
-        self.assertIn("in the export of this close, deployed by this step and as it must stand now: " + ", ".join(
-            n + (" (CRASHED, which is no proof that it works: it cannot run yet)" if n == "compliance" else " (SUCCESS)") for n in SEVEN), note)
+        self.assertIn("deployed after this step began, with the status Railway shows: " + ", ".join(
+            n + (" (CRASHED, which is no proof that it works: its secrets are not there yet)" if n == "compliance" else " (SUCCESS)") for n in SEVEN), note)
 
     def test_the_commit_of_the_names_says_which_it_did_not_see_deployed(self):
         note = self.note("secret-commit", "secret_commit")[0]
@@ -224,7 +223,7 @@ class EveryExport(Base):
     """rt-nemesis future_at.py, rt-revenant p1 and p2: in every export a sitting is given, one service at a time."""
 
     def test_the_list_is_complete(self):
-        self.assertEqual({(s, k) for s, k, ev, _, _ in self.seen if "latestDeployment" in str(ev)} - {("baseline", "baseline")} - {(s, "close_export") for s in rs.TWO_FILES}, EXPORTS)  # those: round30_one_rule
+        self.assertEqual({(s, k) for s, k, ev, _, _ in self.seen if "latestDeployment" in str(ev)} - {("baseline", "baseline")}, EXPORTS)
 
     def test_none_is_later_than_the_export_and_none_older_than_one_seen(self):
         n, day = 0, dt.timedelta(days=1)
@@ -336,13 +335,12 @@ SCREEN, TIME = "screen", "time"
 STAGED = {"staged_services": SCREEN, "unrelated_staged_changes": SCREEN, "readback_matches_frozen_plan": SCREEN, "captured_at": TIME, "committed_at": TIME}
 GUARD = {"compliance_deployments": SCREEN, "compliance_variable_names": SCREEN, "railway_config_apply_used": SCREEN, "captured_at": TIME}
 FORM = {
-    "close_export": "export",  # round 30
     "production_readback": {"services": "images", "result": SCREEN, "checked": SCREEN, "main_merge_commit": "git", "reviewed_head_commit": "git"},
     "adopt": "export", "converge": "export", "inventory": "export", "writer_export": "export", "commission_export": "export", "attest": {"result": SCREEN, "checked": SCREEN, "committed_at": TIME},
-    "staged": {**STAGED, "converged_export": "export", "converged_values": "output", "backup_first_due_utc_seconds": SCREEN, "native_health": SCREEN,
+    "staged": {**STAGED, "ledger_deployment_status": SCREEN, "converged_export": "export", "converged_values": "output", "backup_first_due_utc_seconds": SCREEN, "native_health": SCREEN,
                "control_authentication": SCREEN, "control_health": SCREEN, "alert_delivery_receipt_id": SCREEN, "own_start_commands": SCREEN},
     "secret_commit": {**STAGED, "services": "images", "staged_names": SCREEN, "live_variable_names": "export", "live_names_captured_at": TIME},
-    "ledger_switch": {**STAGED, "compliance_variable_names": "export", "compliance_names_captured_at": TIME},
+    "ledger_switch": {**STAGED, "ledger_deployment_status": SCREEN, "compliance_variable_names": "export", "compliance_names_captured_at": TIME},
     "routing": {**STAGED, "services": "images"},
     "seo_activation": {**STAGED, "native_health": SCREEN, "control_authentication": SCREEN, "seo_capabilities_by_env": SCREEN},
     "compliance_guard": GUARD, "commission_guard": {**GUARD, "unrelated_staged_changes": SCREEN, "staged_on_compliance": SCREEN},

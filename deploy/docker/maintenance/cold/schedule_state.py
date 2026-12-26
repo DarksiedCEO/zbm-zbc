@@ -8,7 +8,7 @@ bounds database+rollback journal to approximately 2 MiB plus FS metadata.
 import copy,hashlib,json,re,sqlite3
 from pathlib import Path
 from owner_wire import canonical,decode,Refused
-MAX_EVENTS=64;MAX_BODY=4096
+MAX_EVENTS=64;MAX_BODY=4096;MAX_TESTS=8 # test mails never take the room of real alerts
 
 def check(ok):
  if not ok:raise Refused('schedule/outbox evidence refused')
@@ -145,6 +145,27 @@ class Schedule:
    self.db.commit()
   except BaseException:self.db.rollback();raise
   return {'event_id':eid,'retained':True}
+ @staticmethod
+ def test_event(number):
+  check(type(number)is int and 1<=number<=9999)
+  return {'trigger_id':'test-%04d'%number,'run':None,'due':None,'error':'TEST'}
+ def test_alert(self,number):
+  """One test mail for a number, for ever: the same number again adds nothing and sends nothing."""
+  event=self.test_event(number);eid=digest(event);body={'event':event,'to':['andre@zbestmedia.com'],'cc':['hello@zbestmedia.com'],'copy_is_independent_fallback':False,'idempotency_key':'cold-alert/'+eid}
+  raw=canonical(body);check(len(raw)<=MAX_BODY);self.transaction()
+  try:
+   old=self.db.execute('SELECT body,sha FROM events WHERE id=?',(eid,)).fetchone()
+   if old is not None:check(old==(raw.decode(),hashlib.sha256(raw).hexdigest()))
+   else:
+    kept=[decode(b.encode())['event']['error'] for b,in self.db.execute('SELECT body FROM events')]
+    check(len(kept)<MAX_EVENTS and kept.count('TEST')<MAX_TESTS)
+    self.db.execute('INSERT INTO events VALUES(?,?,?,?,0)',(eid,raw.decode(),hashlib.sha256(raw).hexdigest(),'PENDING'))
+   self.db.commit()
+  except BaseException:self.db.rollback();raise
+  return self.test_delivery(number)
+ def test_delivery(self,number):
+  row=self.db.execute('SELECT delivery FROM events WHERE id=?',(digest(self.test_event(number)),)).fetchone()
+  return {'number':number,'delivery':row[0] if row else 'NOT_ASKED'}
  def recovery_locked(self,run,identity):
   valid_run(run)
   check(type(identity)is str and re.fullmatch('[0-9a-f]{64}',identity)is not None)

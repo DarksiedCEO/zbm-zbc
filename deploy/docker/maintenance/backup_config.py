@@ -10,6 +10,8 @@ BASE=frozenset(('PATH','HOME','LANG','LC_ALL','TZ','TMPDIR','PORT','PYTHONDONTWR
 PREFIX={'ledger':'LEDGER_','finance':'FIN_','legal':'LEGAL_','compliance':'COMPLIANCE_','seo':'SEO_'}
 BACKUP_PREFIX=('BACKUP_','B2_','RESTIC_','AWS_','RCLONE_')
 RAW_FILES={'LEDGER_CALLERS','FIN_STRIPE_SECRET_KEY','FIN_STRIPE_WEBHOOK_SECRET','FIN_RECEIPT_RESEND_KEY','SEO_LOG_HASH_KEY','SEO_GSC_SERVICE_ACCOUNT'}
+# The plan keeps these on the owner whose caller map holds the same value. No application reads them: dropped, never handed on.
+HELD_ONLY={'legal':'LEGAL_ONBOARDING_CALLER_TOKEN','compliance':'COMPLIANCE_ONBOARDING_CALLER_TOKEN','finance':'FIN_ONBOARDING_CALLER_TOKEN'}
 class Refused(ValueError): pass
 
 def need(ok,msg):
@@ -77,6 +79,9 @@ def child_environment(member,environment,config):
     for key,value in environment.items():
         need(isinstance(key,str) and isinstance(value,str) and '\x00' not in key+value,'invalid environment entry')
         if key.startswith(BACKUP_PREFIX): continue
+        if key==HELD_ONLY.get(member):
+            need(not value or value not in forbidden_values,'application setting aliases backup credential')
+            continue
         need(key not in RAW_FILES,'raw application secret requires existing entrypoint materialization')
         if key in BASE or key in APP_NAMES[member]:
             need(not value or value not in forbidden_values,'application setting aliases backup credential')

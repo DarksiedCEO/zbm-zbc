@@ -5,6 +5,7 @@ from owner_wire import Server,Client,canonical,decode,Refused,MEMBERS
 from cold_front import Front
 from coordinator_repair import exclusive
 from capacity_policy import configured,fingerprint
+from supervisor_log import say,word
 START=('ledger','legal','compliance','finance','seo');STOP=('seo','finance','compliance','legal','ledger')
 class Coordinator:
  def __init__(self,root,token,password,*,recover=False,transport_credentials=None,run_id=None,serve_control=True):
@@ -23,8 +24,8 @@ class Coordinator:
    retained=decode(self.path.read_bytes())
    if not isinstance(retained,dict) or retained.get('schema')!=1:raise Refused('retained coordinator schema')
   self.clients={m:Client(m,m+'.railway.internal',27002,token) for m in MEMBERS}
-  if retained is None:
-   self.doc={'schema':1,'run':run_id or 'cold-'+secrets.token_hex(16),'phase':'INITIALIZING','boots':{},'receipts':{},'barrier':None,'seals':{}};self.save(self.doc)
+  self.starting_over=False;self.about=None;self.doc=None
+  if retained is None:self.new_run(run_id)
   else:self.doc=retained
   from catalog import Catalog
   self.catalog=Catalog(password,transport_credentials)
@@ -35,7 +36,24 @@ class Coordinator:
    self.catalog_server=Server(('0.0.0.0',27002),token,self.catalog_status)
    self.catalog_thread=threading.Thread(target=self.catalog_server.serve_forever,daemon=True);self.catalog_thread.start()
   self.observer=Client('observer','observer.railway.internal',27003,token)
-  self.counts={};self.front=Front({m:(m+'.railway.internal',27001) for m in MEMBERS})
+  self.counts=self.counted();self.front=Front({m:(m+'.railway.internal',27001) for m in MEMBERS})
+ def new_run(self,run_id=None):
+  value={'schema':1,'run':run_id or 'cold-'+secrets.token_hex(16),'phase':'INITIALIZING','boots':{},'receipts':{},'barrier':None,'seals':{}}
+  self.save(value);self.doc=value
+ def keep(self,value):
+  """The record of a first start that failed, aside: one of them, evidence only."""
+  tmp=self.root/'run-before.tmp'
+  fd=os.open(tmp,os.O_CREAT|os.O_TRUNC|os.O_WRONLY|os.O_NOFOLLOW,0o600)
+  with os.fdopen(fd,'wb') as f:f.write(canonical(value));f.flush();os.fsync(f.fileno())
+  os.replace(tmp,self.root/'run-before.json')
+ def counted(self):
+  """How often this run asked each owner for each action. After a restart it is read from the record: from zero, `verify` would find its old receipt and be taken for a new one."""
+  counts={}
+  for op in self.doc['receipts']:
+   run,m,action,i=op.rsplit(':',3)
+   if run==self.doc['run']:counts[(m,action)]=max(counts.get((m,action),0),int(i))
+  return counts
+ def tell(self,reason,member=None):say('coordinator',phase=self.doc['phase'],open=self.front.opened,run=self.doc['run'],member=member,reason=reason)
  def save(self,value):
   raw=canonical(value)
   if len(raw)>262144:raise Refused('coordinator journal bound')
@@ -46,12 +64,23 @@ class Coordinator:
   finally:os.close(fd)
  def update(self,**fields):
   value=copy.deepcopy(self.doc);value.update(fields);self.save(value);self.doc=value
- def status(self,m,op=None):
-  v=self.clients[m].call('/status',{'member':m,'boot':self.doc['boots'].get(m,'discover'),'operation':op})
+ def ask(self,m,op=None,patience=5):
+  """A question without an answer is asked again: it moves nothing, and no answer is ever taken for a yes. What an answer SAYS is judged once, by status()."""
+  end=time.monotonic()+patience
+  while True:
+   try:return self.clients[m].call('/status',{'member':m,'boot':self.doc['boots'].get(m,'discover'),'operation':op})
+   except Refused:
+    if time.monotonic()>=end:raise
+    time.sleep(.1)
+ def status(self,m,op=None,patience=5):
+  self.about=m;v=self.ask(m,op,patience)
   if configured() and v.get('capacity_policy_sha256')!=fingerprint():raise Refused('owner capacity policy mismatch')
-  if v.get('member')!=m or v.get('fenced')is not False:raise Refused('owner '+m+' uncertain: '+str(v.get('failure','unavailable'))[:80])
+  if v.get('member')!=m or v.get('fenced')is not False:raise self.uncertain('owner '+m+' uncertain: '+str(v.get('failure','unavailable'))[:80])
   if m in self.doc['boots'] and v.get('boot')!=self.doc['boots'][m]:raise Refused('owner boot changed')
   return v
+ @staticmethod
+ def uncertain(text):
+  exc=Refused(text);exc.code='owner uncertain';return exc
  def command(self,m,action):
   from schedule_advance import require_no_pending
   require_no_pending(self)
@@ -82,13 +111,42 @@ class Coordinator:
   for m in MEMBERS:
    end=time.monotonic()+30
    while True:
-    try:v=self.status(m);break
+    try:v=self.status(m,patience=0);break
     except Refused:
      if time.monotonic()>end:raise
      time.sleep(.1)
    if v['phase']!='CLOSED' or v['run']is not None or v['child_pid']is not None:raise Refused('owner not fresh closed')
    boots[m]=v['boot']
   self.update(boots=boots)
+ def begin(self,retained):
+  """What a coordinator that comes up does by itself. It never raises for a state that has to stay shut: it stays up and says so."""
+  from start_over import coordinator,first_start_failed
+  try:
+   if retained:
+    if not first_start_failed(self.doc):
+     reason=self.found_open()
+     if reason is not None:self.front.close();self.tell('STAYS_SHUT_'+reason);return False
+     self.front.open();self.tell('FOUND_OPEN');return True
+    self.tell('START_OVER');coordinator(self)
+   self.tell('FIRST_START');self.start();self.tell('OPENED');return True
+  except Refused as exc:exc.member=self.about;raise
+ @exclusive
+ def found_open(self):
+  """None if this restart found all as it left it: the run open and idle, all five open with their recorded boots, nothing in flight. Else the word for why the gate stays shut. No owner is touched."""
+  d=self.doc
+  if d['phase']!='OPEN':return 'PHASE_'+d['phase'] if d['phase'].replace('_','').isalpha() else 'PHASE'
+  if set(d)-{'schema','run','phase','boots','receipts','barrier','seals','last_success','rearm_identity','schedule'} or d.get('schedule')is not None or d['barrier']is not None or d['seals']!={} or set(d['boots'])!=set(MEMBERS):return 'RUN_NOT_IDLE'
+  if any(v.get('phase')!='DONE' for v in d['receipts'].values()):return 'OPERATION_NOT_DONE'
+  from schedule_advance import require_no_pending
+  try:
+   require_no_pending(self);rearm=self.root/'idle-rearm.json'
+   if rearm.with_name(rearm.name+'.tmp').exists() or rearm.exists() and decode(rearm.read_bytes()).get('phase')!='DONE':return 'REARM_NOT_DONE'
+  except Refused:return 'ADVANCE_NOT_DONE'
+  for m in MEMBERS:
+   try:v=self.status(m,patience=30)
+   except Refused as exc:return 'OWNER_'+m.upper()+'_'+word(exc)
+   if v['phase']!='OPEN' or type(v['child_pid'])is not int or v['run']not in (None,d['run']) or any(x.get('phase')!='DONE' for x in v['operations'].values()):return 'OWNER_'+m.upper()+'_NOT_OPEN_AND_IDLE'
+  self.about=None;return None
  @exclusive
  def start(self):
   from schedule_advance import require_no_pending
@@ -156,9 +214,15 @@ class Coordinator:
   from recovery_bootstrap import advance
   return advance(self)
  def catalog_status(self,path,body):
+  if path=='/status' and body.get('kind')=='start-over-permit':
+   from start_over import permit
+   return permit(self,body)
   if path=='/status' and body.get('kind')=='recovery-bootstrap-permit':
    from recovery_bootstrap import permit
    return permit(self,body)
+  if path in ('/repair','/repair-status') and body.get('command')=='reopen':
+   from coordinator_rearm import control_reopen
+   return control_reopen(self,path,body)
   if path in ('/repair','/repair-status') and body.get('command')=='rearm-idle':
    from coordinator_rearm import control
    return control(self,path,body)
