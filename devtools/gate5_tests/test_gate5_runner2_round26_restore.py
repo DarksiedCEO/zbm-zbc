@@ -131,7 +131,7 @@ class Restores(proof.Once):
         for step in self.ONE_TIME:
             old = self.states(step)
             first, its_id = self.run, json.loads((self.run / "manifest.json").read_text())["run_id"]
-            for what in ("record", "prepared bytes", "damaged record", "no manifest", "unread", "another production", "deeper"):
+            for what in ("record", "prepared bytes", "damaged record", "no manifest", "unread", "unread record", "another production", "deeper"):
                 self.lay([old[0]["new"], old[1]["old"], old[2]["old"]])
                 last, stands = max(first.glob("rec-*.json")), first
                 if what == "prepared bytes":
@@ -152,13 +152,18 @@ class Restores(proof.Once):
                 self.go = 0
                 try:
                     self.history(*proof.STEPS[:proof.STEPS.index(step)])
-                    files, real = self.argv(step), sr.names_in
+                    files, real, reads = self.argv(step), sr.names_in, sr.bounded_read
+
+                    def bounded_read(p, limit, code, reads=reads, hidden=what == "unread record", last=last):
+                        if hidden and Path(p) == last:
+                            raise sr.Refused(code + "_UNREADABLE")
+                        return reads(p, limit, code)
 
                     def names_in(d, real=real, hidden=what == "unread", first=first):
                         if hidden and Path(d) == first:
                             raise PermissionError(13, "x")
                         return real(d)
-                    with patch.object(sr, "names_in", names_in):
+                    with patch.object(sr, "names_in", names_in), patch.object(sr, "bounded_read", bounded_read):
                         go, screen = self.told(files)
                 finally:
                     shutil.rmtree(self.run)
@@ -169,7 +174,7 @@ class Restores(proof.Once):
                     self.assertEqual(go, what == "another production", screen)
                     if go:
                         continue
-                    unknown = what in ("damaged record", "unread")
+                    unknown = what in ("damaged record", "unread", "unread record")
                     self.assertIn("ONE_TIME_STEP_NOT_KNOWN_FROM_ANOTHER_DIRECTORY" if unknown else "ONE_TIME_STEP_BEGUN_IN_ANOTHER_DIRECTORY", screen)
                     self.assertIn(str(stands), screen)
                     self.assertIn("it recorded nothing", screen)
