@@ -16,7 +16,6 @@ import sitting_runner as sr  # noqa: E402
 import test_gate5_runner2_round22_proof as proof  # noqa: E402
 
 KEY_STORE = ("get_key", "get_head", "set_head", "get_dir", "get_registry", "set_registry", "get_onetime", "create_onetime", "get_stop")
-FILES = ("link", "unlink", "fsync")
 
 
 class AtEveryWait(proof.Once):
@@ -40,8 +39,9 @@ class AtEveryWait(proof.Once):
 
         def confirm(phrase):
             self.typed = self.typed or phrase.startswith("BEGIN ")
+        files = {"link": os.link, "unlink": os.unlink, "fsync": os.fsync}
         with contextlib.ExitStack() as x:
-            x.enter_context(patch.multiple(sr.os, **{n: point(n, getattr(os, n)) for n in FILES}))
+            x.enter_context(patch.multiple(sr.os, **{n: point(n, f) for n, f in files.items()}))
             for n in KEY_STORE:
                 x.enter_context(patch.object(self.ks, n, point(n, getattr(self.ks, n))))
             x.enter_context(patch.object(sr, "confirm", confirm))
