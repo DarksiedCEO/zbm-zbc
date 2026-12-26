@@ -3,6 +3,7 @@ import os,stat,fcntl,hashlib,json,threading,time,signal
 from pathlib import Path
 from owner_wire import canonical,decode,Refused,Server,keycheck
 from recovery_gateway import Inbox
+from leftover import aside,mark,sweep
 import recovery_controller as controller
 
 def construct_coordinator(root,cfg):
@@ -28,8 +29,8 @@ def read(path):
 
 def immutable(path,value):
  raw=canonical(value)
- if len(raw)>4096 or path.exists() or path.is_symlink() or path.with_suffix('.tmp').exists():raise Refused('recovery record already exists')
- tmp=path.with_suffix('.tmp');fd=os.open(tmp,os.O_CREAT|os.O_EXCL|os.O_WRONLY|os.O_NOFOLLOW,0o600)
+ if len(raw)>4096 or path.exists() or path.is_symlink():raise Refused('recovery record already exists')
+ tmp=path.with_suffix('.tmp');aside(tmp);fd=os.open(tmp,os.O_CREAT|os.O_EXCL|os.O_WRONLY|os.O_NOFOLLOW,0o600)
  with os.fdopen(fd,'wb') as f:f.write(raw);f.flush();os.fsync(f.fileno())
  os.replace(tmp,path);fd=os.open(path.parent,os.O_RDONLY)
  try:os.fsync(fd)
@@ -42,11 +43,12 @@ class Service:
   self.fd=os.open(self.root/'recovery-service.lock',os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600)
   try:fcntl.flock(self.fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
   except BaseException:os.close(self.fd);raise Refused('recovery service already active') from None
+  sweep(self.root,lambda:mark(self.root))
   self.cfg=cfg;self.gateway_auth=cfg['gateway_auth'];self.lock=threading.RLock();self.inbox=Inbox();self.co=None;self.worker=None;self.stopped=False;self.value=None;self.identity=None;self.state='WAIT'
   p=self.root/'recovery-selection.json'
   if p.exists() or p.is_symlink():
    self.value=request(read(p));self.identity=hashlib.sha256(canonical(self.value)).hexdigest();self.state='LOCKED'
-  if p.with_suffix('.tmp').exists() or p.with_suffix('.tmp').is_symlink() or (self.root/'run.json').exists() or (self.root/'run.tmp').exists():self.state='LOCKED'
+  if (self.root/'run.json').exists():self.state='LOCKED'
  def status(self):
   with self.lock:return {'state':self.state,'request_sha256':self.identity}
  def is_open(self):

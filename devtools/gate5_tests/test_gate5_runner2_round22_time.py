@@ -42,6 +42,8 @@ CHANGED = (EXPORTED[0], (">", "the last commit that changed it, a new id", "NOT_
 READ_BACK = ("<=", "its captured_at", "DEPLOYMENT_CREATED_AFTER_READBACK:%s")
 EARLY = "COMMITTED_AT_AFTER_THE_READBACK"
 INSTANTS = {
+    ("close_export", "captured_at"): ((">", "begin", "(its own new deployments are later than the begin: BASELINE_DEPLOYMENT_AFTER_THE_EXPORT comes first; an old export: round30_one_rule.TheSecondFile)"), *FRESH("CLOSE_EXPORT_NOT_FRESH")),
+    ("close_export", "services.*.latestDeployment.at"): (EXPORTED[0], (">", "the last commit that changed it, a new id", "(test_gate5_runner2_round30_one_rule: every step, every service)")),
     ("baseline", "captured_at"): ((">", "begin", "BASELINE_NOT_FRESH"), *FRESH("BASELINE_NOT_FRESH")),
     ("baseline", "services.*.latestDeployment.at"): EXPORTED,
     ("images_before", "captured_at"): ((">", "last", "IMAGES_BEFORE_NOT_FRESH"), *FRESH("IMAGES_BEFORE_NOT_FRESH")),
@@ -61,6 +63,8 @@ INSTANTS = {
     ("staged", "converged_values.captured_at"): ((">=", "commit", EARLY), *FRESH("CONVERGED_VALUES_NOT_FRESH")),
     ("staged", "converged_export.services.*.latestDeployment.at"): CHANGED,
     ("staged", "committed_at"): ((">", "begin", "COMMITTED_AT_NOT_AFTER_THE_BEGIN"), ("<=", "every readback", EARLY)),
+    ("staged", "supervisor_logs.*.deployment_created_at"): (READ_BACK, (">", "commit", "(the export of the same close: test_gate5_runner2_round30_one_rule)")),
+    ("seo_activation", "supervisor_logs.*.deployment_created_at"): (READ_BACK, (">", "commit", "(the export of the same close: test_gate5_runner2_round30_one_rule)")),
     ("inventory", "captured_at"): ((">", "last", "INVENTORY_NOT_FRESH"), *FRESH("INVENTORY_NOT_FRESH")),
     ("inventory", "services.*.latestDeployment.at"): EXPORTED,
     ("compliance_guard", "captured_at"): ((">", "last", "GUARD_NOT_FRESH"), *FRESH("GUARD_NOT_FRESH"), (">", "Compliance's deployment in the export beside it", "(SameInstant)"),
@@ -229,12 +233,14 @@ class Table(run20.Base):
 # What reads an instant out of a file or a record: function -> how often. A comparison elsewhere is looked at here, and gets its row above.
 COMPARES = {
     "deployed_by_nobody": 2,  # when a deployment was made, against the begin and the close of every step (round 28)
+    "after_the_findings": 3,  # a file of a begin and the findings `deployed by hand` (round 30)
     "export_first": 4,  # an export and the doubts this run wrote down (round 28)
     "canonical_instant": 1, "instant_or_none": 2, "typed_instant": 1, "fresh_capture": 3, "second_of": 1, "guard_faults.is_a_time": 1,  # read or spell one instant; the freshness rule
     "images_before_check": 1,  # when the file of the repoint's begin was read: recorded for its close (round 23, N27)
     "at_the_commit": 3, "shown_ids_of": 1, "same_moment": 2, "capture_gate": 1,  # every field of EVIDENCE_KINDS: the begin, the last record, the last commit
     "deployment_rule": 5, "not_older": 2, "newest_seen": 1, "made_after": 2,  # the deployments of rows and exports
     "repoint_check": 5, "replaced_rows": 2, "same_compliance": 2, "every_compliance_row": 1, "since_sitting1": 2, "health_read_before": 1,  # two files, or a file and a record
+    "supervisor_lines": 1, "read_after_the_deployments": 2,  # whose log it is, and that it was read after that deployment (option B)
     "trigger_runs": 2,  # the deployment that took cron and launch over: after their readback
     "_verify_kind": 5,  # the crash: two pairs; schedule-activation: its readback is its commit, and is judged before the deployment that follows it
     "_baseline_check": 1, "export_for": 2, "converge_values": 2, "verify_facts": 1,  # older limits of single exports; the health instant recorded
@@ -323,8 +329,9 @@ class OneCommitPerService(run20.Base):
                         except sr.Refused as e:
                             self.assertTrue(bad, (step, order, str(e)))
                             if late:
-                                self.assertEqual(e.more[0]["deploy_once_more"], sorted(rows))  # rule 40: all of them at once
-                                self.assertIn("is committed_at really the time of the commit?", e.more[0]["how"])
+                                line = next(x for x in e.more if "deploy_once_more" in x)
+                                self.assertEqual(line["deploy_once_more"], sorted(rows))  # rule 40: all of them at once
+                                self.assertIn("is committed_at really the time of the commit?", line["how"])
                             else:  # round 25: the times of the deployments themselves
                                 self.assertEqual(e.more[0]["is_when_railway_made_the_deployment_of"], sorted(rows))
                     # the same file with one time for all: the services deployed between the commits refuse
@@ -347,6 +354,9 @@ class OneCommitPerService(run20.Base):
             chain = copy.deepcopy(run.chain[:])
             one, two = self.begun(run, "control-activation") + US, when(chain[i]["facts"]["committed_at"])
             chain[i]["facts"]["committed_at_by_service"] = {first: stamp(one), second: stamp(two)}
+            for r in chain[i:]:  # round 30: the exports of the closes showed the two deployments of the walk, not those of this test
+                for n in self.SERVICES:
+                    ((r["facts"] or {}).get("ids") or {}).get("deployment", {}).pop(n, None)
             run = copy.copy(run)
             run.chain = sr.Chain(chain, "0" * 64, False)
             self.deploy(ev, first, self.new(one + US))

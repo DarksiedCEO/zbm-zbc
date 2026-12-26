@@ -544,7 +544,7 @@ class Copies(unittest.TestCase):
     def test_the_command_as_it_stands(self):
         """Round 28 (rt-counterfeit R27-CF5): run here as the checklist has it (on a Mac: dry run). A damaged copy, a run directory typed with a "/", one without used evidence, and a disk that does not take it all."""
         text = (self.DOCS / "gate5-sitting-checklist.md").read_text()
-        order = text[text.index('  R="${RUN%/}"'):].split("```")[0].replace("<step>", "baseline")
+        order = text[text.index('  R="$(cd '):].split("```")[0].replace("<step>", "baseline")
         home = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, home, True)
         used, run, copies = home / ".codex/private/.gate5-evidence-used", home / ".codex/private/run", home / "disk"
@@ -555,7 +555,7 @@ class Copies(unittest.TestCase):
         bad.mkdir()
         (bad / "cp").write_text('#!/bin/sh\n/bin/cp "$@"\nfor f in "$COPIES"/*/run/manifest.json; do echo cut > "$f"; done\nexit 0\n')  # it says that all went well
         (bad / "cp").chmod(0o755)
-        for slash, evidence, path, good in (("", True, "", True), ("/", True, "", True), ("", False, "", True), ("", True, str(bad) + ":", False)):
+        for slash, evidence, path, good in (("", True, "", True), ("/", True, "", True), ("//", True, "", True), ("/.", True, "", True), ("", False, "", True), ("", True, str(bad) + ":", False)):
             shutil.rmtree(copies, True)
             shutil.rmtree(used, True)
             if evidence:
@@ -582,7 +582,7 @@ class Copies(unittest.TestCase):
     def test_the_command(self):
         """As it stands in the checklist, in a real shell, with a home and a disk of its own; also where no evidence was used yet."""
         text = (self.DOCS / "gate5-sitting-checklist.md").read_text()
-        line = text[text.index('  R="${RUN%/}"'):].split("```")[0].replace("<step>", "merge")
+        line = text[text.index('  R="$(cd '):].split("```")[0].replace("<step>", "merge")
         for used in (True, False):
             with tempfile.TemporaryDirectory() as home:
                 private, run = Path(home) / ".codex/private", Path(home) / ".codex/private/run 1"

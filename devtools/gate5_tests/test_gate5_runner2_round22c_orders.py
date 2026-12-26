@@ -83,8 +83,8 @@ def at_most(times):
 class TheText(unittest.TestCase):
     def test_the_step_names_both_ways(self):
         text = " ".join(next(s for s in h.sr.STEPS if s["name"] == CONTROL)["actions"])
-        self.assertIn("commit both once without deploying, then deploy the coordinator, look at it, then the observer with its alerts", text)
-        self.assertIn("commit and deploy the coordinator, look at it, then commit and deploy the observer with its alerts, and give committed_at for each", text)
+        self.assertIn("commit both once without deploying, then deploy the coordinator, look at its log, then the observer with its alerts", text)
+        self.assertIn("commit and deploy the coordinator, look at its log, then commit and deploy the observer with its alerts, and give committed_at for each", text)
 
 
 if __name__ == "__main__":

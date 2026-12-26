@@ -99,7 +99,7 @@ class EveryFile(Base):
         self.new_run()
         self.assertEqual(self.trace(lambda: self.call("init")), [
             "key store: create_key", "sync .tmp-#", "key store: set_head", "key store: create_dir", "link .tmp-# manifest.json", "sync run/", "remove .tmp-#",
-            "sync .new-#", "link .new-# plan.json", "remove .new-#", "sync run/"])  # round 22: its own copy of the plan, after all the rest
+            "sync .new-#", "link .new-# plan.json", "remove .new-#", "sync run/", "sync run/"])  # round 22: its own copy of the plan, after all the rest
 
     def test_the_records_and_the_claims(self):
         commands = self.commands()
@@ -253,7 +253,7 @@ class FullSync(unittest.TestCase):
 
 SYNCS = {
     "credential_plan.py:to_disk": 1,
-    "sitting_runner.py:fsync_dir": 2, "sitting_runner.py:keep_plan": 1, "sitting_runner.py:write_new": 2, "sitting_runner.py:write_doubt": 1, "sitting_runner.py:_tmp_with": 1, "sitting_runner.py:_mark_stop": 3,
+    "sitting_runner.py:fsync_dir": 2, "sitting_runner.py:keep_plan": 1, "sitting_runner.py:not_confirmed": 1, "sitting_runner.py:write_new": 2, "sitting_runner.py:write_doubt": 1, "sitting_runner.py:_tmp_with": 1, "sitting_runner.py:_mark_stop": 3,
     "sitting_runner.py:create_manifest": 1, "sitting_runner.py:_sync_record": 1, "sitting_runner.py:_commit": 1, "sitting_runner.py:claim_held": 1, "sitting_runner.py:anchor_registry": 1,
     "sitting_runner.py:_stop": 1, "sitting_runner.py:writer_state_to_disk": 2, "sitting_runner.py:_write": 1, "provision_operator.py:checkpoint": 2, "freeze_plan.py:write_once": 2, "converged_values_readback.py:write_private": 2}  # freeze_plan.write_once: the plan and, since round 23 (N19), the binding
 

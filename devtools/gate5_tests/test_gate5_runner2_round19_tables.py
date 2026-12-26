@@ -23,7 +23,7 @@ import test_gate5_runner2_round18_tables as r18  # noqa: E402
 
 WHY_NOT = {  # table -> (how many of its entries no case notices, why)
     **{t: (n, "read only while the module loads, to build " + into + ", whose entries have their cases") for t, n, into in (
-        ("sitting_runner.OWNER_ORDER", 5, "STEPS and HEALTH_STEPS"), ("sitting_runner.CONTROL_KEYS", 3, "STAGED_EXTRA"),
+        ("sitting_runner.OWNER_ORDER", 5, "STEPS and HEALTH_STEPS"), ("sitting_runner.CONTROL_KEYS", 4, "STAGED_EXTRA"),
         *[("sitting_runner." + x, 4, "GUARD_TABLE") for x in ("_IN_WORK", "_IT_RUNS", "_IT_ENDED", "_NOT_BEGUN")],
         ("sitting_runner.GUARD_KEY_NAMES", 8, "_GUARD_MARKS"), ("sitting_runner.GUARD_SHARED_KEYS", 3, "_GUARD_MARKS"),
         ("freeze_plan.EXISTING", 4, "ALL_SERVICES (the other three also name the untouched services of a plan)"),
@@ -39,6 +39,7 @@ WHY_NOT = {  # table -> (how many of its entries no case notices, why)
     "sitting_runner.GUARD_TABLE": (23, "UNKNOWN is also the answer for what is not in the table, and past config.load is FATAL beside any word: round26_guard has every word at every place through the real begin"),
     "sitting_runner.GUARD_PLACES": (4, "what each accepted word says, on a screen; that it is accepted: round26_guard"),
     "sitting_runner.DOUBT_KEYS": (12, "the keys of a doubt file: round26_guard.test_files_that_are_no_doubt"),
+    "sitting_runner.WHILE_STAGED": (6, "what a refusal says while something is staged: round29_staged, round30_crew.WhileStaged"),
     "sitting_runner.DECLINED": (3, "what a declined question says, on a screen: round27_questions has every question"),
     "sitting_runner.DOUBT_KINDS": (4, "the kinds of a doubt file: round26_guard.test_files_that_are_no_doubt"),
     "sitting_runner.NOT_JUDGED": (1, "one line on a screen: round26_guard.test_a_file_that_is_no_clean_text"),
@@ -60,7 +61,12 @@ WHY_NOT = {  # table -> (how many of its entries no case notices, why)
     "sitting_runner._CORE": (8, "names on a screen: the row of backup-proof in MUST_RUN_FIRST"),
     "sitting_runner.STOP_EXIT": (2, "the exit status of the real `stop`: test_gate5_runner2_round22_state.StopAlwaysWorks"),
     "sitting_runner.DEPLOY_AGAIN": (9, "which refusals name every service at once: test_gate5_runner2_round22_time.OneCommitPerService, test_gate5_runner2_round23b_all"),
-    "sitting_runner.EVIDENCE_KINDS": (14, "captured_at of four exports, of writer_export, of commission_export, and of the exports inside the staged and the capacity file: export_for checks the same instant itself; code and ids "
+    "sitting_runner.LOG_FIELDS": (17, "the keys of each kind of line; without one of them an honest line is refused: test_gate5_runner2_round30_activation, and the lines of the real programs in test_gate5_runner2_round30_real"),
+    "sitting_runner.LOG_REFUSED": (4, "the line of a program that did not start, whole: test_gate5_runner2_round30_activation.OneOwner"),
+    "sitting_runner.OWNER_HEALTH_KEYS": (2, "the old form that only the frozen test_sitting_runner still gives (r30/TEXTS-B.md, part 3); no close takes it: test_gate5_runner2_round30_activation"),
+    "sitting_runner.STAGED_EXTRA": (2, "each owner's activation: test_gate5_runner2_round30_activation.OneOwner.test_no_close_takes_the_old_form"),
+    "sitting_runner.CANNOT_RUN": (7, "the same table by hand, and every step walked with it: test_gate5_runner2_round30_one_rule"),
+    "sitting_runner.EVIDENCE_KINDS": (15, "captured_at of five exports (round 30: that of a close too), of writer_export, of commission_export, and of the exports inside the staged and the capacity file: export_for checks the same instant itself; code and ids "
                                           "of decisions, writer_state and attest: empty or unused, these kinds have no instant and no id"),
 }
 

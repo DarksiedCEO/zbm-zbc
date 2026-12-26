@@ -188,11 +188,11 @@ class Notes(r13.LiveBase):
         self.assertEqual(callers("export_note"), {"proven_export", "end_state_check", "commission_export_check", "_baseline_check", "_verify_kind"})
         self.assertEqual(callers("comparison"), {"compare", "compare_note"})
         self.assertEqual(callers("compare"), {"proven_export", "end_state_check", "commission_export_check", "changes_since", "_baseline_check", "converge_begin", "plan_converges"})
-        self.assertEqual(callers("export_for"), {"proven_export", "end_state_check", "commission_export_check", "converge_begin"})
+        self.assertEqual(callers("export_for"), {"proven_export", "end_state_check", "commission_export_check", "converge_begin", "close_export_check"})
         self.assertEqual(callers("proven_export"), {"_verify_kind"})
 
     def test_every_kind_has_a_row_and_every_note_ends_with_its_source(self):
-        kinds = {s[k] for s in K.sitting_runner.STEPS for k in ("evidence", "pre", "pre_export")} - {None}
+        kinds = {s[k] for s in K.sitting_runner.STEPS for k in ("evidence", "pre", "pre_export")} - {None} | {"close_export"}  # round 30: the second file of a close
         self.assertEqual(set(sr.EVIDENCE_KINDS), kinds)
         for row in K.sitting_runner.EVIDENCE_KINDS.values():
             self.assertTrue(row.source.startswith("source: "))
@@ -257,7 +257,7 @@ class CaptureTimes(T.Base):
         for kind, row in K.sitting_runner.EVIDENCE_KINDS.items():
             for path in row.fields:
                 for i in range(len(self.paths(self.good[kind], path))):
-                    step = {"staged": "owner-limits"}.get(kind) or sr.STEP_OF_KIND[kind]
+                    step = {"staged": "owner-limits", "close_export": "owner-limits"}.get(kind) or sr.STEP_OF_KIND[kind]
                     after = chain[-1]["at"] if row.when == "last" else sr.chain_record(chain, step, "UNKNOWN")["at"]
                     old = stamp(dt.datetime.fromisoformat(after) - dt.timedelta(milliseconds=1))
                     for bad in (None, "yesterday", old):

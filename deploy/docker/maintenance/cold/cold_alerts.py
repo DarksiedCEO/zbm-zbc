@@ -22,9 +22,10 @@ class Alerts:
    for row in pending[:1]:
     event=row['body']['event'];error={'MISSING_TRIGGER':'MISSING_TRIGGER','MISSED_COMPLETION':'OVERDUE','BACKUP_FAILED':'LOCKED','ARCHIVE_FULL':'LOCKED','RECOVERY_LOCKED':'LOCKED','TEST':'TEST'}.get(event['error'])
     if error is None:raise Refused('alert event unsupported')
+    # The outbox makes its key of these words: with the event in them, one mail never stands for another event.
     # Unknown retained bytes are not asserted as zero: this bridge does not
     # originate disk-pressure events; source is the durable schedule only.
-    mapped={'set_id':event['run'] or event['trigger_id'],'phase':'scheduled-backup','error':error,'retained_bytes':None,'last_complete':None}
+    mapped={'set_id':event['run'] or event['trigger_id'],'phase':':'.join((event.get('member')or 'all',event.get('word')or event['error'],row['id'][:16])),'error':error,'retained_bytes':None,'last_complete':None}
     outcome=self.dispatcher.step(mapped,now)
     terminal={'ACCEPTED','UNKNOWN','EXHAUSTED','EXPIRED'}
     if outcome['primary'] in terminal and outcome['secondary'] in terminal:

@@ -70,13 +70,11 @@ class ItOpens(Base):
 
             def last(*a, real=real, c=c, begins=begins):
                 c.front.opened = False
-                if begins:
-                    c.doc = {**c.doc, **begins}
-                else:
-                    c.normal_active = True
+                c.doc = {**c.doc, **(begins or {})}
+                c.normal_active = True
                 return real.call(*a)
             c.clients[MEMBERS[-1]] = NS(call=last)
-            self.assertEqual((w.look(), c.front.opened), ("RUN_NOT_IDLE" if begins else "BUSY", False))
+            self.assertEqual((w.look(), c.front.opened), ("BUSY", False))
 
 
 class ItStaysShut(Base):
@@ -137,7 +135,10 @@ class ItStaysShut(Base):
         for change in ({"schedule": {"due": 1}}, {"phase": "FAILED"}, {"phase": "SEALING"}, {"trigger_failure": {}}, {"repair_rpc": {}}, {"seals": {"seo": 1}}, {"barrier": {}}):
             c = self.make(doc=part2.WhoMayBeTaken().run_doc(**change))
             w = self.watch(c)
-            self.assertEqual((set(self.looks(w)), self.begun, c.mails), ({"RUN_NOT_IDLE"}, [], []), change)
+            (self.d / "self-open.json").unlink(missing_ok=True)
+            self.assertEqual((set(self.looks(w)), self.begun, len(c.mails)), ({"STAYS_SHUT_RUN_NOT_IDLE"}, [], 1), change)  # seo is shut, and that is told
+            c.states["seo"].update(boot=part2.BOOT, phase="OPEN")
+            self.assertEqual((set(self.looks(w)), self.begun, len(c.mails)), ({"RUN_NOT_IDLE"}, [], 1), change)  # open all the same
         c = self.make()
         w = self.watch(c)
         for change in ({"normal_active": True}, {"repair_worker": NS(is_alive=lambda: True)}, {"scheduled_worker": NS(is_alive=lambda: True)}):
@@ -172,7 +173,10 @@ class ItStaysShut(Base):
         c = self.make()
         (self.d / "self-open.json").write_text("{}")
         w = self.watch(c)
-        self.assertEqual((self.looks(w)[-1], self.begun), ("STAYS_SHUT_SELF_OPEN_RECORD", []))
+        self.assertEqual((self.looks(w)[-1], self.begun, len(c.mails), w.record()["shut"]), ("STAYS_SHUT_TOO_OFTEN", [], 1, 0))  # how often it opened is not known
+        (self.d / "idle-rearm.json").write_text('{"phase":"DONE","by":"PERSON","number":1}')
+        self.assertEqual((w.look(), self.begun), ("REOPENS", ["ITSELF"]))
+        (self.d / "idle-rearm.json").unlink()
         (self.d / "self-open.json").unlink()
         c = self.make(legal={"in_doubt": True})
         w = self.watch(c)
@@ -185,7 +189,22 @@ class ItStaysShut(Base):
             if i % 7 == 6:
                 counts.append(len(c.mails))
                 self.t += 86401
-        self.assertEqual(counts, [4, 8, 12, 16, 16, 16])
+        self.assertEqual(counts, [4, 8, 12, 16, 20, 24])
+
+    def test_one_mail_for_one_event_and_not_for_every_start(self):
+        """R30-NEM-5: twenty starts of the coordinator while it was shut used up all mails, and the next trouble was told to nobody."""
+        c = self.make(legal={"in_doubt": True})
+        w = self.watch(c)
+        for _ in range(20):
+            SelfOpen(c, now=lambda: self.t).look()
+            self.t += 60
+        self.assertEqual(len(c.mails), 1)
+        c.states["legal"]["in_doubt"] = False
+        c.states["seo"].update(boot=part2.BOOT, phase="OPEN")
+        self.assertEqual(w.look(), "FINE")
+        c.states["legal"].update(in_doubt=True, fenced=True)
+        SelfOpen(c, now=lambda: self.t).look()
+        self.assertEqual((len(c.mails), len({m["identity"] for m in c.mails})), (2, 2))  # the same words again, but another event
 
     def test_a_mail_that_was_not_taken_is_asked_again(self):
         c = self.make(legal={"in_doubt": True})

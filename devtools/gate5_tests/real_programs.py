@@ -213,7 +213,7 @@ class Railway:
         """A new deployment: the old one of a service with a volume is stopped first."""
         self.stop(name)
         log = self.base / ("log-%s-%d" % (name, self.n + 1))
-        with log.open("wb") as out:
+        with log.open("ab") as out:  # two writers: the thread below and the program's own stderr
             p = subprocess.Popen([sys.executable, "-B", __file__, "container", json.dumps(self.spec(name, command, env))], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=out)
             assert p.stdout.readline() == b"spaces\n", log.read_text()
         cable = "v%d" % self.n  # the same hardware address for every deployment of a service: nobody asks a dead one
@@ -450,6 +450,28 @@ class Sitting:
             time.sleep(0.2)
         return False
 
+    def log(self, name):
+        """What the close files of the activations hold of a service: its lines in the platform's log, as they stand there."""
+        return {"deployment_id": name, "deployment_created_at": "2026-01-01T00:00:00Z", "lines": [x for x in self.r.said(name).splitlines() if x.startswith("ZBM_BACKUP ")]}
+
+    def closes(self, step, judge):
+        """The runner's own judgement of the real lines."""
+        try:
+            return judge()
+        except self.sr.Refused as e:
+            self.differs(step, "the log does not let the step close: " + str(e))
+
+    def the_close_of_control(self, step):
+        """No mail can leave this machine: with the real lines the runner misses only the delivery; with that one line as it would be after a delivery it closes."""
+        logs, due = {n: self.log(n) for n in ("coordinator", "observer", *OWNERS)}, int(self.r.variables["observer"]["BACKUP_FIRST_DUE_UTC_SECONDS"])
+        try:
+            self.sr.all_are_open(logs, due, "first")
+            self.seen[step, "the runner, without a delivery"] = "passes"
+        except self.sr.Refused as e:
+            self.seen[step, "the runner, without a delivery"] = str(e)
+        logs["observer"]["lines"] = [x.replace('"UNKNOWN"', '"ACCEPTED"').replace('"provider_message_ids": []', '"provider_message_ids": ["first", "second"]') for x in logs["observer"]["lines"]]
+        self.closes(step, lambda: self.sr.all_are_open(logs, due, "first"))
+
     def control_file(self, name, file="owner-state.json"):
         return self.r.volume(name) / "control" / file
 
@@ -490,8 +512,14 @@ class Sitting:
             if self.seen[step, service] != 200:
                 self.differs(step, "the Ledger does not run")
         for n in ("legal", "finance", "seo"):
-            if self.seen["owner-limits", n] != 200:
+            if self.seen["owner-limits", n] != 200 and not self.may_have_ended(n, "owner-limits"):
                 self.differs("owner-limits", n + " does not run")
+
+    def may_have_ended(self, name, step):
+        """What the runner allows at this close (CANNOT_RUN)."""
+        first, runs = self.sr.CANNOT_RUN.get(name, (step, step))
+        at = self.sr.SITTING_STEPS.index
+        return at(first) <= at(step) < at(runs)
 
     def activations(self):
         r, w = self.r, self.w
@@ -509,8 +537,7 @@ class Sitting:
                 for k in gone:
                     r.variables[n].pop(k)
                 self.deploy(step, (n,), 1.5)
-            if "native_health" in self.sr.STAGED_EXTRA.get(step, self.sr.OWNER_HEALTH_KEYS) and r.serves(n) != 200:
-                self.differs(step, "native health is asked, and no application answers: %s" % r.serves(n))
+            self.closes(step, lambda n=n: self.sr.owner_is_closed({n: self.log(n)}, n))
             r.deploy(n)  # a second try is allowed: nothing was begun
             self.seen[step, "again"] = r.health(n, 1.5)
             self.seen[step, "supervisor"] = {k: v for k, v in r.supervisor(n).items() if k in ("member", "phase", "fenced", "refused")}
@@ -555,12 +582,13 @@ class Sitting:
         r.deploy("backup-trigger", command=[*r.start["coordinator"][:-1], "test-alert", "1"])  # no network here: nobody knows whether the mail went
         self.seen[step, "test alert"] = (r.ended("backup-trigger", 100), json.loads(r.said("backup-trigger").splitlines()[-1])["delivery"])
         r.variables["backup-trigger"]["BACKUP_LAUNCH_ENABLED"] = "0"
+        self.the_close_of_control(step)
 
-    def reopen(self):
+    def reopen(self, *command):
         """The command of a person; (its exit code, whether all five are open, the coordinator's last word)."""
         r = self.r
         r.variables["backup-trigger"]["BACKUP_LAUNCH_ENABLED"] = "1"
-        r.deploy("backup-trigger", command=[*r.start["coordinator"][:-1], "repair", "reopen"])
+        r.deploy("backup-trigger", command=[*r.start["coordinator"][:-1], "repair", *(command or ("reopen",))])
         end, uid = time.monotonic() + 5, 0
         while uid in (0, None) and time.monotonic() < end:
             uid = r.uid("backup-trigger")
@@ -607,21 +635,52 @@ class Sitting:
         self.w.apply("schedule-activation")
         r.deploy("backup-trigger")
         self.seen["schedule-activation", "backup-trigger"] = r.ended("backup-trigger", 15)
+        self.due_now()
+        self.backup("backup-proof")
+
+    def due_now(self):
+        """A new observer whose first due has just come."""
+        r = self.r
         r.stop("observer")
         shutil.rmtree(r.volume("observer"))
         r.variables["observer"]["BACKUP_FIRST_DUE_UTC_SECONDS"] = str(int(time.time()) + 1)
         r.deploy("observer")
         time.sleep(3)
+
+    def after_a_failed_backup(self):
+        """Red team 30: a killed owner after a failed backup, a due that comes while the business is shut, and an application that has printed more than a day's log."""
+        r, step = self.r, "after a failed backup"
+        r.kill("seo")
+        run = json.loads(self.control_file("coordinator", "run.json").read_text())["run"]
+        self.seen[step, "seo killed"] = self.itself("seo", "STAYS_SHUT_RUN_NOT_IDLE")
+        self.seen[step, "reopen names what comes first"] = [self.reopen()[0], '{"comes_first":"repair end-backup %s"}' % run in r.said("backup-trigger"), sum(r.serves(n) == 200 for n in OWNERS)]
+        self.seen[step, "end-backup"] = [self.reopen("end-backup", run)[::2], sum(r.serves(n) == 200 for n in OWNERS)]
+        self.seen[step, "then reopen"] = self.reopen()
+        self.due_now()
+        r.kill("ledger")
+        self.seen[step, "ledger killed"] = self.itself("ledger", "STAYS_SHUT_OWNER_WAS_NOT_LEFT_IN_ORDER")
+        r.variables["backup-trigger"]["BACKUP_LAUNCH_ENABLED"] = "1"
         r.deploy("backup-trigger")
-        self.seen["backup-proof", "trigger"] = r.ended("backup-trigger", 15)
+        self.seen[step, "the due comes"] = [r.ended("backup-trigger", 5), json.loads(self.control_file("coordinator", "run.json").read_text()).get("schedule")]
+        self.seen[step, "reopened"] = self.reopen()
+        for _ in range(1500):
+            r.get("seo", "/health?" + "x" * 400)
+        self.seen[step, "seo has printed more than the old limit, and its logs are bounded"] = [f.stat().st_size <= 131072 for f in sorted((r.volume("seo") / "control").glob("child-*.log"))].count(False)
+        r.variables["backup-trigger"]["BACKUP_LAUNCH_ENABLED"] = "1"
+        self.backup("a backup after it")
+
+    def backup(self, step):
+        r = self.r
+        r.deploy("backup-trigger")
+        self.seen[step, "trigger"] = r.ended("backup-trigger", 15)
         shut, end, doc = set(), time.monotonic() + 240, {}
         while time.monotonic() < end and not doc.get("trigger_failure"):
             doc = json.loads(self.control_file("coordinator", "run.json").read_text())
             shut |= {n for n in OWNERS if r.serves(n) == 503}
             time.sleep(0.3)
-        self.seen["backup-proof", "shut for the copy"] = sorted(shut)
-        self.seen["backup-proof", "sealed, then stopped at"] = (sorted(doc.get("seals", {})), (doc.get("trigger_failure") or {}).get("stage"))
-        self.seen["backup-proof", "after it"] = {n: r.serves(n) for n in OWNERS}
+        self.seen[step, "shut for the copy"] = sorted(shut)
+        self.seen[step, "sealed, then stopped at"] = (sorted(doc.get("seals", {})), (doc.get("trigger_failure") or {}).get("stage"))
+        self.seen[step, "after it"] = {n: r.serves(n) for n in OWNERS}
         self.trouble = {} if all(r.serves(n) == 200 for n in OWNERS) else {
             "coordinator": {k: doc.get(k) for k in ("phase", "trigger_failure")}, "not done": [k.split(":", 1)[1] + " " + v["phase"] for k, v in doc["receipts"].items() if v["phase"] != "DONE"],
             "last": [k.split(":", 1)[1] for k in doc["receipts"]], **{n: {**r.supervisor(n), "relay": r.control(n, {"member": n, "boot": "discover"}).get("relay"),
@@ -634,7 +693,7 @@ def walk(names):
         r = Railway(base)
         s = Sitting(r, names)
         try:
-            for part in (s.until_the_activations, s.activations, s.control, s.restarts, s.schedule):
+            for part in (s.until_the_activations, s.activations, s.control, s.restarts, s.schedule, s.after_a_failed_backup):
                 part()
         finally:
             r.close()
@@ -652,7 +711,7 @@ def guard_race():
         (Path(base) / "seo.lock").touch()
         o = owner.Owner.__new__(owner.Owner)
         o.source, o.member, o.child, o.phase, o.root, o.boot, o.relay_mode = Path(base), "seo", None, "SEALED_LOCKED", Path(base), "0" * 32, "CLOSED"
-        o.mutex = threading.RLock()
+        o.mutex, o.worker, o.repairs = threading.RLock(), None, SimpleNamespace(worker=None)
         o.relay, o.journal = SimpleNamespace(unknown=False, active=0, counts={}), SimpleNamespace(doc={"run": None, "operations": {}}, recovered=False)
         o.guard, look = os.open(Path(base) / "seo.lock", os.O_RDWR), o.guard_identity
 

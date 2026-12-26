@@ -73,10 +73,11 @@ class TheOwnersControlFile(Folder):
                 j.close()
                 os.unlink(self.d / "owner-state.json")
 
-    def test_an_interrupted_write_stays_refused(self):
-        (self.d / "owner-state.tmp").touch()
-        with self.assertRaises(Refused):
-            self.journal(self.doc())
+    def test_an_interrupted_write_was_never_published(self):
+        """Until red team 30 (R30-REV-2) this was refused, for ever and with no command that ended it. The published file counts; the leftover is kept."""
+        (self.d / "owner-state.tmp").write_text("{half")
+        j = self.journal(self.doc(run=RUN))
+        self.assertEqual((j.recovered, j.leftovers, j.doc["boot"], (self.d / "leftovers/1-owner-state.tmp").read_text(), (self.d / "owner-state.tmp").exists()), (True, 1, BOOT, "{half", False))
 
     def test_start_over_only_if_nothing_was_ever_opened(self):
         good = {"a": operation("start"), "b": operation("verify", "PENDING")}
@@ -214,8 +215,8 @@ class ACoordinator(Folder):
             return quiet(c.begin, True)
 
     def test_a_restart_that_finds_all_as_it_left_it_opens_its_own_gate_only(self):
-        for doc in (self.idle(), self.idle(receipts={}, last_success={}, rearm_identity="x", schedule=None)):
-            c = self.coordinator(doc, self.five())
+        for doc in (self.idle(), self.idle(receipts={}, last_success={"run": OTHER}, rearm_identity="x", schedule=None)):
+            c = self.coordinator(doc, {m: {**v, "last_success": doc.get("last_success")} for m, v in self.five().items()})
             ok, lines = self.begin(c)
             self.assertEqual((ok, c.front.opened, lines[-1]["reason"], lines[-1]["open"]), (True, True, "FOUND_OPEN", True))
             self.assertEqual({path for _, path in c.asked}, {"/status"})
@@ -234,7 +235,7 @@ class ACoordinator(Folder):
 
     def test_an_owner_that_is_not_as_recorded_keeps_it_shut(self):
         for one, word in (({"boot": NEXT}, "OWNER_BOOT_CHANGED"), ({"fenced": True}, "OWNER_UNCERTAIN"), ({"phase": "VERIFIED_CLOSED"}, "NOT_OPEN_AND_IDLE"), ({"child_pid": None}, "NOT_OPEN_AND_IDLE"), ({"run": OTHER}, "NOT_OPEN_AND_IDLE"),
-                          ({"operations": {"x": operation("close", "PENDING")}}, "NOT_OPEN_AND_IDLE"), ({"member": "ledger"}, "OWNER_UNCERTAIN")):
+                          ({"operations": {"x": operation("close", "PENDING")}}, "NOT_OPEN_AND_IDLE"), ({"member": "ledger"}, "OWNER_UNCERTAIN"), ({"last_success": {"run": RUN}}, "KNOWS_ANOTHER_LAST_BACKUP")):
             with self.subTest(one):
                 c = self.coordinator(self.idle(), self.five(seo=one))
                 ok, lines = self.begin(c)

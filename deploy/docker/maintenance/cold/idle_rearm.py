@@ -3,25 +3,30 @@ import copy,hashlib
 from owner_wire import Refused,canonical,MEMBERS
 from metadata_retirement import read
 
-def eligible_open(journal,member,boots,last_success,by):
+def eligible_open(journal,member,boots,last_success,by,base,known=None,ended=False):
  """For a rearm that may be repeated (by a person, or by the coordinator itself): idle as below, or open since a first start with nothing under way.
- A person may also take one whose opening broke off: every store is checked in full before anything opens."""
- from left_in_order import idle,IDLE
- if type(journal)is not dict or journal.get('member')!=member or journal.get('boot')not in boots or journal.get('last_success')!=last_success or journal.get('retired_resolution_sha256'):raise Refused('idle retired journal required')
- if journal.get('last_recovery') and journal.get('run')is not None:raise Refused('a recovered run is not begun again')
- ops=journal.get('operations');broken=by=='PERSON' and type(ops)is dict and all(v.get('run')==journal.get('run') and v.get('action')in IDLE for v in ops.values())
- if not broken and not idle(journal):raise Refused('idle retired journal required')
+ The file proves itself whose it is: the boot that run.json names, this one, or `rearm_base`, which a reopening that broke off wrote into it:
+ the digest of the very run.json that still counts. However many broke off, nobody has to remember their boots.
+ A person may also take one whose opening or whose backup broke off (given_up.py): every store is checked in full before anything opens."""
+ from left_in_order import idle
+ from given_up import COPY,FIRST
+ if type(journal)is not dict or journal.get('member')!=member or journal.get('boot')not in boots and journal.get('rearm_base')!=base or journal.get('last_success')not in (known or [last_success]) or by!='PERSON' and journal.get('retired_resolution_sha256'):raise Refused('idle retired journal required')
+ recovery=journal.get('last_recovery')
+ if recovery and journal.get('run')is not None and (by!='PERSON' or journal['run']==recovery.get('proof',{}).get('run')):raise Refused('a recovered run is not begun again')
+ if by=='PERSON' and not ended and any(v.get('action')in COPY for v in (journal.get('operations')or{}).values()):raise Refused(FIRST)
+ if by!='PERSON' and not idle(journal):raise Refused('idle retired journal required')
  return hashlib.sha256(canonical(journal)).hexdigest()
-def intent_open(old,boots,by,number,earlier):
- """earlier: the boots of a rearm that broke off before; an owner's control file may already carry its boot of then."""
+def intent_open(old,boots,by,number):
  from left_in_order import IDLE
- keys={'schema','run','phase','boots','receipts','barrier','seals','last_success','rearm_identity','schedule'}
- good=all(v.get('body',{}).get('action')in IDLE and (by=='PERSON' or v.get('phase')=='DONE') for v in old['receipts'].values())
- if set(old)-keys or old['phase']not in (('OPEN','PUBLISHING') if by=='PERSON' else ('OPEN',)) or not good or old['seals']!={} or old['barrier']is not None or old.get('schedule')is not None:raise Refused('only idle advanced coordinator may rearm')
+ import given_up
+ plain=given_up.idle(old) and all(v.get('body',{}).get('action')in IDLE and v.get('phase')=='DONE' for v in old['receipts'].values())
+ if not plain and (by!='PERSON' or old['phase']not in given_up.PHASES):raise Refused('only idle advanced coordinator may rearm')
+ if given_up.to_end(old):raise Refused(given_up.FIRST)
  if by=='ITSELF' and boots==old['boots']:raise Refused('no owner restart')
- v={'schema':'reopen-v1','by':by,'number':number,'run':old['run'],'old_boots':old['boots'],'earlier_boots':earlier,'boots':boots,'last_success':old.get('last_success'),'original_sha256':hashlib.sha256(canonical(old)).hexdigest()}
+ known,good=given_up.successes(old)
+ v={'schema':'reopen-v1','by':by,'number':number,'run':old['run'],'old_boots':old['boots'],'boots':boots,'last_success':good,'known_successes':known,'ended':given_up.ended(old),'original_sha256':hashlib.sha256(canonical(old)).hexdigest()}
  # A run that was used gets a new number, or an old receipt would be taken for a new one.
- v['next_run']='cold-'+hashlib.sha256(canonical(v)).hexdigest()[:32] if old['receipts'] else old['run']
+ v['next_run']='cold-'+hashlib.sha256(canonical(v)).hexdigest()[:32] if old['receipts'] or not plain else old['run']
  v['identity']=hashlib.sha256(canonical(v)).hexdigest();return v
 def eligible(journal,member,old_boot,last_success):
  if type(journal)is not dict or journal.get('member')!=member or journal.get('boot')!=old_boot or journal.get('run')is not None or journal.get('operations')!={} or journal.get('last_success')!=last_success:raise Refused('idle retired journal required')
@@ -42,7 +47,7 @@ def intent(old,boots):
 
 def current_journal(o,permission):
  j=o.journal
- if j.temp.exists() or __import__('owner_wire').decode(read(j.path,524288))!=j.doc:raise Refused('journal disk mismatch')
+ if __import__('owner_wire').decode(read(j.path,524288))!=j.doc:raise Refused('journal disk mismatch')
  m=o.member
- if permission.get('schema')=='reopen-v1':return eligible_open(j.doc,m,{permission['old_boots'].get(m),permission['earlier_boots'].get(m),o.boot},permission['last_success'],permission['by'])
+ if permission.get('schema')=='reopen-v1':return eligible_open(j.doc,m,{permission['old_boots'].get(m),o.boot},permission['last_success'],permission['by'],permission['original_sha256'],permission['known_successes'],permission['ended'])
  return eligible(j.doc,o.member,permission['old_boots'][o.member],permission['last_success'])

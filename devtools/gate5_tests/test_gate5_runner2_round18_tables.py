@@ -115,7 +115,7 @@ class TestsDoNotAskTheCode(unittest.TestCase):
     # function -> why it may. Nothing else may.
     ALLOWED = {**{n: why for why, names in {
         "two answers of the code are compared with each other (that comparison is the test)": """
-            test_every_refusal_the_programs_have_a_sentence_for test_a_role_with_all_its_secrets_must_run test_capacity_report_reads_what_the_runner_reads test_what_was_read_in_a_log_makes_no_other_export
+            test_every_refusal_the_programs_have_a_sentence_for test_every_step_that_changes_a_service_has_a_row test_capacity_report_reads_what_the_runner_reads test_what_was_read_in_a_log_makes_no_other_export
             test_681_facts_are_covered_by_the_record_hmac test_identity_treats_integral_floats_as_integers
             test_run_dir_key_folds_case_and_normalisation test_M82_identity_normalises_values
             test_different_instants_are_different_evidence test_identity_normalises_timestamps_by_value
@@ -129,6 +129,8 @@ class TestsDoNotAskTheCode(unittest.TestCase):
             test_the_file_is_read_once one_unjudged test_a_guard_older_than_a_doubt test_every_fault_of_the_export_is_a_plain_refusal test_declared_places_only
             test_an_order_without_meaning_is_no_difference""",
         "searches or prepares what the code wrote or listed; the expectation is a literal": """
+            test_the_way_out_of_a_shut_business begin_with close_export facts_of rest test_the_rollback_of_routing_is_deployed test_it_promises_what_is_true said test_what_the_writer_staged_is_never_discarded
+            test_a_deploy_that_was_pressed_too_early_is_looked_for_first test_what_only_the_freeze_has_seen_is_not_explained
             beside_records lay refusal times test_a_deployment_of_before_the_commit test_one_look_without_an_answer test_the_older_keychain_is_named
             phases stop_record markers test_stop_between_decisions_unknown_and_its_pass_inside_begin
             test_stop_works_whatever_the_registry_state test_expectations_come_from_the_topology_plan

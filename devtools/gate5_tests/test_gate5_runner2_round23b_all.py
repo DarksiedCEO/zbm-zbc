@@ -27,7 +27,8 @@ class Judged(run20.Base):
             run20.svc(ev["end_state_export"], n)["latestDeployment"]["status"] = word
         run20.svc(ev["end_state_export"], "coordinator")["latestDeployment"] = None
         run20.svc(ev["end_state_export"], "ledger")["latestDeployment"]["at"] = "2026-01-01T00:00:00.000000Z"
-        code, (deploy, page, wait) = self.more("capacity", "capacity", ev, run, now)
+        code, (deploy, five, page, wait) = self.more("capacity", "capacity", ev, run, now)
+        self.assertIn("three times an hour", five["the_five_owners"])  # option B
         # Round 28, item 51: a Redeploy repeats the start command of the old deployment, so an admin role has a line of its own.
         self.assertEqual(list(page), ["coordinator"])
         self.assertIn("first open its newest deployment", page["coordinator"])
@@ -71,7 +72,7 @@ class Routing(seven.Base):
             ev["services"][n].update(deployment_id=i, deployment_created_at=at)
         code, more = self.more("close", "routing", "--result", "PASS", "--evidence", self.ev(ev))
         self.assertTrue(code.startswith("READBACK_REPLAYED:detection:"), code)
-        self.assertEqual(more[0]["why"], {**dict.fromkeys(FOUR, "READBACK_REPLAYED"), "ledger": "DEPLOYMENT_NOT_AFTER_BEGIN"})  # the Ledger's was made after the last step that showed one
+        self.assertEqual(more[0]["why"], dict.fromkeys(FOUR, "READBACK_REPLAYED"))  # round 30: the export of ledger-switch's close showed the Ledger's too
         self.assertIsNone(self.close("routing", self.close_file("routing", again=True)))
 
 

@@ -328,7 +328,7 @@ class ReceiptValuesOnly(r13.LiveBase):
              "facts": {"readback_deployments": {"ledger": "Dep-AbCdEf-0001"}, "planned_writes": 3}},
             {"step": "control-activation", "status": "UNKNOWN", "facts": None, "at": dt.datetime.now(U).isoformat()}])
         ev = {"staged_services": ["coordinator", "observer"], "unrelated_staged_changes": 0,
-              "readback_matches_frozen_plan": True, "control_health": "healthy", "control_authentication": "PASS",
+              "readback_matches_frozen_plan": True, "through_the_coordinator": 200, "seo_capabilities_by_env": sorted(sr.SEO_KILLED), "supervisor_logs": __import__("runner2_support").activation_logs(receipt=rid),
               "captured_at": captured_at(), "alert_delivery_receipt_id": rid}
         with patch.object(sr, "first_due_ahead", lambda run, now: None):
             return refused(sr.verify, "staged", ev, self.run, self.frozen, step="control-activation", ctx=ctx)

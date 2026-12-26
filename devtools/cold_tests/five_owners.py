@@ -1,0 +1,308 @@
+"""Five owners and their coordinator in one process, with the real modules on real files: coordinator, rearm on both sides, control files, note.
+The observer is the real one, without its port and its mails.
+Stand-ins: the network, the gates, the application and the look at the process space. A new Owner on the same folder is a new deployment of that service."""
+import contextlib
+import copy
+import io
+import os
+import secrets
+import shutil
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from types import SimpleNamespace as NS
+from unittest.mock import patch
+
+import _runtime_path  # noqa: F401
+import b2_adapter
+import b2_catalog
+import cold_capture
+import coordinator
+import coordinator_rearm as rearm
+import distributed_transfer
+import left_in_order as note
+import metadata_retirement
+import original_repair
+import owner
+import owner_rearm
+import owner_state
+import owner_wire
+from dependency_relay import Authority
+from observer_control import Control
+from owner_wire import MEMBERS, Refused, canonical
+
+TOKEN, RUN = "c" * 64, "cold-" + "a" * 32
+
+
+def store(source, member=None):
+    return {"store": Path(source, "store").read_text()}
+
+
+def digest(value):
+    return b2_adapter.digest(value)
+
+
+def publish_catalog(catalog):
+    """RemoteCatalog.publish without restic: the same files in the same order."""
+    here = {"set_id": catalog.run, "catalog_sha256": digest(catalog.catalog)}
+    (catalog.root / "catalog.lock").touch()
+    catalog.save("catalog-intent.json", {"phase": "PENDING", **here})
+    catalog.save("catalog-state.json", {"phase": "PENDING", **here})
+    locator = catalog.locator(digest(here))
+    catalog.save("catalog-locator.json", locator)
+    catalog.save("catalog-state.json", {"phase": "PUBLISHED", "set_id": catalog.run, "locator_sha256": digest(locator)})
+    return locator
+
+
+def wire(dispatch, path, body):
+    """owner_wire without the network: its paths, its sizes, and an error that arrives as a text."""
+    assert path in owner_wire.PATHS and len(canonical(body)) <= owner_wire.MAX_REQUEST, path
+    try:
+        out = canonical(dispatch(path, owner_wire.decode(canonical(body))))
+    except Refused as exc:
+        raise Refused(str(exc)[:100]) from None
+    assert len(out) <= owner_wire.MAX_RESPONSE, path
+    return owner_wire.decode(out)
+
+
+def quiesce(o):
+    o.front.opened, o.child, o.guard, o.relay_mode, o.phase = False, None, 1, "CLOSED", "REPAIR_LOCKED"
+    o.repair_source = store(o.source)
+    return {"member": o.member, "source_sha256": note.digest(o.repair_source)}
+
+
+class Front:
+    """The gate without its five listeners: only whether it is open."""
+
+    def __init__(self, *a, **kw):
+        self.opened = False
+
+    def open(self):
+        self.opened = True
+
+    def close(self, *a):
+        self.opened = False
+
+    stop = close
+
+
+class Owner:
+    def __init__(self, world, member):
+        self.world, self.member, self.boot, self.token = world, member, secrets.token_hex(16), TOKEN
+        self.root, self.source = world.base / member / "control", world.base / member / "store"
+        self.source.mkdir(parents=True, exist_ok=True)
+        self.layout = NS(backup=world.base / member / "backup", control=self.root)
+        (self.source / "store").touch()
+        (self.source / original_repair.LOCK[member]).touch()
+        self.mutex, self.worker, self.repairs, self.scheduler_control = threading.RLock(), None, NS(worker=None, records={}), None
+        self.fenced, self.why, self.leaving, self.child, self.guard, self.breaks = False, "", False, None, None, None
+        self.journal = owner_state.Journal(self.root / "owner-state.json", member, self.boot)
+        self.phase = "RECOVERY_REQUIRED" if self.journal.recovered else "CLOSED"
+        self.relay, self.relay_mode = Authority(TOKEN, member, self.boot, lambda: True, None), "CLOSED"
+        self.front = Front()
+
+    def tell(self):
+        pass
+
+    def left_in_order(self):
+        return note.found(self)
+
+    def guard_identity(self):
+        return {}
+
+    def release_guard(self):
+        self.guard = None
+
+    def view(self):
+        d = self.journal.doc
+        return {"member": self.member, "boot": self.boot, "phase": self.phase, "run": d["run"], "child_pid": 7 if self.child else None, "fenced": self.fenced or self.journal.recovered, "in_doubt": self.fenced, "busy": False,
+                "left_in_order": self.left_in_order() is not None, "last_success": d.get("last_success"), "operations": copy.deepcopy(owner.Owner.visible_operations(self))}
+
+    def start(self, initial=False):
+        note.used(self)
+        if self.breaks == "start":
+            raise Refused("native child not ready")
+        self.child, self.phase = NS(pid=7, poll=lambda: None), "READY_CLOSED"
+        return {}
+
+    def effect(self, action, run):
+        if action == self.breaks:
+            raise Refused("native child not ready")
+        if action == "start":
+            return self.start()
+        if action == "verify":
+            self.phase = "VERIFIED_CLOSED"
+        elif action == "publish":
+            self.phase, self.front.opened, self.relay_mode = "OPEN", True, "NORMAL"
+        elif action == "close":
+            self.phase, self.front.opened, self.relay_mode = "CLOSED", False, "DRAIN"
+        elif action == "stop":
+            self.stop()
+            self.guard = 1
+        elif action == "seal":
+            copy_ = self.layout.backup / run / "sealed"
+            copy_.mkdir(parents=True)
+            (copy_ / "data").write_text("x")
+            (copy_.parent / "stage").mkdir()
+            self.phase = "SEALED_LOCKED"
+            files = {"store": {"bytes": 1, "sha256": "1" * 64}}
+            self.sealed = {"member": self.member, "set_id": run, "snapshot": digest([run, self.member]), "manifest": {"member": self.member, "set_id": run, "files": files}, "repository_files": files}
+            return self.sealed
+        elif action == "restart":
+            self.release_guard()
+            return self.start()
+        else:
+            return self.transfer(action, run)
+        return {}
+
+    def transfer(self, action, run):
+        """distributed_transfer without restic: the same files, the same receipts. world.b2 is what the bucket holds, or None if it does not answer."""
+        root, w = self.layout.backup / run, self.world
+        if w.b2 is None:
+            raise Refused("TRANSFER_UNCERTAIN")
+        if action == "upload":
+            for name, text in (("transfer.lock", b""), ("transfer.json", canonical({"phase": "VERIFIED", "set_id": run, "member": self.member}))):
+                (root / name).write_bytes(text)
+            s = self.sealed
+            self.uploaded = w.b2[run, self.member] = {"schema": "b2-restic-member-v1", "set_id": run, "member": self.member, "repository": b2_adapter.BASE + run + "/" + self.member, "source_snapshot": s["snapshot"], "snapshot": digest(s),
+                                                      "manifest_sha256": digest(s["manifest"]), "seal_sha256": digest(s), "verification": "full-read-data-and-exact-file-dumps"}
+        if action in ("upload", "verify_remote"):
+            return self.uploaded
+        proof = w.c.catalog_status("/status", {"kind": "complete_catalog", "run": run})
+        summary = {k: proof[k] for k in ("catalog_sha256", "catalog_snapshot")}
+        if action == "retire":
+            return {"run": run, **summary}
+        distributed_transfer.require_proof(proof, self.sealed, self.uploaded)
+        (root / "cleanup-intent.json").write_text("{}")
+        shutil.rmtree(root / "sealed")
+        shutil.rmtree(root / "stage")
+        result = {"schema": "b2-cleanup-v1", "deleted": True, "run": run, "member": self.member, "locator_sha256": digest(proof["locator"]), **summary}
+        (root / "cleanup-result.json").write_bytes(canonical({"phase": "DONE", "receipt": result}))
+        return result
+
+    def submit(self, body):
+        """As Owner.dispatch does it, only at once."""
+        if self.fenced or self.journal.recovered or self.leaving:
+            raise Refused("owner fenced")
+        op, action = body["operation"], body["action"]
+        if not self.journal.begin(body["run"], op, action):
+            return self.view()
+        try:
+            result = self.effect(action, body["run"])
+            if action == "retire":
+                self.journal.retire(result, op)
+                return self.view()
+            self.journal.finish(op, {"member": self.member, "boot": self.boot, "run": body["run"], "action": action, "result": result})
+        except Refused:
+            if action in ("upload", "verify_remote", "cleanup", "retire"):
+                self.backup_failure = {"type": "Refused"}
+                self.journal.fail_backup(op, self.backup_failure)
+            else:
+                self.fenced, self.phase, self.front.opened = True, "UNKNOWN", False
+        return self.view()
+
+    def stop(self, seconds=40):
+        self.child, self.phase, self.relay_mode, self.stopped_inventory = None, "STOPPED_LOCKED", "CLOSED", store(self.source)
+
+    def call(self, path, body):
+        with self.mutex:
+            if path == "/status":
+                return self.view()
+            if path == "/submit" and body["action"] == "metadata-retire":
+                return metadata_retirement.retire_owner(self, self.world.c.catalog_status("/status", {"kind": "advance-permit", "member": self.member, "boot": self.boot, "run": body["run"]}))
+            if path == "/submit":
+                return self.submit(body)
+            if path == "/rearm-close":
+                self.fenced, self.front.opened = True, False
+                return {}
+            return copy.deepcopy(owner_rearm.dispatch(self, path, body))
+
+
+class World:
+    """All five open since a first start."""
+
+    def __init__(self, base, first_due=1900000000):
+        self.base, self.owners, self.b2 = Path(base), {}, None
+        ops = {m: {RUN + ":" + m + ":" + a + ":1": {"run": RUN, "action": a, "phase": "DONE"} for a in ("start", "verify", "publish")} for m in MEMBERS}
+        for m in MEMBERS:
+            o = self.owners[m] = Owner(self, m)
+            o.journal.doc = dict(o.journal.doc, run=RUN, operations=ops[m])
+            o.journal.persist(o.journal.doc)
+            o.start()
+            o.effect("publish", RUN)
+        root = self.base / "coordinator"
+        root.mkdir()
+        (self.base / "coordinator-backup").mkdir()
+        self.watch(first_due)
+        boots = {m: o.boot for m, o in self.owners.items()}
+        for o in self.owners.values():
+            o.relay.bind(boots)
+        (root / "run.json").write_bytes(canonical({"schema": 1, "run": RUN, "phase": "OPEN", "boots": boots, "barrier": None, "seals": {},
+                                                   "receipts": {k: {"phase": "DONE", "body": {"action": v["action"]}} for m in MEMBERS for k, v in ops[m].items()}}))
+        self.c = None
+        self.coordinate()
+
+    def watch(self, first_due):
+        """The observer is deployed: a new one, if its volume is empty."""
+        self.observer = Control(self.base / "observer/monitor.sqlite", TOKEN, first_due=first_due, cadence=86400, grace=900)
+
+    def coordinate(self):
+        """The coordinator is deployed again; whether it opens by itself."""
+        self.end()
+        c = self.c = coordinator.Coordinator(self.base / "coordinator", TOKEN, "p" * 40, recover=True, transport_credentials={"key_id": "k" * 25, "key": "s" * 31}, serve_control=False)
+        c.clients = {m: NS(call=lambda p, b, m=m: wire(self.owners[m].call, p, b)) for m in MEMBERS}
+        c.catalog.paths = lambda run: (self.base / "coordinator-backup" / run, c.root / ("catalog-" + run + ".json"))
+        self.observer.completion = NS(call=lambda p, b: self.c.catalog_status(p, b))
+        c.observer = NS(member="observer", call=lambda p, b: wire(self.observer.dispatch, p, b))
+        return c.begin(True)
+
+    def end(self):
+        if self.c is not None:
+            os.close(self.c.owner_fd)
+
+    def deploy(self, *names, clean=False):
+        for m in names or MEMBERS:
+            if clean:
+                note.leave(self.owners[m], 5)
+            self.owners[m].journal.close()
+            self.owners[m] = Owner(self, m)
+
+    def reopen(self, by="PERSON"):
+        try:
+            rearm.run(self.c, by)
+            return "OPENED"
+        except Refused as exc:
+            return str(exc)
+
+    def all_open(self):
+        return self.c.front.opened and all(o.front.opened and not o.fenced and not o.journal.recovered for o in self.owners.values())
+
+    def due(self):
+        """The daily trigger comes; what it hears, and the backup is waited for."""
+        try:
+            due = self.c.observer.call("/status", {"kind": "monitor_status"})["monitoring"]["expected_due"]
+            answer = self.c.catalog_status("/submit", {"kind": "scheduled_backup", "due": due})
+        except Refused as exc:
+            return str(exc)
+        if answer["accepted"]:
+            self.c.scheduled_worker.join()
+        return "ACCEPTED" if answer["accepted"] else "NOT_ACCEPTED"
+
+    def files(self, name):
+        return sorted(str(p.relative_to(self.base)) for p in self.base.rglob(name))
+
+
+class InAWorld(unittest.TestCase):
+    def setUp(self):
+        for thing, name, value in ((os, "fsync", lambda fd: None), (cold_capture, "source_inventory", store), (coordinator, "Front", Front), (b2_catalog.Catalog, "publish", publish_catalog), (original_repair, "quiesce", quiesce), (owner_rearm, "require_quiescent", lambda: None), (rearm, "time", NS(monotonic=time.monotonic, sleep=lambda s: time.sleep(s / 50))), (owner_rearm, "require_fresh_namespace", lambda: None),
+                                   (owner_rearm, "permission", lambda o, i: rearm.permit(o.world.c, {"kind": "idle-rearm-permit", "member": o.member, "boot": o.boot, "identity": i}))):
+            self.enterContext(patch.object(thing, name, value))
+        self.enterContext(contextlib.redirect_stdout(io.StringIO()))
+
+    def world(self, **more):
+        w = World(self.enterContext(tempfile.TemporaryDirectory()), **more)
+        self.addCleanup(lambda: (w.end(), w.observer.close(), [o.journal.close() for o in w.owners.values()]))
+        self.assertTrue(w.c.front.opened)
+        return w

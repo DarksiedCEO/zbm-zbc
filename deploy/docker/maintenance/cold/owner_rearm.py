@@ -4,6 +4,7 @@ from owner_wire import Refused,Client,canonical,decode
 from metadata_retirement import read,save
 from idle_rearm import current_journal
 from supervisor_log import word
+from leftover import aside
 from incident_archive import Archive
 from backend_quiescence import require_quiescent,require_fresh_namespace
 ACTIONS=('close','lock','bind','start','verify','publish')
@@ -13,6 +14,33 @@ def permission(o,identity):
  if v['identity']!=identity or v['boots'][o.member]!=o.boot:raise Refused('rearm permission binding')
  return v
 
+def first(o,permit,action):
+ """Everything that has to be true before this owner is touched."""
+ if action!='close' or o.fenced or o.relay.unknown or o.relay.active and permit.get('by')is None:raise Refused('rearm first stage refusal')
+ original=current_journal(o,permit)
+ if permit.get('by')=='ITSELF' and (o.left_in_order()is None if o.journal.recovered else o.phase!='OPEN' or o.child is None):raise Refused('owner was not left in order')
+ for record in o.repairs.records.values() if permit.get('by')!='PERSON' else ():
+  record.check();r=record.read()
+  if r.get('repair') and r['repair']['phase']!='RESOLVED':raise Refused('unresolved repair remains')
+ from incident_archive import checked_capacity,control_capacity
+ if permit.get('by')is None:checked_capacity(o.root,o.member,Client('observer','observer.railway.internal',27003,o.token))
+ else:control_capacity(o.root)
+ if o.journal.recovered:require_fresh_namespace()
+ return original
+def check(o,permit):
+ """The same question before anybody is closed, and what the lock would find: a store that is there and that nobody else holds."""
+ import fcntl
+ from cold_capture import source_inventory
+ from original_repair import LOCK
+ first(o,permit,'close');require_quiescent()
+ if o.child is None and o.guard is None:
+  try:fd=os.open(o.source/LOCK[o.member],os.O_RDWR|os.O_NOFOLLOW)
+  except OSError:raise Refused('original store missing; restore required') from None
+  try:fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+  except BlockingIOError:raise Refused('original process group remains') from None
+  finally:os.close(fd)
+  if not source_inventory(o.source,o.member):raise Refused('original store missing; restore required')
+ return {'member':o.member,'boot':o.boot,'ready':True}
 def dispatch(o,path,body):
  if set(body)!={'member','boot','identity','action'} or body['boot']!=o.boot or body['action']not in ACTIONS:raise Refused('rearm context')
  p=o.root/'idle-rearm.json'
@@ -20,7 +48,9 @@ def dispatch(o,path,body):
   v=load(o)
   if v['identity']!=body['identity'] or v['boot']!=o.boot:raise Refused('rearm status binding')
   return v
- if path!='/rearm':raise Refused('rearm route')
+ if path not in ('/rearm','/rearm-check'):raise Refused('rearm route')
+ # A stage is told as done a moment before its thread has ended: that is no reason to refuse the next one.
+ if o.worker and o.worker.is_alive() and p.exists() and all(r['phase']!='PENDING' for r in load(o)['actions'].values()):o.worker.join(5)
  if o.worker and o.worker.is_alive() or o.repairs.worker and o.repairs.worker.is_alive():raise Refused('owner active')
  permit=permission(o,body['identity']);action=body['action']
  if p.exists():
@@ -28,6 +58,9 @@ def dispatch(o,path,body):
   ended=v['boot']!=o.boot or set(v['actions'])==set(ACTIONS) and all(r['phase']=='DONE' for r in v['actions'].values())
   if v['identity']!=body['identity'] and by is not None and (ended or by=='PERSON'):v=None # the one of last time; this one is written over it
  else:v=None
+ if path=='/rearm-check':
+  if v is not None:raise Refused('interrupted rearm requires restore')
+  return check(o,permit)
  if v is not None:
   if v['identity']!=body['identity'] or v['boot']!=o.boot:raise Refused('interrupted rearm requires restore')
   if action in v['actions']:return v
@@ -35,16 +68,7 @@ def dispatch(o,path,body):
   # Canonical JSON key order is not lifecycle order.
   if set(previous)!=set(ACTIONS[:ACTIONS.index(action)]) or any(r['phase']!='DONE' for r in v['actions'].values()):raise Refused('rearm predecessor unresolved')
  else:
-  if action!='close' or o.fenced or o.relay.unknown or o.relay.active and permit.get('by')is None:raise Refused('rearm first stage refusal')
-  original=current_journal(o,permit)
-  if permit.get('by')=='ITSELF' and (o.left_in_order()is None if o.journal.recovered else o.phase!='OPEN' or o.child is None):raise Refused('owner was not left in order')
-  for record in o.repairs.records.values():
-   record.check();r=record.read()
-   if r.get('repair') and r['repair']['phase']!='RESOLVED':raise Refused('unresolved repair remains')
-  from incident_archive import checked_capacity,control_capacity
-  if permit.get('by')is None:checked_capacity(o.root,o.member,Client('observer','observer.railway.internal',27003,o.token))
-  else:control_capacity(o.root)
-  if o.journal.recovered:require_fresh_namespace()
+  original=first(o,permit,action)
   v={'schema':'owner-idle-rearm-v1','identity':body['identity'],'boot':o.boot,'original_sha256':original,'actions':{}}
  v=copy.deepcopy(v);v['actions'][action]={'phase':'PENDING'};save(p,v)
  def work():
@@ -58,7 +82,7 @@ def dispatch(o,path,body):
    with o.mutex:
     o.why=word(exc);o.fenced=True;o.front.close();o.relay_mode='CLOSED'
     # PENDING is intentionally retained if a safety write itself fails.
-    failed=copy.deepcopy(v);failed['actions'][action]={'phase':'UNKNOWN','fallback':'remote-restore'}
+    failed=copy.deepcopy(v);failed['actions'][action]={'phase':'UNKNOWN','fallback':'remote-restore','reason':o.why}
     try:save(p,failed)
     except BaseException:pass
  o.worker=threading.Thread(target=work,daemon=True);o.worker.start();return v
@@ -90,7 +114,9 @@ def effect(o,action,p,v):
   if p.get('by')is None:archive=Archive(o.root).append({'identity':p['identity'],'phase':'RESOLVED','evidence':{'kind':'retired-journal-before-rearm','journal':o.journal.doc,'permission':p}})
   else:save(o.root/'journal-before-rearm.json',o.journal.doc);archive='journal-before-rearm.json' # one of them, written over
   new=copy.deepcopy(o.journal.doc);new['boot']=o.boot;new['rearm_identity']=p['identity']
-  if p.get('by')is not None:new.update(run=None,operations={}) # the coordinator goes on with a new run number
+  if p.get('by')is not None:new.update(run=None,operations={},rearm_base=p['original_sha256'],next_run=p['next_run']);new.pop('retired_resolution_sha256',None);new.pop('last_success',None);o.backup_failure=None # the coordinator goes on with this run number
+  if p.get('by')is not None and p['last_success']:new['last_success']=p['last_success']
+  if p.get('by')=='PERSON':aside(o.root/'metadata-retirement.json',o.root,'given-up',8)
   # Durable new-boot linkage precedes enabling any constructor dependency.
   o.journal.persist(new);o.journal.doc=new;o.journal.recovered=False
   with o.relay.lock:
@@ -102,7 +128,12 @@ def effect(o,action,p,v):
   from cold_capture import source_inventory
   if source_inventory(o.source,o.member)!=o.repair_source:raise Refused('original source changed')
   o.release_guard();return o.start(initial=False)
- if action=='verify':return o.effect('verify',p['run'])
+ if action=='verify':
+  proof=o.effect('verify',p['run'])
+  if p.get('by')=='PERSON':
+   from given_up import tidy
+   tidy(o.layout.backup) # after the originals are proved
+  return proof
  if action=='publish':
   if p.get('phase')!='VERIFIED' or set(p.get('verified',{}))!=set(p['boots']):raise Refused('all-owner verification required')
   return o.effect('publish',p['run'])

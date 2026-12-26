@@ -6,6 +6,7 @@ completion authority. Inventory digests bind bytes; they are not that authority.
 import os,stat,hashlib,fcntl,re
 from pathlib import Path
 from owner_wire import Refused,canonical,decode
+from leftover import WRITING,aside
 CAP=262144
 OWNER_FILES={'transfer.lock','transfer.json','cleanup-intent.json','cleanup-result.json','cleanup.lock'}
 CAT_FILES={'catalog-intent.json','catalog-state.json','catalog-locator.json','catalog.lock'}
@@ -29,28 +30,26 @@ def sync(root):
  try:os.fsync(fd)
  finally:os.close(fd)
 def save(path,value):
- """Exact idempotent atomic replacement; recover only own matching temp prefix."""
+ """Atomic replacement. A .tmp that an earlier write left was never published (leftover.py): put aside."""
  path=Path(path)
  if path.is_symlink():raise Refused('metadata destination symlink')
  raw=canonical(value)
  if len(raw)>CAP:raise Refused('metadata record bound')
  tmp=path.with_name(path.name+'.tmp')
- fs=os.statvfs(path.parent)
- if fs.f_bavail*fs.f_frsize<2*CAP or fs.f_favail<4:raise Refused('metadata atomic headroom')
- if tmp.exists() or tmp.is_symlink():
-  previous=read(tmp)
-  if not raw.startswith(previous):raise Refused('different interrupted metadata write')
-  tmp.unlink();sync(path.parent)
- fd=os.open(tmp,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
- try:
-  offset=0
-  while offset<len(raw):
-   n=os.write(fd,raw[offset:])
-   if type(n)is not int or not 0<n<=len(raw)-offset:raise Refused('metadata write progress')
-   offset+=n
-  os.fsync(fd)
- finally:os.close(fd)
- os.replace(tmp,path);sync(path.parent)
+ with WRITING:
+  fs=os.statvfs(path.parent)
+  if fs.f_bavail*fs.f_frsize<2*CAP or fs.f_favail<4:raise Refused('metadata atomic headroom')
+  aside(tmp)
+  fd=os.open(tmp,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
+  try:
+   offset=0
+   while offset<len(raw):
+    n=os.write(fd,raw[offset:])
+    if type(n)is not int or not 0<n<=len(raw)-offset:raise Refused('metadata write progress')
+    offset+=n
+   os.fsync(fd)
+  finally:os.close(fd)
+  os.replace(tmp,path);sync(path.parent)
 def inventory(root,kind):
  root=Path(root)
  if root.is_symlink() or not root.is_dir():raise Refused('metadata run directory')

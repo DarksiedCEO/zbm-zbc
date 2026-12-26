@@ -1,13 +1,70 @@
 {
  "alert_delivery_receipt_id": "rehearsal-receipt",
- "captured_at": "2026-12-28T18:28:28.000000Z",
- "committed_at": "2026-12-28T18:27:25.000000Z",
- "control_authentication": "PASS",
- "control_health": "healthy",
+ "captured_at": "2026-12-28T18:40:52.000000Z",
+ "committed_at": "2026-12-28T18:39:49.000000Z",
  "readback_matches_frozen_plan": true,
+ "seo_capabilities_by_env": [
+  "audit",
+  "fetch",
+  "render",
+  "ai_probe"
+ ],
  "staged_services": [
   "coordinator",
   "observer"
  ],
+ "supervisor_logs": {
+  "compliance": {
+   "deployment_created_at": "2026-12-28T18:24:11.000000Z",
+   "deployment_id": "00000000-0000-4000-8000-000000000048",
+   "lines": [
+    "ZBM_BACKUP {\"boot\": \"29a3e14798aa2363dc0ca5d6cf18f3a0\", \"fenced\": false, \"member\": \"compliance\", \"phase\": \"OPEN\", \"reason\": \"PUBLISH\", \"who\": \"owner\"}"
+   ]
+  },
+  "coordinator": {
+   "deployment_created_at": "2026-12-28T18:39:50.000000Z",
+   "deployment_id": "00000000-0000-4000-8000-000000000051",
+   "lines": [
+    "ZBM_BACKUP {\"member\": null, \"open\": true, \"phase\": \"OPEN\", \"reason\": \"OPENED\", \"run\": \"cold-00000000000000000000000000000000\", \"who\": \"coordinator\"}"
+   ]
+  },
+  "finance": {
+   "deployment_created_at": "2026-12-28T18:29:24.000000Z",
+   "deployment_id": "00000000-0000-4000-8000-000000000049",
+   "lines": [
+    "ZBM_BACKUP {\"boot\": \"eab762a03fd979a04cc4706e6536d382\", \"fenced\": false, \"member\": \"finance\", \"phase\": \"OPEN\", \"reason\": \"PUBLISH\", \"who\": \"owner\"}"
+   ]
+  },
+  "ledger": {
+   "deployment_created_at": "2026-12-28T18:13:45.000000Z",
+   "deployment_id": "00000000-0000-4000-8000-000000000046",
+   "lines": [
+    "ZBM_BACKUP {\"boot\": \"fe14010b4fe83303852f0467c919ef9a\", \"fenced\": false, \"member\": \"ledger\", \"phase\": \"OPEN\", \"reason\": \"PUBLISH\", \"who\": \"owner\"}"
+   ]
+  },
+  "legal": {
+   "deployment_created_at": "2026-12-28T18:18:58.000000Z",
+   "deployment_id": "00000000-0000-4000-8000-000000000047",
+   "lines": [
+    "ZBM_BACKUP {\"boot\": \"a708df92c9e46229e8f1cd50d8b7d172\", \"fenced\": false, \"member\": \"legal\", \"phase\": \"OPEN\", \"reason\": \"PUBLISH\", \"who\": \"owner\"}"
+   ]
+  },
+  "observer": {
+   "deployment_created_at": "2026-12-28T18:39:50.000000Z",
+   "deployment_id": "00000000-0000-4000-8000-000000000052",
+   "lines": [
+    "ZBM_BACKUP {\"expected_due\": 1798542000, \"reason\": \"ARMED\", \"who\": \"observer\"}",
+    "ZBM_BACKUP {\"event\": \"test-0001\", \"primary\": \"ACCEPTED\", \"provider_message_ids\": [\"rehearsal-receipt\", \"rehearsal-second\"], \"reason\": \"ALERT\", \"secondary\": \"ACCEPTED\", \"who\": \"observer\"}"
+   ]
+  },
+  "seo": {
+   "deployment_created_at": "2026-12-28T18:34:37.000000Z",
+   "deployment_id": "00000000-0000-4000-8000-000000000050",
+   "lines": [
+    "ZBM_BACKUP {\"boot\": \"30f50f7fa4fa466a13861ff1f48759cb\", \"fenced\": false, \"member\": \"seo\", \"phase\": \"OPEN\", \"reason\": \"PUBLISH\", \"who\": \"owner\"}"
+   ]
+  }
+ },
+ "through_the_coordinator": 200,
  "unrelated_staged_changes": 0
 }

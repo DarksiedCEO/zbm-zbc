@@ -158,6 +158,7 @@ class NoTestAsksTheCode(unittest.TestCase):
     # Every other use in the suite, by function: here the function IS the subject under test (its answer is compared with
     # literals or with an independently built export). A new use fails until it is added here with its reason.
     SUBJECT = {
+        "test_every_step_that_changes_a_service_has_a_row": "the phases of the plan against a table written by hand",
         "test_the_roles_are_those_whose_start_command_the_phase_stages": "compared with literals (runner2_support.ADMIN_COMMANDS)",
         "test_the_ledgers_rollback_names_every_variable_the_step_sets": "the plan's names, looked for in a text of the runner",
         "test_the_steps_that_change_more_than_variables_deploy_the_staged_change": "which phases change more than variables; the expectation is a literal",

@@ -269,7 +269,8 @@ class TheInstantAPersonTypes(landed.Landed):
         begun = sr.chain_record(sr.open_run(self.run, self.plan)[0].chain, "portal", "UNKNOWN")["at"]
 
         def close(**more):
-            with patch.object(rs, "with_converge_evidence", lambda argv, *a: argv):  # the file as the operator wrote it
+            export = rs.close_export(self.frozen, self.run, "portal", {"committed_at": stamp(when(begun) + dt.timedelta(milliseconds=1))})
+            with patch.object(rs, "with_converge_evidence", lambda argv, *a: [*argv, "--production-export", self.ev(export)]):  # the file as the operator wrote it
                 return refused(self.close, "portal", {**rs.att("portal"), **more})
         for given, code in (({}, "COMMITTED_AT_REQUIRED"), ({"committed_at": "at noon"}, "COMMITTED_AT_NOT_READ"), ({"committed_at": None}, "COMMITTED_AT_NOT_READ"),
                             ({"committed_at": "2026-12-01 10:00:00Z"}, "COMMITTED_AT_NOT_AFTER_THE_BEGIN"), ({"committed_at": "2036-12-01 10:00:00Z"}, "COMMITTED_AT_AFTER_THE_READBACK")):

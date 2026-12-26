@@ -58,8 +58,8 @@ class Control:
    if body!={'kind':'monitor_status'}:raise Refused('fixed observer status')
    with self.store() as s:return {'monitoring':s.monitoring(),'current':s.current()}
   if path=='/submit' and type(body)is dict and body.get('action')=='recovery-locked':
-   if set(body)!={'action','run','identity'}:raise Refused('recovery alert schema')
-   with self.store() as store:return store.recovery_locked(body['run'],body['identity'])
+   if set(body)not in ({'action','run','identity'},{'action','run','identity','member','word'}):raise Refused('recovery alert schema')
+   with self.store() as store:return store.recovery_locked(body['run'],body['identity'],body.get('member'),body.get('word'))
   if path=='/submit' and type(body)is dict and body.get('action')=='archive-full':
    if set(body)!={'action','member','identity'}:raise Refused('archive full alert schema')
    with self.store() as store:return store.archive_full(body['member'],body['identity'])
@@ -71,10 +71,11 @@ class Control:
     if proof.get('due')!=body['due'] or proof.get('run')!=body['run']:raise Refused('repaired response identity')
     from repaired_observer import complete
     return complete(store,proof)
-  if path!='/submit' or type(body)is not dict or set(body)!={'action','due','run'} or body['action'] not in ('started','complete','failed'):
+  if path!='/submit' or type(body)is not dict or set(body)!={'action','due','run'} or body['action'] not in ('started','complete','failed','given-up'):
    raise Refused('fixed observer control')
   action,due,run=body['action'],body['due'],body['run'];valid_due(due);valid_run(run)
   with self.store() as s:
+   if action=='given-up':return s.given_up(due,run)
    if action=='started':
     old=s.current()
     if old is not None and old['due']==due and old['run']==run and old['phase'] in ('DISPATCHED','COMPLETE'):

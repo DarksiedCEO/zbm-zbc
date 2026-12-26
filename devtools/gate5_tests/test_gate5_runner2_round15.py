@@ -630,14 +630,16 @@ class ReceiptReuse(r13.LiveBase):
              "facts": {"readback_deployments": {"ledger": "dep-0000000000000001"}}},
             {"step": "control-activation", "status": "UNKNOWN", "facts": None, "at": dt.datetime.now(U).isoformat()}])
         base = {"staged_services": ["coordinator", "observer"],
-                "unrelated_staged_changes": 0, "readback_matches_frozen_plan": True, "control_health": "healthy",
-                "control_authentication": "PASS", "captured_at": captured_at()}
+                "unrelated_staged_changes": 0, "readback_matches_frozen_plan": True, "through_the_coordinator": 200, "seo_capabilities_by_env": ["audit", "fetch", "render", "ai_probe"],
+                "supervisor_logs": __import__("runner2_support").activation_logs(receipt="receipt-new-0001"), "captured_at": captured_at()}
         with patch.object(sr, "first_due_ahead", lambda run, now: None):
             self.assertEqual(refused(sr.verify, "staged", dict(base, alert_delivery_receipt_id="dep-0000000000000001"),
                                      self.run, self.frozen, step="control-activation", ctx=ctx), "ALERT_RECEIPT_REUSED")
             note, facts = sr.verify_facts("staged", dict(base, alert_delivery_receipt_id="receipt-new-0001"), self.run,
                                           self.frozen, step="control-activation", ctx=ctx)
         self.assertEqual(dt.datetime.fromisoformat(facts.pop("health_read_at")), dt.datetime.fromisoformat(base["captured_at"]))
+        self.assertEqual(set(facts.pop("boots")), {"ledger", "legal", "compliance", "finance", "seo"})
+        self.assertEqual(facts["ids"].pop("deployment"), {n: [r["deployment_id"], r["deployment_created_at"]] for n, r in base["supervisor_logs"].items()})
         self.assertEqual(facts, {"alert_delivery_receipt_id": "receipt-new-0001", "ids": {
             "receipt": {"alert delivery": ["receipt-new-0001", None]}}})
         self.assertIn("not verified by the runner", note)

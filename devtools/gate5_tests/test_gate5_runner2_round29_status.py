@@ -7,9 +7,8 @@ from pathlib import Path
 
 TESTS = Path(__file__).resolve().parent
 sys.path[:0] = [str(TESTS.parents[1] / "deploy/gate5"), str(TESTS)]
-import credential_plan as cp  # noqa: E402
 import honest_operator as h  # noqa: E402
-import sitting_runner as sr  # noqa: E402
+import runner2_support as rs  # noqa: E402
 import test_gate5_runner2_round22b_operator as o22  # noqa: E402
 import test_gate5_runner2_round23b_seven as seven  # noqa: E402
 
@@ -19,21 +18,13 @@ WHERE = {  # by hand: what the close file of each step shows
     "production-branch-repoint": FOUR, "merge": FOUR, "new-resources": FOUR, "closed-configuration": (*FOUR, "coordinator", "observer", "backup-trigger", "legal", "finance", "seo"), "secret-commit": FOUR,
     "ledger-switch": ("ledger",), "routing": FOUR, "owner-limits": ("ledger",), "schedule-activation": ("backup-trigger",), "capacity": (*FOUR, *seven.SEVEN, "client-portal")}
 WITHOUT_SECRETS = ("coordinator", "observer", "backup-trigger")  # at closed-configuration the writer has not run
-WITH_A_HEALTH_CHECK = ("legal", "finance", "seo")
 
 
 def put(step, ev, name, word):
-    ev = copy.deepcopy(ev)
-    if step in ("ledger-switch", "owner-limits"):
-        ev["ledger_deployment_status"] = word
-    elif step == "schedule-activation":
-        ev["trigger_runs"]["deployment_status"] = word
-    elif step in ("new-resources", "closed-configuration", "capacity"):
-        export = ev if step == "new-resources" else ev["converged_export" if step == "closed-configuration" else "end_state_export"]
-        seven.service(export, name)["latestDeployment"]["status"] = word
-    else:
-        ev["services"][name]["deployment_status"] = word
-    return ev
+    """Round 30: the word stands in the export of the close, in its own file or inside the evidence."""
+    ev, export = copy.deepcopy(ev)
+    seven.service(export or (ev if step == "new-resources" else ev["converged_export" if step == "closed-configuration" else "end_state_export"]), name)["latestDeployment"]["status"] = word
+    return ev, export
 
 
 class EveryClose(seven.Base):
@@ -45,19 +36,21 @@ class EveryClose(seven.Base):
             self.assertIsNone(self.begin(step, self.files(step)), step)
             if step in h.CLOSED_BY_BEGIN:
                 continue
-            good = self.close_file(step)
+            good = self.close_file(step), None
+            good = (good[0], self.close_export() if step in rs.TWO_FILES else None)
             for name in WHERE.get(step, ()):
                 for word in (*NEVER, "CRASHED", MOVING[len(asked) % len(MOVING)], "EXPLODED"):
-                    if step == "closed-configuration" and name not in FOUR and word == "CRASHED" or name in WITH_A_HEALTH_CHECK and step == "closed-configuration" and word == "FAILED":
+                    if step == "closed-configuration" and name in WITHOUT_SECRETS and word == "CRASHED":
                         continue  # test_a_role_without_its_secrets_may_have_ended
                     with self.subTest(step=step, service=name, status=word):
-                        got = self.close(step, put(step, good, name, word)) or "PASS"
+                        ev, export = put(step, good, name, word)
+                        got = self.close(step, ev, export=export) or "PASS"
                         want = "DEPLOYMENT_STATUS_NOT_KNOWN:" if word == "EXPLODED" else "SERVICE_NOT_RUNNING_YET:" + name if word in MOVING else "SERVICE_NOT_RUNNING:" + name
                         if name == "compliance":
                             want = ("SERVICE_NOT_RUNNING", "COMPLIANCE_", "DEPLOYMENT_STATUS_NOT_KNOWN:")
                         self.assertTrue(got.startswith(want), got)
                         asked.append((step, name))
-            self.assertIsNone(self.close(step, self.close_file(step, again=True) if step in WHERE else good), step)
+            self.assertIsNone(self.close(step, self.close_file(step, again=True) if step in WHERE else good[0]), step)
         self.assertEqual({s for s, _ in asked}, set(WHERE))
         self.assertEqual(sorted(set(asked)), sorted((s, n) for s, names in WHERE.items() for n in names))
 
@@ -66,34 +59,15 @@ class EveryClose(seven.Base):
         self.up_to(step)
         self.assertIsNone(self.begin(step, self.files(step)))
         ev = self.close_file(step)
-        for name in WITHOUT_SECRETS + WITH_A_HEALTH_CHECK:
-            ev = put(step, ev, name, "CRASHED" if name in WITHOUT_SECRETS else "FAILED")
-            row = seven.service(ev["converged_export"], name)
-            self.assertNotIn("BACKUP_COORD_TOKEN", row["variableNames"])
-        checked = [n for n in WITH_A_HEALTH_CHECK if seven.service(ev["converged_export"], n)["config"]["deploy"].get("healthcheckPath")]
-        got = self.close(step, ev)
-        if checked == list(WITH_A_HEALTH_CHECK):
-            self.assertIsNone(got)
-        else:  # a service without a health check that FAILED never ran
-            self.assertTrue((got or "").startswith("SERVICE_NOT_RUNNING:"), got)
-            for name in set(WITH_A_HEALTH_CHECK) - set(checked):
-                ev = put(step, ev, name, "CRASHED")
-            self.assertIsNone(self.close(step, ev))
+        for name in WITHOUT_SECRETS:
+            ev, _ = put(step, (ev, None), name, "CRASHED")
+            self.assertNotIn("BACKUP_COORD_TOKEN", seven.service(ev["converged_export"], name)["variableNames"])
+        for name in ("legal", "finance", "seo"):  # round 30: measured with the real programs: they run until secret-commit, also those with a health check
+            for word in ("CRASHED", "FAILED"):
+                self.assertEqual(self.close(step, put(step, (ev, None), name, word)[0]), "SERVICE_NOT_RUNNING:%s:%s:REDEPLOY_AND_EXPORT_AGAIN" % (name, word))
+        self.assertIsNone(self.close(step, ev))
         note = self.chain()[-1]["note"]
-        self.assertEqual(note.count("which is no proof that it works: its secrets are not there yet"), 7, note)  # and Compliance, by its own table
-
-    def test_a_role_with_all_its_secrets_must_run(self):
-        self.up_to("closed-configuration")
-        self.assertIsNone(self.begin("closed-configuration", self.files("closed-configuration")))
-        export = self.close_file("closed-configuration")["converged_export"]
-        for name in WITHOUT_SECRETS + WITH_A_HEALTH_CHECK:
-            row = seven.service(export, name)
-            row["latestDeployment"]["status"] = "CRASHED"
-            self.assertIn("no proof that it works", sr.started_as_far_as_it_can(export, name))
-            row["variableNames"] = sorted({*row["variableNames"], *[n for s, n in cp.REQUIRED if s == name]})
-            with self.assertRaises(sr.Refused) as no:
-                sr.started_as_far_as_it_can(export, name)
-            self.assertEqual(str(no.exception), "SERVICE_NOT_RUNNING:%s:CRASHED:REDEPLOY_AND_EXPORT_AGAIN" % name)
+        self.assertEqual(note.count("which is no proof that it works: it cannot run yet"), 4, note)
 
 
 if __name__ == "__main__":

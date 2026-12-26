@@ -123,7 +123,7 @@ class EveryCode(unittest.TestCase):
         self.assertEqual([x for x, n in collections.Counter(x for _, xs in rows for x in xs.split()).items() if n > 1], [])
         for s in [s for s, _ in rows] + [s for _, s in c.HOW_ENDINGS]:
             self.assertTrue(s.isascii() and s.isprintable() and 40 < len(s) < 470, s)
-            self.assertNotRegex(s, r"\b[A-Z]+_[A-Z_]+[A-Z]\b(?<!SEO_KILLED_CAPABILITIES)(?<!LEDGER_LOG_PATH)(?<!LEDGER_SERVICE_URL)(?<!COMMISSIONED_CLOSED)")  # no code word explains a code word
+            self.assertNotRegex(s, r"\b[A-Z]+_[A-Z_]+[A-Z]\b(?<!SEO_KILLED_CAPABILITIES)(?<!LEDGER_LOG_PATH)(?<!LEDGER_SERVICE_URL)(?<!COMMISSIONED_CLOSED)(?<!ZBM_BACKUP)")  # no code word explains a code word
 
     def test_what_stands_before_a_code_is_said_too(self):
         for code, what in (("EVIDENCE_REGISTRY_BUSY", "another run is writing down its evidence just now"), ("OSError", "an error of the disk or the system")):  # what it is about, never its order: that is for a command that did nothing
@@ -175,7 +175,7 @@ class NotFresh(r19f.Files):
                 with self.assertRaises(sr.Refused) as x, patch.object(sr, "open_blockers", lambda n: []):
                     self.call("begin", step, "--evidence", self.ev({**self.guard, "captured_at": rs.captured_at(seconds)}), "--production-export", self.ev(self.export))
                 *first, line = x.exception.more
-                self.assertEqual([list(k) for k in first], [["before_anything_else"]] if step == "compliance-commission" else [])  # round 29: the one-shot is staged there
+                self.assertEqual([list(k) for k in first], [["before_anything_else"]] if step in ("compliance-commission", "secret-commit") else [])  # something is staged there (rounds 29, 30)
                 self.assertEqual((str(x.exception), line["too_old"], line["that_is"]), ("GUARD_NOT_FRESH", "the guard", that_is))
                 self.assertTrue(line["it_may_be"].startswith("at most 30 minutes old, and read after the last record of this run ("), line)
                 self.assertEqual(set(line), {"too_old", "read_at", "that_is", "it_may_be", "how"})

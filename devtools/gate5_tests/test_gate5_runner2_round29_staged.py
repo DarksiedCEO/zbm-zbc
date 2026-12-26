@@ -71,7 +71,7 @@ class NoDeployWhileTheOneShotIsStaged(pr.Base):
                     with patch.object(sr, "_begin", refuse), patch.object(sr, "Command", NoFrame), self.assertRaises(sr.Refused) as no:
                         sr.begin(None, step, None)
                     lines = said(no.exception)
-                    if step == STEP and not code.startswith(tuple(sr.LANDED.values())):
+                    if step == STEP and not code.startswith(("STEP_ALREADY_BEGUN_NO_RETRY", *sr.LANDED.values())):  # begun: round 30
                         self.held_back(lines, code)
                         deploys += bool(DEPLOY.search(json.dumps(lines[1:])))
                     else:

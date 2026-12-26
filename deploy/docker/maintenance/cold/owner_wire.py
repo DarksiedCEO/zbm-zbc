@@ -15,6 +15,7 @@ def decode(raw):
  try:return json.loads(raw,object_pairs_hook=pairs)
  except (ValueError,UnicodeError):raise Refused('invalid JSON') from None
 def mac(key,kind,nonce,body):return hmac.new(key.encode(),kind.encode()+b'\0'+nonce.encode()+b'\0'+body,hashlib.sha256).hexdigest()
+PATHS=('/status','/submit','/repair','/repair-status','/relay-bind','/rearm','/rearm-status','/rearm-check','/rearm-close')
 def keycheck(key):
  if not isinstance(key,str) or len(key)!=64 or any(c not in '0123456789abcdef' for c in key):raise Refused('coordination token shape')
 def envelope(member,boot,run,action,operation):
@@ -26,7 +27,7 @@ class Client:
   if member not in (*MEMBERS,'coordinator','observer') or host not in ('127.0.0.1',member+'.railway.internal') or type(port)is not int or not 1024<=port<=32767:raise Refused('fixed target')
   self.member,self.host,self.port,self.key=member,host,port,key
  def call(self,path,body):
-  if path not in ('/status','/submit','/repair','/repair-status','/relay-bind','/rearm','/rearm-status','/rearm-close'):raise Refused('fixed control path')
+  if path not in PATHS:raise Refused('fixed control path')
   raw=canonical(body)
   if len(raw)>MAX_REQUEST:raise Refused('request size')
   nonce=secrets.token_hex(16);c=http.client.HTTPConnection(self.host,self.port,timeout=3)
@@ -71,7 +72,7 @@ class Handler(BaseHTTPRequestHandler):
  def do_POST(self):
   nonce=self.headers.get('X-Nonce','');status=200
   try:
-   if self.path not in ('/submit','/status','/repair','/repair-status','/relay-bind','/rearm','/rearm-status','/rearm-close') or len(nonce)!=32 or any(c not in '0123456789abcdef' for c in nonce):raise Refused('envelope')
+   if self.path not in PATHS or len(nonce)!=32 or any(c not in '0123456789abcdef' for c in nonce):raise Refused('envelope')
    ns=self.headers.get_all('Content-Length',[])
    if len(ns)!=1 or self.headers.get('Transfer-Encoding') or len(self.headers.get_all('X-MAC',[]))!=1:raise Refused('framing')
    n=int(ns[0])

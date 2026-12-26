@@ -70,8 +70,8 @@ class Known(o22.Sitting):
         before = self.state()
         for v in own[:-1]:
             role = None if v.lower() in recorded else planned.get(v.lower())
-            self.assertEqual(self.close(CONTROL, {**ev, "alert_delivery_receipt_id": v}), REUSED if role is None else "ID_IS_A_%s_ID:receipt:alert delivery" % role, v)
-        self.assertEqual((self.close(CONTROL, {**ev, "alert_delivery_receipt_id": own[-1]}), self.state()), ("ALERT_RECEIPT_INVALID", before))
+            self.assertEqual(self.close(CONTROL, rs.with_receipt(ev, v)), REUSED if role is None else "ID_IS_A_%s_ID:receipt:alert delivery" % role, v)
+        self.assertEqual((self.close(CONTROL, rs.with_receipt(ev, own[-1])), self.state()), ("ALERT_RECEIPT_INVALID", before))
         self.assertIsNone(self.close(CONTROL, ev))
         record = self.chain()[-1]
         self.assertEqual(record["facts"]["alert_delivery_receipt_id"], ev["alert_delivery_receipt_id"])
@@ -88,14 +88,14 @@ class Known(o22.Sitting):
                  *[x[:8] for x in heads], "head_" + heads[2][:8]]
         before = self.state()
         for v in wrong:
-            self.assertEqual(self.close(CONTROL, {**ev, "alert_delivery_receipt_id": v}), REUSED, v)
+            self.assertEqual(self.close(CONTROL, rs.with_receipt(ev, v)), REUSED, v)
         self.assertEqual(self.state(), before)
         known = h.sr.known_values(h.sr.open_run(self.run, self.plan)[0], self.frozen)
         places = {m[k:k + 8] for m in known if re.fullmatch("[0-9a-f-]{32,}", m) for k in range(len(m) - 7)}
         self.assertLess(len(places), 45000)  # of 16 ** 8: 1 in 95,000
         for honest in ("49a3999c-0ce1-4ea6-ab68-afcd6dc2e794", "re_9f8Kq2LmZx7Vb", "<20261224.101112.abc@mail.example.com>"[1:-1], "msg_2Zq9XwTt0Yb1", "delivered-2026-12-24T10:11:12Z"):
             self.assertIsNone(h.sr.copied_from(honest, known), honest)
-        self.assertIsNone(self.close(CONTROL, {**ev, "alert_delivery_receipt_id": "49a3999c-0ce1-4ea6-ab68-afcd6dc2e794"}))
+        self.assertIsNone(self.close(CONTROL, rs.with_receipt(ev, "49a3999c-0ce1-4ea6-ab68-afcd6dc2e794")))
 
 
 if __name__ == "__main__":

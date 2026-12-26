@@ -394,7 +394,7 @@ class RepointEvidence(Base):
         def rows(new=()):
             ids = {**running(self.frozen), **{s: [deployment_id(), captured_at(15)] for s in new}}
             return {s: {"source_repo": "DarksiedCEO/zbm-zbc", "source_branch": "production", "deployment_commit": full,
-                        "image_sha256": IMAGES[s], "deployment_id": ids[s][0], "deployment_created_at": ids[s][1], "deployment_status": "SUCCESS",
+                        "image_sha256": IMAGES[s], "deployment_id": ids[s][0], "deployment_created_at": ids[s][1],
                         "captured_at": captured_at()} for s in FOUR}
         svc = rows()
         from runner2_support import merge_evidence
@@ -544,12 +544,12 @@ class ComplianceGuards(Base):
         text = json.dumps(sr.BY_NAME["baseline"]["actions"])
         for f in K.sitting_runner.IMAGE_SOURCE_FILES:
             self.assertIn(f, text)
-        # Round 6b: every file the Compliance Dockerfile copies (126 at f5fa44b6), the commission script included.
+        # Round 6b: every file the Compliance Dockerfile copies (126 at f5fa44b6, seven new ones of option B), the commission script included.
         for f in ("services/compliance-py/Dockerfile", "deploy/docker/zbm-entrypoint.sh",
                   "deploy/gate5/compliance_commission.py"):
             self.assertIn(f, K.sitting_runner.IMAGE_SOURCE_FILES)
         self.assertIn("services/compliance-py/src", K.sitting_runner.IMAGE_SOURCE_DIRS)
-        self.assertEqual(len(sr.image_source_files()), 126)
+        self.assertEqual(len(sr.image_source_files()), 133)
 
 
 # ---------------------------------------------------------------- 4. IaC and docs

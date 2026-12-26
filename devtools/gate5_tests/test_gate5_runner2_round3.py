@@ -50,14 +50,12 @@ from table_pins import K  # noqa: E402
 
 R3 = hasattr(sr, "KEYSTORE")  # round-3 runner present
 ORDER = [s["name"] for s in K.sitting_runner.STEPS]
-OWNER_OK = {"native_health": "healthy", "control_authentication": "PASS"}
-CONTROL_OK = {"control_health": "healthy", "control_authentication": "PASS",
-              "alert_delivery_receipt_id": "receipt-synthetic-0001"}
+CONTROL_OK = {"through_the_coordinator": 200, "seo_capabilities_by_env": ["audit", "fetch", "render", "ai_probe"], "alert_delivery_receipt_id": "receipt-synthetic-0001"}
 
 
 def fresh(ev):
     """Round 10 (B7): owner (not seo) and control health readbacks carry a fresh captured_at."""
-    return {**ev, "captured_at": __import__("runner2_support").captured_at()} if hasattr(sr, "health_fresh") else ev
+    return {**ev, "captured_at": __import__("runner2_support").captured_at()} if "supervisor_logs" in ev else ev
 
 
 def before(name):
@@ -294,29 +292,28 @@ class ActivationHealthEvidence(Base):
         with self.assertRaises(sr.Refused):
             self.close("owner-activation:ledger", bare)
         with self.assertRaises(sr.Refused):
-            self.close("owner-activation:ledger", fresh({**bare, **OWNER_OK, "native_health": "degraded"}))
+            self.close("owner-activation:ledger", fresh({**bare, "supervisor_logs": __import__("runner2_support").activation_logs("legal")}))
         self.assertEqual(self.status_of("owner-activation:ledger"), "UNKNOWN")
-        self.assertEqual(self.close("owner-activation:ledger", fresh({**bare, **OWNER_OK})), 0)
+        self.assertEqual(self.close("owner-activation:ledger", fresh({**bare, "supervisor_logs": __import__("runner2_support").activation_logs("ledger")})), 0)
 
     def test_seo_activation_needs_health_and_auth(self):
         """R3-Q2 (Andre, 2026-12-20 19:07 PT): seo too."""
         self.begin_open("owner-activation:seo")
-        bare = {"staged_services": ["seo"], "unrelated_staged_changes": 0, "readback_matches_frozen_plan": True, "captured_at": __import__("runner2_support").captured_at(),
-                "seo_capabilities_by_env": ["audit", "fetch", "render", "ai_probe"]}
-        for bad in (bare, fresh({**bare, **OWNER_OK, "control_authentication": "FAIL"})):
+        bare = {"staged_services": ["seo"], "unrelated_staged_changes": 0, "readback_matches_frozen_plan": True, "captured_at": __import__("runner2_support").captured_at()}
+        for bad in (bare, fresh({**bare, "supervisor_logs": __import__("runner2_support").activation_logs("ledger")})):
             with self.subTest(bad=sorted(bad)), self.assertRaises(sr.Refused):
                 self.close("owner-activation:seo", bad)
         self.assertEqual(self.status_of("owner-activation:seo"), "UNKNOWN")
-        self.assertEqual(self.close("owner-activation:seo", fresh({**bare, **OWNER_OK})), 0)  # R10-Q2
+        self.assertEqual(self.close("owner-activation:seo", fresh({**bare, "supervisor_logs": __import__("runner2_support").activation_logs("seo")})), 0)  # R10-Q2
 
     def test_control_activation_needs_alert_receipt(self):
         self.begin_open("control-activation")
-        bare = staged("control-activation")
-        for bad in (bare, fresh({**bare, **CONTROL_OK, "alert_delivery_receipt_id": ""}),
-                    fresh({**bare, **CONTROL_OK, "control_authentication": "FAIL"})):
+        bare, good = staged("control-activation"), {**CONTROL_OK, "supervisor_logs": __import__("runner2_support").activation_logs(due=first_due())}
+        for bad in (bare, fresh({**bare, **good, "alert_delivery_receipt_id": ""}),
+                    fresh({**bare, **good, "through_the_coordinator": 503})):
             with self.subTest(bad=sorted(bad)), self.assertRaises(sr.Refused):
                 self.close("control-activation", bad)
-        self.assertEqual(self.close("control-activation", fresh({**bare, **CONTROL_OK})), 0)
+        self.assertEqual(self.close("control-activation", fresh({**bare, **good})), 0)
 
 
 class StatusExitCode(Base):

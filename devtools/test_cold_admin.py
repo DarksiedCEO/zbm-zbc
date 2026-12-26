@@ -36,6 +36,24 @@ class Config(unittest.TestCase):
    with self.assertRaises(Refused):configuration(env,['repair',command])
   for key in ('BACKUP_RESTIC_PASSWORD','BACKUP_B2_KEY_ID','BACKUP_B2_APPLICATION_KEY','BACKUP_RESEND_API_KEY'):
    with self.assertRaises(Refused):configuration(dict(env,**{key:'not-needed'}),['repair','inspect'])
+ def test_the_commands_that_a_person_types_inside_a_container(self):
+  """R30-NEM-6: beside the provider keys of the coordinator or the observer. Only the token is taken."""
+  env={'BACKUP_LAUNCH_ENABLED':'1','BACKUP_COORD_TOKEN':'a'*64,**{k:'not-needed' for k in ('BACKUP_RESTIC_PASSWORD','BACKUP_B2_KEY_ID','BACKUP_B2_APPLICATION_KEY','BACKUP_RESEND_API_KEY')}}
+  self.assertEqual(configuration(env,['repair','reopen']),{'role':'repair','token':'a'*64,'command':'reopen'})
+  self.assertEqual(configuration(env,['test-alert','3']),{'role':'test-alert','token':'a'*64,'number':3})
+ def test_the_trigger_waits_for_a_business_that_opens_again(self):
+  from unittest.mock import patch,Mock
+  import admin_entrypoint
+  from owner_wire import Refused as Told
+  env={'BACKUP_LAUNCH_ENABLED':'1','BACKUP_COORD_TOKEN':'a'*64};status={'observer':{'monitoring':{'expected_due':1}}}
+  for answers,times,ends in (([status,{}],0,0),([status,Told('no'),status,Told('no'),status,{}],2,0),([Told('no')]*99,41,None)):
+   client=Mock();client.call.side_effect=answers;clock=[0.0];slept=[]
+   def sleep(s,clock=clock,slept=slept):clock[0]+=s;slept.append(s)
+   with patch('owner_wire.Client',return_value=client),patch.object(admin_entrypoint,'time',Mock(time=lambda:100,monotonic=lambda clock=clock:clock[0],sleep=sleep)):
+    if ends is None:
+     with self.assertRaises(Told):admin_entrypoint.main(env,['trigger'])
+    else:self.assertEqual(admin_entrypoint.main(env,['trigger']),ends)
+   self.assertEqual(len(slept),times)
  def test_repair_calls_only_fixed_private_coordinator(self):
   from unittest.mock import patch,Mock
   import io

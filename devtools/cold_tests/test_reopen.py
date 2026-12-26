@@ -21,6 +21,7 @@ import owner
 import owner_rearm
 import owner_wire
 import repair_cli
+from child_log import ChildLog
 from dependency_relay import Authority
 from owner_wire import MEMBERS, Refused
 
@@ -45,7 +46,7 @@ class Folder(unittest.TestCase):
 
     def owner(self, doc=None, recovered=False, **more):
         o = NS(root=self.d, member="seo", boot=BOOT, token="c" * 64, mutex=threading.RLock(), worker=None, repairs=NS(worker=None, records={}), scheduler_control=None, fenced=False, phase="OPEN", child=NS(pid=7),
-               guard=None, relay=Authority("c" * 64, "seo", BOOT, lambda: True, None), relay_mode="NORMAL", stopped_inventory={"x": 1}, said=[], why="", source=self.d / "seo")
+               guard=None, relay=Authority("c" * 64, "seo", BOOT, lambda: True, None), relay_mode="NORMAL", stopped_inventory={"x": 1}, said=[], why="", source=self.d / "seo", layout=NS(backup=self.d / "backup"))
         o.journal = NS(doc=doc or opened(), recovered=recovered, path=self.d / "owner-state.json", temp=self.d / "owner-state.tmp")
         o.journal.persist = lambda new: o.journal.path.write_bytes(owner_wire.canonical(new))
         o.journal.persist(o.journal.doc)
@@ -148,7 +149,7 @@ class TheNote(Folder):
 
 class AnOwnerInARearm(Folder):
     def permit(self, by="ITSELF", **more):
-        return {"schema": "reopen-v1", "by": by, "identity": "7" * 64, "phase": "LOCKED", "run": RUN, "old_boots": dict.fromkeys(MEMBERS, BOOT), "earlier_boots": {}, "boots": {**dict.fromkeys(MEMBERS, BOOT), "seo": NEXT}, "last_success": None, **more}
+        return {"schema": "reopen-v1", "by": by, "identity": "7" * 64, "phase": "LOCKED", "run": RUN, "old_boots": dict.fromkeys(MEMBERS, BOOT), "original_sha256": "b" * 64, "known_successes": [None], "ended": False, "next_run": "cold-" + "6" * 32, "boots": {**dict.fromkeys(MEMBERS, BOOT), "seo": NEXT}, "last_success": None, **more}
 
     def test_itself_needs_the_note_a_person_does_not(self):
         def ask(o, by):
@@ -188,6 +189,22 @@ class AnOwnerInARearm(Folder):
                     self.assertEqual(owner_rearm.load(o)["identity"], "7" * 64)
                     with self.assertRaises(Refused):  # and never a later stage first
                         owner_rearm.dispatch(self.owner(), "/rearm", {**body, "identity": "8" * 64, "action": "start"})
+
+    def test_a_thread_that_has_not_quite_ended_is_waited_for(self):
+        o = self.owner()
+        o.journal.doc["rearm_base"] = "b" * 64
+        body = {"member": "seo", "boot": BOOT, "identity": "7" * 64, "action": "close"}
+        (self.d / "idle-rearm.json").write_bytes(owner_wire.canonical({"identity": "7" * 64, "boot": BOOT, "actions": {"close": {"phase": "DONE"}}}))
+        permit = {**self.permit(), "boots": dict.fromkeys(MEMBERS, BOOT)}
+        for phase, refused in (("DONE", False), ("PENDING", True)):
+            (self.d / "idle-rearm.json").write_bytes(owner_wire.canonical({"identity": "7" * 64, "boot": BOOT, "actions": {"close": {"phase": phase}}}))
+            ends = threading.Event()
+            o.worker = threading.Thread(target=ends.wait, args=(0.3,))
+            o.worker.start()
+            with patch.object(owner_rearm, "permission", lambda o, i: permit), self.assertRaisesRegex(Refused, "owner active") if refused else contextlib.nullcontext():
+                owner_rearm.dispatch(o, "/rearm", body)
+            ends.set()
+            o.worker.join()
 
     def test_a_strange_process_beside_the_supervisor(self):
         """An earlier application could still run in this container: only the supervisor's own processes may be there."""
@@ -234,7 +251,7 @@ class AnOwnerInARearm(Folder):
 
 class TheCommand(unittest.TestCase):
     def test_another_reopening_is_not_taken_for_this_one(self):
-        said = iter([{"number": 1}, {"phase": "STARTING"}, {"number": 3, "active": False, "last": {"number": 3, "phase": "DONE"}}])
+        said = iter([{"number": 1, "end_backup_first": None}, {"phase": "STARTING"}, {"number": 3, "active": False, "last": {"number": 3, "phase": "DONE"}}])
         with self.assertRaisesRegex(Refused, "another reopening came first"):
             repair_cli.operator_reopen(NS(call=lambda *a: next(said)))
 
@@ -248,8 +265,9 @@ class TheStop(Folder):
         o = object.__new__(owner.Owner)
         o._phase, o.member, o.boot, o.mutex, o.source, o.guard, o.scheduler_control, o.relay_mode, o.child_nonce, o.epoch = "CLOSED", "seo", BOOT, threading.RLock(), self.d / "seo", None, None, "DRAIN", "", ""
         o.journal, o.relay = NS(recovered=False), Authority("c" * 64, "seo", BOOT, lambda: True, None)
-        o.log = self.d / "child.log"
-        o.log_handle = o.log.open("w+b")
+        o.log = ChildLog(self.d / "child-1.log")
+        self.addCleanup(o.log.close)
+        o.log.started()
         o.child = subprocess.Popen([sys.executable, "-c", "import signal,sys;signal.signal(15,lambda *a:sys.exit(143));print(1,flush=True);signal.pause()"], stdout=subprocess.PIPE, start_new_session=True)
         self.addCleanup(o.child.stdout.close)
         o.child.stdout.readline()
@@ -279,9 +297,9 @@ class TheStop(Folder):
 
 
 class WhoMayBeTaken(unittest.TestCase):
-    def take(self, doc, by, boots=(BOOT,), success=None):
+    def take(self, doc, by, boots=(BOOT,), success=None, base="b" * 64, ended=False):
         try:
-            idle_rearm.eligible_open(doc, "seo", set(boots), success, by)
+            idle_rearm.eligible_open(doc, "seo", set(boots), success, by, base, None, ended)
             return True
         except Refused:
             return False
@@ -290,11 +308,14 @@ class WhoMayBeTaken(unittest.TestCase):
         pending = opened(publish={"run": RUN, "action": "publish", "phase": "PENDING"})
         sealed = opened(seal={"run": RUN, "action": "seal", "phase": "DONE"})
         for doc, itself, person in ((opened(), True, True), ({**opened(), "run": None, "operations": {}}, True, True), (pending, False, True), (sealed, False, False), ({**opened(), "boot": NEXT}, False, False),
-                                    ({**opened(), "member": "legal"}, False, False), ({**opened(), "last_success": SUCCESS}, False, False), ({**opened(), "last_recovery": {"proof": {}}}, False, False),
-                                    ({**opened(), "retired_resolution_sha256": {"x": 1}}, False, False)):
+                                    ({**opened(), "member": "legal"}, False, False), ({**opened(), "last_success": SUCCESS}, False, False), ({**opened(), "last_recovery": {"proof": {}}}, False, True), ({**opened(), "last_recovery": {"proof": {"run": RUN}}}, False, False),
+                                    ({**opened(), "retired_resolution_sha256": {"x": 1}}, False, True)):
             self.assertEqual((self.take(doc, "ITSELF"), self.take(doc, "PERSON")), (itself, person), doc)
         self.assertTrue(self.take({**opened(), "last_success": SUCCESS}, "ITSELF", success=SUCCESS))
+        self.assertEqual((self.take(sealed, "PERSON", ended=True), self.take(sealed, "ITSELF", ended=True)), (True, False))  # the backup was ended by a person
         self.assertTrue(self.take({**opened(), "boot": NEXT}, "PERSON", boots=(BOOT, NEXT)))
+        for by in ("ITSELF", "PERSON"):  # a reopening that broke off wrote its base into the file: of this run.json, or of another one
+            self.assertEqual((self.take({**opened(), "boot": NEXT, "rearm_base": "b" * 64}, by), self.take({**opened(), "boot": NEXT, "rearm_base": "a" * 64}, by)), (True, False))
 
     def run_doc(self, **more):
         receipts = {"%s:seo:%s:1" % (RUN, a): {"phase": "DONE", "body": {"action": a}} for a in ("start", "verify", "publish")}
@@ -302,22 +323,30 @@ class WhoMayBeTaken(unittest.TestCase):
 
     def test_runs(self):
         new = {**dict.fromkeys(MEMBERS, BOOT), "seo": NEXT}
-        used, unused = idle_rearm.intent_open(self.run_doc(), new, "ITSELF", 1, {}), idle_rearm.intent_open(self.run_doc(receipts={}), new, "ITSELF", 1, {})
+        used, unused = idle_rearm.intent_open(self.run_doc(), new, "ITSELF", 1), idle_rearm.intent_open(self.run_doc(receipts={}), new, "ITSELF", 1)
         self.assertNotEqual(used["next_run"], RUN)
         self.assertRegex(used["next_run"], "^cold-[0-9a-f]{32}$")
         self.assertEqual(unused["next_run"], RUN)
-        self.assertNotEqual(used["identity"], idle_rearm.intent_open(self.run_doc(), new, "ITSELF", 2, {})["identity"])
+        self.assertNotEqual(used["identity"], idle_rearm.intent_open(self.run_doc(), new, "ITSELF", 2)["identity"])
         broken = self.run_doc(phase="PUBLISHING")
         broken["receipts"][RUN + ":seo:publish:1"]["phase"] = "PENDING"
-        idle_rearm.intent_open(broken, new, "PERSON", 1, {})
-        idle_rearm.intent_open(self.run_doc(), self.run_doc()["boots"], "PERSON", 1, {})
+        idle_rearm.intent_open(broken, new, "PERSON", 1)
+        idle_rearm.intent_open(self.run_doc(), self.run_doc()["boots"], "PERSON", 1)
         sealed = self.run_doc()
         sealed["receipts"][RUN + ":seo:seal:1"] = {"phase": "DONE", "body": {"action": "seal"}}
-        for doc, boots, by in ((broken, new, "ITSELF"), (self.run_doc(phase="PUBLISHING"), new, "ITSELF"), (self.run_doc(), self.run_doc()["boots"], "ITSELF"), *((x, new, by) for by in ("ITSELF", "PERSON") for x in (
+        for doc, boots, by in ((broken, new, "ITSELF"), (self.run_doc(phase="PUBLISHING"), new, "ITSELF"), (self.run_doc(), self.run_doc()["boots"], "ITSELF"), *((x, new, "ITSELF") for x in (
                 sealed, self.run_doc(phase="CLOSING"), self.run_doc(phase="FAILED"), self.run_doc(seals={"seo": 1}), self.run_doc(barrier={}), self.run_doc(schedule={"due": 1}), self.run_doc(trigger_failure={}), self.run_doc(alert={}),
                 self.run_doc(repair_rpc={})))):
             with self.assertRaises(Refused):
-                idle_rearm.intent_open(doc, boots, by, 1, {})
+                idle_rearm.intent_open(doc, boots, by, 1)
+            if doc["seals"] or doc is sealed:
+                with self.assertRaisesRegex(Refused, "repair end-backup comes first"):
+                    idle_rearm.intent_open(doc, boots, "PERSON", 1)
+                doc = {**doc, "ended": {"run": RUN}}
+            self.assertNotEqual(idle_rearm.intent_open(doc, boots, "PERSON", 1)["next_run"], RUN) if doc != self.run_doc() else None  # a person gives that run up
+        for phase in ("INITIALIZING", "RECOVERY_RECONCILED_CLOSED", "RECOVERY_READY_TO_PUBLISH", "FINISHED_CLOSED"):
+            with self.assertRaises(Refused):
+                idle_rearm.intent_open(self.run_doc(phase=phase), new, "PERSON", 1)
 
 
 class TheCoordinator(Folder):
@@ -326,7 +355,8 @@ class TheCoordinator(Folder):
         c.front.open, c.front.close = lambda: setattr(c.front, "opened", True), lambda: setattr(c.front, "opened", False)
         c.doc = doc or WhoMayBeTaken().run_doc()
         c.update = lambda **kw: c.doc.update(kw)
-        c.tell = c.said.append
+        c.save, c.catalog, c.completion = lambda doc: None, NS(proof=1), NS(published=1)
+        c.tell = lambda reason, member=None, **more: c.said.append(reason)
         c.observer = NS(call=lambda *a: {"monitoring": {"state": "ARMED", "expected_due": 200}, "current": None})
         c.states = {m: {"member": m, "boot": BOOT, "run": RUN, "last_success": c.doc.get("last_success"), "phase": "OPEN", "in_doubt": False, "left_in_order": False, "fenced": False, "child_pid": 7} for m in MEMBERS}
         c.states["seo"].update(boot=NEXT, phase="RECOVERY_REQUIRED", left_in_order=True, child_pid=None)
@@ -336,6 +366,8 @@ class TheCoordinator(Folder):
 
         def client(m):
             def call(path, body):
+                if path == "/rearm-check":
+                    return {"member": m, "boot": body["boot"], "ready": True}
                 if path == "/rearm-close":
                     c.fenced.append(m)
                     return {}
@@ -370,7 +402,7 @@ class TheCoordinator(Folder):
 
     def test_who_opens_what(self):
         for change, itself, person in (({}, True, True), ({"seo": {"left_in_order": False}}, False, True), ({"seo": {"in_doubt": True}}, False, False), ({"ledger": {"in_doubt": True}}, False, False),
-                                       ({"ledger": {"phase": "CLOSED"}}, False, True), ({"ledger": {"phase": "SEALED_LOCKED"}}, False, False), ({"ledger": {"phase": "OPEN_REPAIRED"}}, False, False), ({"ledger": {"child_pid": None}}, False, True),
+                                       ({"ledger": {"phase": "CLOSED"}}, False, True), ({"ledger": {"phase": "SEALED_LOCKED"}}, False, True), ({"ledger": {"phase": "OPEN_REPAIRED"}}, False, True), ({"ledger": {"child_pid": None}}, False, True),
                                        ({"ledger": {"run": "cold-" + "9" * 32}}, False, False), ({"ledger": {"last_success": SUCCESS}}, False, False), ({"ledger": {"member": "seo"}}, False, False)):
             for by, want in (("ITSELF", itself), ("PERSON", person)):
                 with self.subTest(change, by=by):
@@ -385,13 +417,27 @@ class TheCoordinator(Folder):
                             self.assertFalse((self.d / "idle-rearm.json").exists(), "nothing was begun")
                     self.assertEqual(got, want)
 
-    def test_the_observer_must_know_of_no_backup_under_way(self):
-        for seen in ({"monitoring": {"state": "UNARMED", "expected_due": 1}, "current": None}, {"monitoring": {"state": "ARMED", "expected_due": 1}, "current": {"phase": "DISPATCHED"}}):
-            c = self.make()
-            c.observer = NS(call=lambda *a, seen=seen: seen)
-            with self.stage(c), self.assertRaises(Refused):
-                rearm.run(c, "PERSON")
-            self.assertTrue(c.front.opened)
+    def test_the_observer_first(self):
+        """Not armed: nobody opens. A backup that it still waits for: a person gives that up, and it is told so; nobody else does."""
+        for phase, itself, person in (("DISPATCHED", "observer next due not established", "OPENED"), ("GIVEN_UP", "OPENED", "OPENED"), ("UNARMED", "observer next due not established", "observer next due not established")):
+            for by, want in (("ITSELF", itself), ("PERSON", person)):
+                (self.d / "idle-rearm.json").unlink(missing_ok=True)
+                c, told = self.make(), []
+                seen = {"monitoring": {"state": "UNARMED" if phase == "UNARMED" else "ARMED", "expected_due": 1}, "current": None if phase == "UNARMED" else {"phase": phase, "due": 1, "run": RUN}}
+
+                def call(path, body, seen=seen, told=told):
+                    if path == "/submit":
+                        told.append(body)
+                        seen["current"]["phase"] = "GIVEN_UP"
+                    return copy.deepcopy(seen)
+                c.observer = NS(call=call)
+                with self.stage(c):
+                    try:
+                        rearm.run(c, by)
+                        got = "OPENED"
+                    except Refused as exc:
+                        got = str(exc)
+                self.assertEqual((got, told), (want, [{"action": "given-up", "due": 1, "run": RUN}] if (phase, by) == ("DISPATCHED", "PERSON") else []))
 
     def test_a_reopening_that_breaks_needs_a_person(self):
         for fails, fenced in ((("legal", "lock"), []), (("legal", "start"), []), (("legal", "publish"), list(MEMBERS))):
@@ -405,7 +451,7 @@ class TheCoordinator(Folder):
                     rearm.run(c, "ITSELF")
                 with self.stage(c):
                     v = rearm.run(c, "PERSON")
-                self.assertEqual((v["phase"], v["number"], v["earlier_boots"]["seo"], c.front.opened), ("DONE", 2, NEXT, True))
+                self.assertEqual((v["phase"], v["number"], c.front.opened), ("DONE", 2, True))
 
     def test_the_old_command_stays_what_it_was(self):
         c = self.make()
@@ -415,7 +461,7 @@ class TheCoordinator(Folder):
     def test_a_command_names_the_one_it_saw(self):
         c = self.make()
         with self.stage(c):
-            self.assertEqual(rearm.control_reopen(c, "/repair-status", {"command": "reopen"}), {"number": 0, "active": False, "last": None})
+            self.assertEqual(rearm.control_reopen(c, "/repair-status", {"command": "reopen"}), {"number": 0, "active": False, "end_backup_first": None, "why": None, "last": None})
             rearm.control_reopen(c, "/repair", {"command": "reopen", "after": 0})
             c.repair_worker.join(5)
             self.assertEqual((c.said, c.normal_active, rearm.control_reopen(c, "/repair-status", {"command": "reopen"})["last"]["phase"]), (["REOPEN_BY_PERSON", "OPENED"], False, "DONE"))
@@ -459,7 +505,7 @@ class ThePerson(unittest.TestCase):
         return NS(call=call), calls
 
     def state(self, number, phase, active=False):
-        return {"number": number, "active": active, "last": {"number": number, "phase": phase}}
+        return {"number": number, "active": active, "end_backup_first": None, "why": None, "last": {"number": number, "phase": phase}}
 
     def test_one_submit_whatever_is_lost(self):
         for lost in (None, "control outcome unavailable"):

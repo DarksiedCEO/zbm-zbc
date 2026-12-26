@@ -23,11 +23,7 @@ TODAY = {
     "seo": ["LEDGER_SERVICE_TOKEN", "LEDGER_SERVICE_URL", "PORT", "RAILWAY_RUN_UID", "SEO_ANDRE_APPROVAL_TOKEN", "SEO_BIND_ADDR", "SEO_CALLER_TOKENS", "SEO_DATA_DIR", "SEO_FINANCE_CALLER_TOKEN", "SEO_FINANCE_TOKEN",
             "SEO_FINANCE_URL", "SEO_KILLED_CAPABILITIES", "SEO_LOG_HASH_KEY", "SEO_SERVICE_TOKEN"]}
 OWNERS = ("ledger", "legal", "compliance", "finance", "seo")
-HEALTH, FIRST = "native health is asked, and no application answers: 503", "coordinator must run first, and it cannot"
-KNOWN = sorted([  # what is wrong today; each needs a decision (r30/ACTIVATION.md)
-    *[["owner-activation:" + n, what] for n in OWNERS for what in (HEALTH, FIRST)],
-    ["control-activation", "the coordinator does not open the five: ledger Refused"],
-    *[["owner-limits", n + " does not run"] for n in ("legal", "finance")]])
+KNOWN = [["control-activation", "the coordinator does not open the five: ledger Refused"]]  # what is wrong today: it needs a decision (r30/TEXTS-B.md, part 1)
 
 
 class RealPrograms(unittest.TestCase):
@@ -64,7 +60,7 @@ class RealPrograms(unittest.TestCase):
         self.assertEqual(self.of("control-activation"), {
             "a second try while the Ledger is fenced": [2, "OWNER_FENCED_DEPLOY_IT_AGAIN_FIRST"], "opened after the Ledger and the coordinator were deployed again": True, "the coordinator says": "OPENED",
             "the stores kept every file": True, "health": dict.fromkeys(OWNERS, 200), "each owner says": dict.fromkeys(OWNERS, "PUBLISH"), "the coordinator's own health": True,
-            "D16": [200, ["audit", "fetch", "render", "ai_probe"]], "observer": "ARMED", "test alert": [3, "UNKNOWN"]})
+            "D16": [200, ["audit", "fetch", "render", "ai_probe"]], "observer": "ARMED", "test alert": [3, "UNKNOWN"], "the runner, without a delivery": "TEST_ALERT_NOT_ACCEPTED"})
 
     def test_only_coordinator_and_observer_keep_root(self):
         self.assertEqual(self.of("who runs"), {"coordinator": 0, "observer": 0, "backup-trigger": 10001})
@@ -77,7 +73,14 @@ class RealPrograms(unittest.TestCase):
     def test_the_trigger_and_a_backup_as_far_as_it_goes_without_b2(self):
         self.assertEqual((self.seen["crash-notification", "backup-trigger"], self.seen["schedule-activation", "backup-trigger"]), (2, 0))
         said, trouble = self.of("backup-proof"), self.said["trouble"]
-        self.assertEqual(said, {"trigger": 0, "shut for the copy": sorted(OWNERS), "sealed, then stopped at": [sorted(OWNERS), "upload"], "after it": dict.fromkeys(OWNERS, 200)}, json.dumps(trouble, indent=1))
+        whole = {"trigger": 0, "shut for the copy": sorted(OWNERS), "sealed, then stopped at": [sorted(OWNERS), "upload"], "after it": dict.fromkeys(OWNERS, 200)}
+        self.assertEqual(said, whole, json.dumps(trouble, indent=1))
+        self.assertEqual(self.of("a backup after it"), whole, json.dumps(trouble, indent=1))
+
+    def test_one_command_opens_after_everything_that_shuts(self):
+        self.assertEqual(self.of("after a failed backup"), {
+            "seo killed": [1, False], "reopen names what comes first": [2, True, 4], "end-backup": [[0, "BACKUP_ENDED_COPY_IN_DOUBT"], 4], "then reopen": [0, True, "OPENED"],
+            "ledger killed": [1, False], "the due comes": [None, None], "reopened": [0, True, "OPENED"], "seo has printed more than the old limit, and its logs are bounded": 0})
 
 
 class TheGuardRace(unittest.TestCase):

@@ -1,6 +1,6 @@
 """Authenticated trigger-only entry; existing coordinator owns every backup effect."""
 import threading,time
-from owner_wire import Refused
+from owner_wire import Refused,MEMBERS
 from schedule_state import valid_due
 from observer_link import Link
 
@@ -17,6 +17,11 @@ def observed(c):
  if not isinstance(m,dict) or set(m)!={'state','expected_due'} or m['state']!='ARMED':raise Refused('observer unarmed')
  valid_due(m['expected_due']);return v
 
+def all_open(c):
+ if not c.front.opened:raise Refused('coordinator not ready')
+ for m in MEMBERS:
+  v=c.status(m)
+  if v['phase']!='OPEN' or type(v.get('child_pid'))is not int:raise Refused('not all owners currently ready')
 def control(c,path,body):
  if path not in ('/submit','/status') or type(body)is not dict or set(body)!=({'kind','due'} if path=='/submit' else {'kind'}) or body['kind']!='scheduled_backup':raise Refused('fixed scheduled trigger')
  with c.control_lock:
@@ -32,6 +37,7 @@ def control(c,path,body):
   if c.doc['phase']!='OPEN' or c.normal_active or alive(c) or c.repair_worker and c.repair_worker.is_alive():raise Refused('coordinator not ready')
   from schedule_advance import require_no_pending
   require_no_pending(c)
+  all_open(c) # asked first, booked last: a booking on a shut business would keep it shut
   run=c.doc['run'];c.bind_schedule(due) # durable reservation before thread/effect
   def execute():
    link=None;stage='notify_started'
@@ -49,7 +55,9 @@ def control(c,path,body):
     try:
      if link is not None and stage not in ('notify_complete','advance'):link.send('failed');failure['alert_confirmed']=True
     except BaseException:pass # Independent overdue observer remains authoritative.
-    try:c.update(trigger_failure=failure)
+    try:
+     c.update(trigger_failure=failure)
+     if c.doc['phase']=='OPEN':c.take_back() # refused before anything was closed: the next due is free again
     except BaseException:pass # Original durable schedule/operation remains unresolved.
   worker=threading.Thread(target=execute,name='scheduled-cold-backup',daemon=False);c.scheduled_worker=worker
   try:worker.start()

@@ -801,10 +801,10 @@ class MutagenSurvivorsRunner(R3Base):
             with self.subTest(counts=counts):
                 self.assertRefused("COMMISSION_RESTART_PROOF", sr.verify, "commission", ev, self.run, self.frozen)
 
-    def test_1065_control_health_must_be_healthy(self):
-        ev = fresh({**staged("control-activation"), **CONTROL_OK, "control_health": "degraded"})
+    def test_1065_the_coordinator_must_answer(self):
+        ev = fresh({**staged("control-activation"), **CONTROL_OK, "supervisor_logs": __import__("runner2_support").activation_logs(), "through_the_coordinator": 503})
         with patch.object(sr, "first_due_ahead", lambda run, now: None, create=True):  # round 6 check, not this one
-            self.assertRefused("CONTROL_NOT_HEALTHY", sr.verify, "staged", ev, self.run, self.frozen,
+            self.assertRefused("COORDINATOR_DOES_NOT_ANSWER", sr.verify, "staged", ev, self.run, self.frozen,
                                step="control-activation")
 
     def test_150_bootstrap_exits_when_its_runner_is_already_gone(self):

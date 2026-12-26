@@ -19,7 +19,7 @@ def quiesce(o):
   else:
    from owner import absent
    if not absent(o.child.pid):raise Refused('original process group remains')
-   o.log_handle.close();o.child=None
+   o.log.finish();o.log.close();o.child=None
  if o.guard is None:
   fd=os.open(o.source/LOCK[o.member],os.O_RDWR|os.O_NOFOLLOW)
   try:fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)

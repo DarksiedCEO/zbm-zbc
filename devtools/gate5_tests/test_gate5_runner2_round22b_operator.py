@@ -206,7 +206,7 @@ MISTAKES = (
     ("a start command nobody planned", "both", an_export, in_export("orchestrator", lambda s: s["config"]["deploy"].update(startCommand="sleep 9")),
      "BASELINE_DEPLOY_DRIFT ADOPT_INCOMPLETE CONVERGE_BEGIN_DRIFT INVENTORY_NOT_CONVERGED SECRET_COMMIT_DRIFT COMMISSION_DRIFT"),
     # one step each
-    ("a health that is not healthy", "close", keys("native_health"), put("native_health", "starting"), "OWNER_NOT_HEALTHY"),
+    ("the coordinator does not answer yet", "close", keys("through_the_coordinator"), put("through_the_coordinator", 503), "COORDINATOR_DOES_NOT_ANSWER"),
     ("a check of the list forgotten", "close", keys("checked"), put("checked", lambda v, op: v[1:]), "ATTESTATION_CHECKS_NOT_STEP"),
     ("FAIL written in the file of a PASS", "close", keys("checked"), put("result", "FAIL"), "ATTESTATION_INCOMPLETE"),
     ("the e-mail did not come", "close", keys("matching_email_received"), put("matching_email_received", False), "CRASH_EMAIL_NOT_PROVEN"),

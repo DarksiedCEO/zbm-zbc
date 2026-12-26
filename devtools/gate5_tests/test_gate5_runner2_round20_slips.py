@@ -83,7 +83,7 @@ class Slips(run20.Base):
 
     def rest(self, step, facts, change=lambda step, kind, ev: ev, status="UNKNOWN"):
         """Every evidence given after this begin, judged with the record the slip left: [(step, kind, refusal)] of those refused."""
-        out, on = [], False
+        out, on, beside = [], False, {}
         for s, k, ev, run, now in self.seen:
             if status == "PASS" and s == step:
                 on = True
@@ -94,7 +94,12 @@ class Slips(run20.Base):
             run = copy.copy(run)
             run.chain = sr.Chain([{**r, "facts": {**(r["facts"] or {}), **facts}} if (r["step"], r["status"]) == (step, status) else {**r} for r in run.chain], "0" * 64, False)
             self.carry(run, change)
-            r = self.verify(s, k, change(s, k, copy.deepcopy(ev)), run, now)
+            given = change(s, k, copy.deepcopy(ev))
+            if k == "close_export" and s in beside:  # round 30: it is compared with the file beside it
+                run.rows = beside[s]
+            elif s in rs.TWO_FILES and (s, k) not in BEGIN_FILES and type(given) is dict:
+                beside[s] = [(n, i, at) for role, n, i, at in sr.shown_ids(k, given) if role == "deployment"]
+            r = self.verify(s, k, given, run, now)
             if r is not None:
                 out.append((s, k, r))
         return out
@@ -191,7 +196,7 @@ class Slips(run20.Base):
                         begun = self.begun(next(r for s, k, _, r, _ in self.seen if s == step and (s, k) not in BEGIN_FILES), step)
                         again = [str(uuid.uuid4()), stamp(begun + dt.timedelta(milliseconds=5))]
                         self.assertEqual(self.rest(step, facts, self.shows(step, name, again)), [])
-        self.assertEqual(n, 3)  # where the slipped time is met again before that service is deployed anyway
+        self.assertEqual(n, 5)  # (round 30: also in the exports of the closes) where the slipped time is met again before that service is deployed anyway
 
     def test_after_one_slip_in_a_close_file_the_right_files_finish(self):
         """The same for every file a step closes with. Only a deployment (its id or its creation time) is compared with a later file; one
@@ -233,15 +238,25 @@ class Slips(run20.Base):
                         self.assertEqual(self.rest(step, facts, self.shows(step, name, again, since), "PASS"), [])
         self.assertGreater(n, 250)
         older, changed = "DEPLOYMENT_OLDER_THAN_THE_ONE_SEEN_LAST", "DEPLOYMENT_CREATED_AT_CHANGED"
-        self.assertEqual(outs, {("secret-commit", "deployment_id", older), ("secret-commit", "time", changed),  # round 21: the commissioning's own export
-                                     ("schedule-activation", "deployment_id", older), ("schedule-activation", "time", changed), ("baseline", "id", older), ("baseline", "time", changed), (REPOINT, "deployment_id", older), (REPOINT, "time", changed),
-                                     ("closed-configuration", "id", older), ("closed-configuration", "time", changed),
-                                     ("routing", "deployment_id", older), ("routing", "time", changed)})
+        self.assertEqual(outs, {("baseline", "id", older), ("baseline", "time", changed),
+                                     # round 30: a slip in a typed id or time of the repoint, secret-commit, routing or schedule-activation is seen at once, by the export beside it. One in that export itself:
+                                     ("secret-commit", "id", older), ("secret-commit", "time", changed), ("owner-limits", "id", older), ("owner-limits", "time", changed),
+                                     ("closed-configuration", "id", older), ("closed-configuration", "time", changed)})
+
+    def production_beside(self, export, rows):
+        """Production as the export shows it: what a wrong file says changes nothing there."""
+        return export
 
     def facts_of(self, step, kind, ev, run, now):
         try:
             with rs.before_the_merge():
-                return sr.verify_facts(kind, copy.deepcopy(ev), run.d, self.frozen, step=step, ctx=run, now=now)[1] or {}
+                facts = sr.verify_facts(kind, copy.deepcopy(ev), run.d, self.frozen, step=step, ctx=run, now=now)[1] or {}
+                if step in rs.TWO_FILES and kind != "close_export":  # round 30: and the export beside it, as it is on production
+                    _, _, export, run, now = next(x for x in self.seen if x[:2] == (step, "close_export"))
+                    run = copy.copy(run)
+                    run.rows = [(n, i, at) for role, n, i, at in sr.shown_ids(kind, ev) if role == "deployment"]
+                    sr.verify_facts("close_export", self.production_beside(copy.deepcopy(export), run.rows), run.d, self.frozen, step=step, ctx=run, now=now)
+                return facts
         except sr.Refused:
             return None
 

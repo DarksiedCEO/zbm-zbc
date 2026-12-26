@@ -156,6 +156,7 @@ def retain_locked(value,*,root=None,client=None):
  from pathlib import Path
  from packaged_restore import selection
  from owner_wire import Client
+ from leftover import aside
  loc=selection(value['restore']['selection']);token=value['coordination_token']
  if type(token)is not str or not re.fullmatch('[0-9a-f]{64}',token):raise Refused('alert identity')
  body={'action':'recovery-locked','run':loc['set_id'],'identity':hashlib.sha256(canonical(loc)).hexdigest()}
@@ -163,7 +164,7 @@ def retain_locked(value,*,root=None,client=None):
  root.mkdir(mode=0o700,parents=True,exist_ok=True)
  if root.is_symlink() or root.resolve()!=root:raise Refused('alert custody')
  path=root/'recovery-locked.json';tmp=root/'recovery-locked.tmp';raw=canonical(body)
- if tmp.exists():raise Refused('alert publication interrupted')
+ aside(tmp)
  if path.exists() or path.is_symlink():
   fd=os.open(path,os.O_RDONLY|os.O_NONBLOCK|os.O_NOFOLLOW)
   try:

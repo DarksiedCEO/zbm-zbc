@@ -86,6 +86,10 @@ class TooLate(seven.Base):
 class FromTheList(seven.Base):
     """rt-nemesis NEM-2: committed_at taken from the list of deployments ended in orders to deploy healthy services again."""
 
+    def second_file(self, step):
+        """Round 30: production as the close shows it, for the closes that take it beside their own file."""
+        return ["--production-export", self.ev(self.close_export())] if step in rs.TWO_FILES else []
+
     def newest(self):
         return max(e["latestDeployment"]["at"] for e in self.production.services.values() if e["latestDeployment"])
 
@@ -104,14 +108,17 @@ class FromTheList(seven.Base):
                     self.assertEqual(got, "COMMITTED_AT_REQUIRED")
                     self.assertIn("Never take it from the list of deployments", more[-1]["how"])
                     self.assertEqual(c.with_how(got, more), more)  # no second sentence that says the opposite
-                if step in ("closed-configuration", "secret-commit", "routing"):  # their files show deployments
-                    before = self.state()
-                    got, more = self.more("close", step, "--result", "PASS", "--evidence", self.ev({**ev, "committed_at": self.newest()}))
+                # Round 30: every close shows the deployments of its step.
+                before = self.state()
+                got, more = self.more("close", step, "--result", "PASS", "--evidence", self.ev({**ev, "committed_at": self.newest()}), *self.second_file(step))
+                if step == "compliance-commission":  # its readback asks for the order first
+                    self.assertEqual(got, "COMMITTED_AT_AFTER_THE_READBACK")
+                else:
                     self.assertTrue(got.startswith("COMMITTED_AT_IS_THE_TIME_OF_A_DEPLOYMENT:"), (step, got))
                     self.assertIn("Do not deploy anything for this", more[0]["how"])
-                    self.assertNotIn("deploy_once_more", str(more))
-                    self.assertEqual(self.state(), before)
-                    refused.append(step)
+                self.assertNotIn("deploy_once_more", str(more))
+                self.assertEqual(self.state(), before)
+                refused.append(step)
                 shown.append(step)  # round 27 (rt-counterfeit R26-CF2): at every close with a commit, also where the file shows some deployments
             self.assertIsNone(self.close(step, ev), step)
             self.assertEqual("look_at_committed_at" in self.screen, step in shown, step)
@@ -119,19 +126,26 @@ class FromTheList(seven.Base):
             if step in shown:
                 line = next(json.loads(x) for x in self.screen.splitlines() if x.startswith('{"look_at_committed_at"'))
                 unseen[step] = line.get("this_file_shows_no_deployment_of", [])
-        self.assertEqual(len(refused), 3)
+        self.assertEqual(refused, shown)
         self.assertEqual(shown, list(K.sitting_runner.COMMITTED_STEPS))
-        self.assertEqual(unseen, {"closed-configuration": [], "secret-commit": ["backup-trigger", "client-portal", "compliance", "coordinator", "finance", "legal", "observer", "seo"], "routing": ["compliance", "finance", "legal", "seo"], "compliance-commission": [], "control-activation": ["coordinator", "observer"], "portal": ["client-portal"],
-                                  **{"owner-activation:" + o: [o] for o in ("ledger", "legal", "compliance", "finance", "seo")}})
+        # Round 30: before, eleven closes passed without showing a deployment of what they changed. The client portal has no source, and so no deployment, before its own step.
+        self.assertEqual({k: v for k, v in unseen.items() if v}, {"secret-commit": ["client-portal"]})
 
-    def walk_with(self, times, before=lambda: None):
-        """A sitting whose control-activation gives committed_at = times(its close file); begun capacity and its close file come back."""
+    def walk_with(self, times, before=lambda: None, refused=None):
+        """A sitting whose control-activation gives committed_at = times(its close file); begun capacity and its close file come back. refused: since round 30 the close of the step itself refuses these times;
+        then the true time is given."""
         step = "control-activation"
         self.up_to(step)
         self.assertIsNone(self.begin(step, self.files(step)))
         before()
         ev = self.close_file(step)
-        self.assertIsNone(self.close(step, {**ev, "committed_at": times(ev)}))
+        typed = {**ev, "committed_at": times(ev)}
+        if refused is not None:
+            known = self.state()
+            self.assertRegex(str(self.close(step, typed)), refused)
+            self.assertEqual(self.state(), known)
+            typed = ev
+        self.assertIsNone(self.close(step, typed))
         for s in o22.STEPS[o22.STEPS.index(step) + 1:o22.STEPS.index("capacity")]:
             self.assertIsNone(self.begin(s, self.files(s)), s)
             self.assertIsNone(self.close(s, self.close_file(s)), s)
@@ -142,8 +156,9 @@ class FromTheList(seven.Base):
         return self.production.services[name]["latestDeployment"]["at"]
 
     def test_capacity_orders_no_deployment_for_a_copied_time(self):
-        """Coordinator, 2026-12-25: where the export shows the creation times, those count. Copied exactly, or as the list shows it, in whole seconds."""
-        for copy_of in (lambda ev: max(self.at("coordinator"), self.at("observer")), lambda ev: self.at("coordinator")[:19] + "Z"):
+        """Coordinator, 2026-12-25: where the export shows the creation times, those count. Copied as the list shows it, in whole seconds. Copied exactly: round 30, refused by the close of the step itself."""
+        self.walk_with(lambda ev: max(self.at("coordinator"), self.at("observer")), refused="^COMMITTED_AT_IS_THE_TIME_OF_A_DEPLOYMENT:")
+        for copy_of in (lambda ev: self.at("coordinator")[:19] + "Z",):
             rs.restart(self)
             ev = self.walk_with(copy_of)
             self.assertIsNone(self.close("capacity", ev))
@@ -163,17 +178,26 @@ class FromTheList(seven.Base):
             def times(ev):
                 own["at"], true = early(), ev["committed_at"]
                 self.assertLess(own["at"], true)
+                self.production.services["observer"]["latestDeployment"].update(id="00000000-0000-4000-8000-00000000abcd", at=own["at"])
+                ev["supervisor_logs"]["observer"].update(deployment_id="00000000-0000-4000-8000-00000000abcd", deployment_created_at=own["at"])  # option B: its log is that deployment's
                 return {"true": true, "exact": own["at"], "second": own["at"][:19] + "Z", "each": {"coordinator": true, "observer": own["at"][:19] + "Z"}}[how]
             return times
-        for how, want in (("true", "NOT_DEPLOYED_SINCE:control-activation:observer"), ("exact", None), ("second", None), ("each", None)):
+        # Round 30: the close of the step shows the deployment, so it refuses there; only a copy in whole seconds, which can be an honest commit, comes to the end of the sitting.
+        for how, want in (("true", "^NOT_DEPLOYED_SINCE:control-activation:observer$"), ("exact", "^COMMITTED_AT_IS_THE_TIME_OF_A_DEPLOYMENT:observer$"), ("second", None), ("each", None)):
             rs.restart(self)
+            if want is not None:
+                self.up_to(step)
+                self.assertIsNone(self.begin(step, self.files(step)))
+                ev = self.close_file(step)
+                known = self.state()
+                self.assertRegex(str(self.close(step, {**ev, "committed_at": typed(how)(ev)})), want, how)
+                self.assertEqual(self.state(), known, how)
+                continue
             ev = self.walk_with(typed(how))
-            o22.service(ev["end_state_export"], "observer")["latestDeployment"].update(id="00000000-0000-4000-8000-00000000abcd", at=own["at"])
-            self.assertEqual(self.close("capacity", ev), want, how)
-            if want is None:
-                for text in (self.screen, self.chain()[-1]["note"]):
-                    self.assertRegex(text, "LOOK at [a-z, ]*observer of control-activation", how)
-                self.assertIn("rolled back", self.screen)
+            self.assertIsNone(self.close("capacity", ev), how)
+            for text in (self.screen, self.chain()[-1]["note"]):
+                self.assertRegex(text, "LOOK at [a-z, ]*observer of control-activation", how)
+            self.assertIn("rolled back", self.screen)
 
     def test_a_time_for_each_service(self):
         """Round 26 (rt-mutagen R25-MUT-2, MUT-6): one time for each service. Round 27 (rt-labyrinth R26-LAB-1): a time that is the one of ANY service's deployment is a copy, for whichever service it was typed: it counts for nothing, and the service it was typed for is to be looked at."""
@@ -189,13 +213,16 @@ class FromTheList(seven.Base):
             one, two = self.at("coordinator"), self.at("observer")
             self.assertLess(one, two)
             before = sr.stamp(dt.datetime.fromisoformat(two) - dt.timedelta(seconds=1))
-            self.assertIsNone(self.close(step, {**ev, "committed_at": {"coordinator": two if which == "another's" else one, "observer": before}}), which)
+            typed = {"coordinator": two if which == "another's" else one, "observer": before}
+            self.assertRegex(str(self.close(step, {**ev, "committed_at": typed})), "^COMMITTED_AT_IS_THE_TIME_OF_A_DEPLOYMENT:", which)  # round 30: at the close of the step
+            self.assertIsNone(self.close(step, ev if which == "another's" else {**ev, "committed_at": {**typed, "coordinator": one[:19] + "Z"}}), which)
             for s in o22.STEPS[o22.STEPS.index(step) + 1:o22.STEPS.index("capacity")]:
                 self.assertIsNone(self.begin(s, self.files(s)), s)
                 self.assertIsNone(self.close(s, self.close_file(s)), s)
             self.assertIsNone(self.begin("capacity", self.files("capacity")))
-            self.assertEqual(self.close("capacity", self.close_file("capacity")), None)
-            self.assertRegex(self.screen, "LOOK at coordinator of control-activation")
+            self.assertIsNone(self.close("capacity", self.close_file("capacity")))
+            if which == "its own":
+                self.assertRegex(self.screen, "LOOK at coordinator of control-activation")
 
     def test_the_same_second_is_asked_at_the_close(self):
         """CF2: where the close file shows the deployment, an exact copy refuses; the same second may be an honest commit: the services are named before the question."""
@@ -216,7 +243,7 @@ class FromTheList(seven.Base):
             self.assertEqual(sr.same_moment(given, made), want, (given, made))
 
     def test_the_operator_is_told_what_the_runner_cannot_know(self):
-        ev = self.walk_with(lambda ev: max(self.at("coordinator"), self.at("observer")))
+        ev = self.walk_with(lambda ev: max(self.at("coordinator"), self.at("observer"))[:19] + "Z")
         self.assertIsNone(self.close("capacity", ev))
         self.assertIn("LOOK at ", self.screen)
         self.assertIn("of control-activation: committed_at of this step is the time of a deployment, to the second", self.screen)
@@ -224,7 +251,7 @@ class FromTheList(seven.Base):
 
     def test_a_deployment_of_before_the_step_still_refuses(self):
         """The begin of the step stays the limit, whatever committed_at says."""
-        ev = self.walk_with(lambda ev: self.at("observer"))
+        ev = self.walk_with(lambda ev: self.at("observer")[:19] + "Z")
         old = copy.deepcopy(ev)
         began = next(r["at"] for r in self.chain() if (r["step"], r["status"]) == ("control-activation", "UNKNOWN"))
         o22.service(old["end_state_export"], "coordinator")["latestDeployment"].update(id="00000000-0000-4000-8000-00000000abcd", at=sr.canonical_instant(began))
@@ -232,10 +259,8 @@ class FromTheList(seven.Base):
         self.assertEqual(got, "NOT_DEPLOYED_SINCE:control-activation:coordinator")
 
     def test_a_time_that_nothing_shows_is_no_copy(self):
-        """A later committed_at that is no deployment's time still counts as the commit: nothing here says that it is wrong."""
-        ev = self.walk_with(lambda ev: sr.stamp(dt.datetime.fromisoformat(self.at("observer")) + dt.timedelta(seconds=5)), lambda: None)
-        got, more = self.more("close", "capacity", "--result", "PASS", "--evidence", self.ev(ev))
-        self.assertTrue(got.startswith("NOT_DEPLOYED_SINCE:control-activation:"), got)
+        """A later committed_at that is no deployment's time still counts as the commit: nothing here says that it is wrong. Round 30: said at the close of the step, no longer at the end of the sitting."""
+        self.walk_with(lambda ev: sr.stamp(dt.datetime.fromisoformat(self.at("observer")) + dt.timedelta(seconds=5)), refused="^(NOT_DEPLOYED_SINCE:control-activation:|COMMITTED_AT_)")
 
 
 class Orders(seven.Base):
@@ -306,18 +331,20 @@ class Orders(seven.Base):
         self.assertGreater(len(live), 3)
         (_, guard), (_, export) = self.files(step)
 
-        def begin(e):
-            return self.more("begin", step, "--evidence", self.ev(guard), "--production-export", self.ev(e))
+        def begin_with(e):
+            code, lines = self.more("begin", step, "--evidence", self.ev(guard), "--production-export", self.ev(e))
+            self.assertEqual(lines[0], {"before_anything_else": sr.NAMES_ARE_STAGED})  # round 30: first of all that nothing staged may be deployed or discarded
+            return code, lines[1:]
         before = self.state()
-        got, more = begin(self.staged(export, rest, False))  # a part was committed
+        got, more = begin_with(self.staged(export, rest, False))  # a part was committed
         self.assertTrue(got.startswith("SECRET_COMMIT_STAGED_INCOMPLETE:"), got)
         self.assertEqual(({x.split(".")[0] for x in more[0]["live_already"]}, more[0]["neither_staged_nor_live"]), ({"compliance"}, []))
         self.assertTrue(more[0]["how"].startswith("stage nothing"))
         self.assertNotIn("Stage the ones that are missing", str(c.with_how(got, more)))
-        got, more = begin(self.staged(self.staged(export, rest, False), written, True))  # he staged over the live ones
+        got, more = begin_with(self.staged(self.staged(export, rest, False), written, True))  # he staged over the live ones
         self.assertTrue(got.startswith("SECRET_COMMIT_STAGED_OVER_LIVE:"), got)
         self.assertEqual({x.split(".")[0] for x in more[0]["staged_again_although_live"]}, {"compliance"})
-        got, more = begin(self.staged(export, written, True))
+        got, more = begin_with(self.staged(export, written, True))
         self.assertTrue(got.startswith("SECRET_COMMIT_STAGED_OVER_LIVE:"), got)
         self.assertEqual(self.state(), before)
         files = self.files(step)

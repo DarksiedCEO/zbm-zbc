@@ -118,7 +118,7 @@ class WhoMayDeploy(seven.Base):
         seven_roles = set(seven.SEVEN)
         routed = {"detection", "orchestrator", "stripe-gateway", "ledger", "compliance", "finance", "legal", "seo"}
         want = {"production-branch-repoint": FOUR, "closed-configuration": seven_roles, "compliance-commission": {"compliance", "ledger"}, "ledger-switch": {"ledger", "compliance"}, "routing": routed,
-                "owner-limits": {"ledger", "legal", "finance", "seo"}, **{o: {o.split(":")[1]} for o in OWNERS}, "control-activation": {"coordinator", "observer"}, "crash-notification": {"backup-trigger"},
+                "owner-limits": {"ledger", "legal", "finance", "seo"}, **{o: {o.split(":")[1]} for o in OWNERS}, "control-activation": {"coordinator", "observer", *(o.split(":")[1] for o in OWNERS)}, "crash-notification": {"backup-trigger"},
                 "schedule-activation": {"backup-trigger"}, "portal": {"client-portal"}}
         self.up_to("secret-commit")
         run = sr.open_run(self.run, self.plan)[0]

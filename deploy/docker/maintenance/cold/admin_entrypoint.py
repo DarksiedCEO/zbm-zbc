@@ -3,8 +3,9 @@ import os,sys,signal,threading,time,re
 from pathlib import Path
 from datetime import datetime,timezone
 ROLES={'coordinator','observer','trigger','repair','recover','recover-trigger','test-alert'}
-REPAIRS={'inspect','retry-upload','resume-originals','resume-sealed','finish-cleanup','recover-catalog','finish-advance','finish-repaired-run','rearm-idle','reopen'}
+REPAIRS={'inspect','retry-upload','resume-originals','resume-sealed','finish-cleanup','recover-catalog','finish-advance','finish-repaired-run','rearm-idle','reopen','end-backup'}
 ROOT={'coordinator','observer','recover'} # they own the volume's control folder
+OPENS={'reopen','end-backup','resume-originals','resume-sealed'} # typed by a person, wherever that person is
 class Refused(ValueError):pass
 
 def give_up_root(argv):
@@ -15,12 +16,16 @@ def give_up_root(argv):
 
 def configuration(env,argv):
  if not argv or argv[0]not in ROLES or env.get('BACKUP_LAUNCH_ENABLED')!='1':raise Refused('explicit fixed role required')
+ run=argv[2] if len(argv)==3 and argv[:2]==['repair','end-backup'] and re.fullmatch('cold-[0-9a-f]{32}',argv[2]) else None
+ if run:argv=argv[:2]
  if len(argv)!=(2 if argv[0]in ('repair','test-alert') else 1) or (argv[0]=='repair' and argv[1]not in REPAIRS) or (argv[0]=='test-alert' and re.fullmatch('[1-9][0-9]{0,3}',argv[1])is None):raise Refused('fixed role/command required')
  role=argv[0];token=env.get('BACKUP_COORD_TOKEN','')
  if not re.fullmatch('[0-9a-f]{64}',token):raise Refused('dedicated coordination credential required')
  result={'role':role,'token':token}
  if role=='repair':result['command']=argv[1]
- if role=='test-alert':result['number']=int(argv[1]);return result # asks the observer; it may be typed inside its container
+ if run:result['run']=run
+ if role=='test-alert':result['number']=int(argv[1])
+ if role=='test-alert' or role=='repair' and argv[1]in OPENS:return result # only the token is used: it may be typed inside the container of the coordinator or the observer
  if role in ('coordinator','recover'):
   from capacity_policy import parse
   policy=parse(env.get('BACKUP_CAPACITY_POLICY'))
@@ -91,14 +96,20 @@ def main(env=None,argv=None):
   from repair_cli import operator_command
   from owner_wire import canonical
   client=Client('coordinator','coordinator.railway.internal',27002,c['token'])
-  print(canonical(operator_command(client,c['command'])).decode(),flush=True)
+  print(canonical(operator_command(client,c['command'],*([c['run']] if 'run' in c else []))).decode(),flush=True)
   return 0
  if c['role']=='trigger':
   client=Client('coordinator','coordinator.railway.internal',27002,c['token'])
-  status=client.call('/status',{'kind':'scheduled_backup'});due=status['observer']['monitoring']['expected_due']
-  if type(due)is not int:raise Refused('armed schedule unavailable')
-  if due>int(time.time()):return 0
-  client.call('/submit',{'kind':'scheduled_backup','due':due});return 0
+  end=time.monotonic()+600 # an owner that restarts at this moment is back in a minute; the observer tells after 15
+  while True:
+   try:
+    status=client.call('/status',{'kind':'scheduled_backup'});due=status['observer']['monitoring']['expected_due']
+    if type(due)is not int:raise Refused('armed schedule unavailable')
+    if due>int(time.time()):return 0
+    client.call('/submit',{'kind':'scheduled_backup','due':due});return 0
+   except RuntimeError:
+    if time.monotonic()>end:raise
+   time.sleep(15)
  if os.getuid()!=0:raise Refused('explicit supervisor root profile required')
  root=volume();stop=threading.Event()
  for sig in (signal.SIGTERM,signal.SIGINT):signal.signal(sig,lambda *_:stop.set())
@@ -108,11 +119,18 @@ def main(env=None,argv=None):
   from cold_alerts import Alerts
   sender=Sender.from_environment(env)
   control=Control(root/'control/monitor.sqlite',c['token'],first_due=c['first_due'],cadence=86400,grace=900)
-  from supervisor_log import say
+  from supervisor_log import say,word
   say('observer',reason='ARMED',expected_due=control.dispatch('/status',{'kind':'monitor_status'})['monitoring']['expected_due'])
   alerts=Alerts(control,root/'control/outbox',sender.profile,sender);srv=control.server();thread=threading.Thread(target=srv.serve_forever,daemon=True);thread.start()
   try:
-   while not stop.wait(1):alerts.tick(datetime.now(timezone.utc))
+   told=None;good=time.monotonic()
+   while not stop.wait(1):
+    try:alerts.tick(datetime.now(timezone.utc));trouble=None;good=time.monotonic()
+    except Exception as exc:
+     trouble=word(exc) # one event that cannot be told ends neither the watch nor the next backup
+     if time.monotonic()-good>600:raise # but ten minutes of it end this program, and the platform tells that
+    if trouble!=told:say('observer',reason='ALERTS_REFUSED_'+trouble if trouble else 'ALERTS_GO_ON')
+    told=trouble
   finally:srv.shutdown();srv.server_close();thread.join(3);control.close()
  else:
   from coordinator import Coordinator

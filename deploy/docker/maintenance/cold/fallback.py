@@ -38,7 +38,11 @@ class FallbackDispatcher:
     row=db.execute('SELECT value FROM events WHERE id=?',(primary.idempotency_key,)).fetchone()
     if row:state=json.loads(row[0])
     else:
-     if db.execute('SELECT count(*) FROM events').fetchone()[0]>=1000:raise ValueError('capacity exhausted; no eviction')
+     if db.execute('SELECT count(*) FROM events').fetchone()[0]>=1000:
+      over=('ACCEPTED','UNKNOWN','EXHAUSTED','EXPIRED','UNCONFIGURED') # the oldest one that is over makes room
+      done=next((k for k,v in db.execute('SELECT id,value FROM events ORDER BY rowid') if all(json.loads(v)[x]['status']in over for x in ('primary','secondary'))),None)
+      if done is None:raise ValueError('capacity exhausted; nothing is over')
+      db.execute('DELETE FROM events WHERE id=?',(done,))
      state={'secondary_address':self.secondary,'primary':self.slot(primary),'secondary':{'status':'UNCONFIGURED'}}
      if self.secondary:
       body=json.loads(primary.body);body['to']=[self.secondary];raw=json.dumps(body,sort_keys=True,separators=(',',':')).encode()

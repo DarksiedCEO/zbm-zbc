@@ -6,6 +6,7 @@ from cold_front import Front
 from coordinator_repair import exclusive
 from capacity_policy import configured,fingerprint
 from supervisor_log import say,word
+from leftover import WRITING,aside,mark,marked,settled,sweep
 START=('ledger','legal','compliance','finance','seo');STOP=('seo','finance','compliance','legal','ledger')
 class Coordinator:
  def __init__(self,root,token,password,*,recover=False,transport_credentials=None,run_id=None,serve_control=True):
@@ -16,7 +17,7 @@ class Coordinator:
   self.owner_fd=os.open(self.root/'coordinator.lock',os.O_CREAT|os.O_RDWR,0o600)
   try:fcntl.flock(self.owner_fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
   except BaseException:os.close(self.owner_fd);raise Refused('coordinator already active')
-  if self.path.with_suffix('.tmp').exists():raise Refused('interrupted coordinator publication; recovery unresolved')
+  self.leftovers=sweep(self.root,lambda:mark(self.root)) # a write of the last coordinator that was cut off
   if self.path.exists() and not recover:raise Refused('retained run needs supported recovery')
   retained=None
   if self.path.exists():
@@ -37,6 +38,7 @@ class Coordinator:
    self.catalog_thread=threading.Thread(target=self.catalog_server.serve_forever,daemon=True);self.catalog_thread.start()
   self.observer=Client('observer','observer.railway.internal',27003,token)
   self.counts=self.counted();self.front=Front({m:(m+'.railway.internal',27001) for m in MEMBERS})
+  if self.leftovers:self.tell('INTERRUPTED_WRITE_PUT_ASIDE')
  def new_run(self,run_id=None):
   value={'schema':1,'run':run_id or 'cold-'+secrets.token_hex(16),'phase':'INITIALIZING','boots':{},'receipts':{},'barrier':None,'seals':{}}
   self.save(value);self.doc=value
@@ -53,15 +55,16 @@ class Coordinator:
    run,m,action,i=op.rsplit(':',3)
    if run==self.doc['run']:counts[(m,action)]=max(counts.get((m,action),0),int(i))
   return counts
- def tell(self,reason,member=None):say('coordinator',phase=self.doc['phase'],open=self.front.opened,run=self.doc['run'],member=member,reason=reason)
+ def tell(self,reason,member=None,**more):say('coordinator',phase=self.doc['phase'],open=self.front.opened,run=self.doc['run'],member=member,reason=reason,**more)
  def save(self,value):
   raw=canonical(value)
   if len(raw)>262144:raise Refused('coordinator journal bound')
-  tmp=self.path.with_suffix('.tmp');fd=os.open(tmp,os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600)
-  with os.fdopen(fd,'wb') as f:f.write(raw);f.flush();os.fsync(f.fileno())
-  os.replace(tmp,self.path);fd=os.open(self.root,os.O_RDONLY)
-  try:os.fsync(fd)
-  finally:os.close(fd)
+  with WRITING:
+   tmp=self.path.with_suffix('.tmp');aside(tmp);fd=os.open(tmp,os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600)
+   with os.fdopen(fd,'wb') as f:f.write(raw);f.flush();os.fsync(f.fileno())
+   os.replace(tmp,self.path);fd=os.open(self.root,os.O_RDONLY)
+   try:os.fsync(fd)
+   finally:os.close(fd)
  def update(self,**fields):
   value=copy.deepcopy(self.doc);value.update(fields);self.save(value);self.doc=value
  def ask(self,m,op=None,patience=5):
@@ -84,6 +87,7 @@ class Coordinator:
  def command(self,m,action):
   from schedule_advance import require_no_pending
   require_no_pending(self)
+  if self.doc.get('ended'):raise Refused('this backup was ended')
   i=self.counts.get((m,action),0)+1
   if i>2:raise Refused('fixed run action bound')
   op=self.doc['run']+':'+m+':'+action+':'+str(i);body={'member':m,'boot':self.doc['boots'][m],'run':self.doc['run'],'action':action,'operation':op}
@@ -124,9 +128,10 @@ class Coordinator:
   try:
    if retained:
     if not first_start_failed(self.doc):
-     reason=self.found_open()
-     if reason is not None:self.front.close();self.tell('STAYS_SHUT_'+reason);return False
-     self.front.open();self.tell('FOUND_OPEN');return True
+     with self.control_lock: # no backup may begin between the look and the opening
+      reason=self.found_open()
+      if reason is None:self.front.open();self.tell('FOUND_OPEN');return True
+     self.front.close();self.tell('STAYS_SHUT_'+reason);return False
     self.tell('START_OVER');coordinator(self)
    self.tell('FIRST_START');self.start();self.tell('OPENED');return True
   except Refused as exc:exc.member=self.about;raise
@@ -137,14 +142,16 @@ class Coordinator:
   if d['phase']!='OPEN':return 'PHASE_'+d['phase'] if d['phase'].replace('_','').isalpha() else 'PHASE'
   if set(d)-{'schema','run','phase','boots','receipts','barrier','seals','last_success','rearm_identity','schedule'} or d.get('schedule')is not None or d['barrier']is not None or d['seals']!={} or set(d['boots'])!=set(MEMBERS):return 'RUN_NOT_IDLE'
   if any(v.get('phase')!='DONE' for v in d['receipts'].values()):return 'OPERATION_NOT_DONE'
+  if marked(self.root):return 'INTERRUPTED_WRITE'
   from schedule_advance import require_no_pending
   try:
    require_no_pending(self);rearm=self.root/'idle-rearm.json'
-   if rearm.with_name(rearm.name+'.tmp').exists() or rearm.exists() and decode(rearm.read_bytes()).get('phase')!='DONE':return 'REARM_NOT_DONE'
+   if rearm.exists() and decode(rearm.read_bytes()).get('phase')!='DONE':return 'REARM_NOT_DONE'
   except Refused:return 'ADVANCE_NOT_DONE'
   for m in MEMBERS:
    try:v=self.status(m,patience=30)
    except Refused as exc:return 'OWNER_'+m.upper()+'_'+word(exc)
+   if v.get('last_success')!=d.get('last_success'):return 'OWNER_'+m.upper()+'_KNOWS_ANOTHER_LAST_BACKUP'
    if v['phase']!='OPEN' or type(v['child_pid'])is not int or v['run']not in (None,d['run']) or any(x.get('phase')!='DONE' for x in v['operations'].values()):return 'OWNER_'+m.upper()+'_NOT_OPEN_AND_IDLE'
   self.about=None;return None
  @exclusive
@@ -155,7 +162,7 @@ class Coordinator:
   for m in MEMBERS:self.clients[m].call('/relay-bind',{'member':m,'boot':self.doc['boots'][m],'boots':self.doc['boots']})
   for m in START:self.command(m,'start')
   for m in MEMBERS:self.command(m,'verify')
-  self.publish()
+  self.publish();settled(self.root)
  def publish(self):
   # Central external front remains closed throughout individual owner publication.
   for m in MEMBERS:
@@ -210,6 +217,15 @@ class Coordinator:
    return value
   if self.doc['phase']!='OPEN':raise Refused('schedule must precede cold effects')
   self.update(schedule=value);return value
+ @exclusive
+ def take_back(self):
+  """The booking of a backup that was refused while all five were still open."""
+  from given_up import put_aside
+  s=self.doc['schedule']
+  if self.doc['phase']!='OPEN' or self.doc['seals']!={} or self.doc['barrier']is not None:raise Refused('only idle advanced coordinator may rearm')
+  self.observer.call('/submit',{'action':'given-up','due':s['due'],'run':s['run']})
+  put_aside(self.root,('notifications/notification.json',))
+  value={k:v for k,v in self.doc.items() if k not in ('schedule','trigger_failure')};self.save(value);self.doc=value
  def finish_recovery_bootstrap(self):
   from recovery_bootstrap import advance
   return advance(self)
@@ -223,6 +239,9 @@ class Coordinator:
   if path in ('/repair','/repair-status') and body.get('command')=='reopen':
    from coordinator_rearm import control_reopen
    return control_reopen(self,path,body)
+  if path in ('/repair','/repair-status') and body.get('command')=='end-backup':
+   from given_up import control
+   return control(self,path,body)
   if path in ('/repair','/repair-status') and body.get('command')=='rearm-idle':
    from coordinator_rearm import control
    return control(self,path,body)

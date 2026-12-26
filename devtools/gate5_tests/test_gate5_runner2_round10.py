@@ -338,7 +338,7 @@ class FreshAfterBegin(Exact, r4.Base):
         with patch.object(sr, "open_blockers", lambda n: []):
             self.call("begin", "owner-activation:ledger")
         bare = {"staged_services": ["ledger"], "unrelated_staged_changes": 0, "readback_matches_frozen_plan": True,
-                "native_health": "healthy", "control_authentication": "PASS"}
+                "supervisor_logs": __import__("runner2_support").activation_logs("ledger")}
         self.assertExact("STAGED_SCHEMA", self.close, "owner-activation:ledger", bare)
         early = (dt.datetime.now(U) - dt.timedelta(minutes=2)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
         self.assertExact("HEALTH_NOT_FRESH", self.close, "owner-activation:ledger", {**bare, "captured_at": early})
@@ -348,7 +348,7 @@ class FreshAfterBegin(Exact, r4.Base):
         ctx = types.SimpleNamespace(m=None, chain=[{"step": "control-activation", "status": "UNKNOWN", "facts": None,
                                                     "at": dt.datetime.now(U).isoformat()}])
         ev = {"staged_services": ["coordinator", "observer"], "unrelated_staged_changes": 0,
-              "readback_matches_frozen_plan": True, "control_health": "healthy", "control_authentication": "PASS",
+              "readback_matches_frozen_plan": True, "through_the_coordinator": 200, "seo_capabilities_by_env": sorted(sr.SEO_KILLED), "supervisor_logs": __import__("runner2_support").activation_logs(),
               "alert_delivery_receipt_id": "receipt-synthetic-0001",
               "captured_at": (dt.datetime.now(U) - dt.timedelta(minutes=1)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")}
         with patch.object(sr, "first_due_ahead", lambda run, now: None):
@@ -553,8 +553,7 @@ class Round10b(Exact, r4.Base):
         with patch.object(sr, "open_blockers", lambda n: []):
             self.call("begin", "owner-activation:seo")
         bare = {"staged_services": ["seo"], "unrelated_staged_changes": 0, "readback_matches_frozen_plan": True,
-                "seo_capabilities_by_env": sorted(sr.SEO_KILLED), "native_health": "healthy",
-                "control_authentication": "PASS"}
+                "supervisor_logs": __import__("runner2_support").activation_logs("seo")}
         self.assertExact("STAGED_SCHEMA", self.close, "owner-activation:seo", bare)
         early = (dt.datetime.now(U) - dt.timedelta(minutes=2)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
         self.assertExact("HEALTH_NOT_FRESH", self.close, "owner-activation:seo", {**bare, "captured_at": early})

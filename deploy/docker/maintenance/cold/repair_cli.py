@@ -6,6 +6,8 @@ module is also the CLI command contract; secret custody remains parent stdin.
 import copy,time
 from owner_wire import Refused,MEMBERS
 from repair_state import digest
+from owner_wire import canonical
+from given_up import FIRST
 
 def owner_resolution(c,member,operation,command):
  v=c.status(member,operation);record=v['operations'].get(operation)
@@ -182,6 +184,9 @@ def operator_rearm(client):
 def operator_reopen(client):
  """One submit that names the last one it saw; then only reads. A lost answer never opens twice."""
  seen=client.call('/repair-status',{'command':'reopen'})
+ if seen['end_backup_first']:
+  print(canonical({'comes_first':seen['end_backup_first']}).decode(),flush=True)
+  raise Refused(FIRST)
  try:client.call('/repair',{'command':'reopen','after':seen['number']})
  except Refused as exc:
   if str(exc)!='control outcome unavailable':raise
@@ -191,15 +196,20 @@ def operator_reopen(client):
   except Refused:
    time.sleep(.2);continue
   if v['number']>seen['number']+1:raise Refused('another reopening came first')
-  if v['number']==seen['number']+1 and v['last']['phase']=='DONE':return v['last']
+  if v['number']==seen['number']+1 and v['last']['phase']=='DONE' and not v['active']:return v['last'] # the gate opens after the record
   # Ended without DONE, or refused before anything was touched: the coordinator's log line has the word.
   idle=0 if v['active'] else idle+1
-  if idle>10:raise Refused('it stays shut')
+  if idle>10:
+   why=v['why'] or {'reason':'it stays shut','member':None};exc=Refused(why['reason']);exc.member=why['member'];raise exc
   time.sleep(.2)
  raise Refused('rearm status deadline; original intent retained; restore fallback required')
 
-def operator_command(client,command):
- if command=='reopen':return operator_reopen(client)
+def operator_command(client,command,run=None):
+ if command=='end-backup':
+  from given_up import operator_end
+  return operator_end(client,run)
+ # What the two resume commands were for. They left a run that could never be backed up again, and an owner that was fenced or new could not ask the Ledger.
+ if command in ('reopen','resume-originals','resume-sealed'):return operator_reopen(client)
  if command=='rearm-idle':return operator_rearm(client)
  if command=='finish-repaired-run':
   from repaired_retirement import operator_finish
@@ -207,7 +217,7 @@ def operator_command(client,command):
  if command=='finish-advance':
   from schedule_advance import operator_finish
   return operator_finish(client)
- if command not in ('inspect','retry-upload','resume-originals','resume-sealed','finish-cleanup','recover-catalog'):raise Refused('fixed command required')
+ if command not in ('inspect','retry-upload','finish-cleanup','recover-catalog'):raise Refused('fixed command required')
  status=client.call('/repair-status',{'kind':'repair_inspect'})
  if command=='inspect':return status
  body={'command':command,'run':status['run'],'incident_sha256':status['incident_sha256']}

@@ -23,6 +23,7 @@ def inspect(c):
 def submit(c,body):
  if set(body)!={'command','run','incident_sha256'} or body['command']not in ('retry-upload','resume-originals','resume-sealed','finish-cleanup','recover-catalog'):raise Refused('fixed repair command')
  with c.control_lock:
+  if c.doc.get('ended'):raise Refused('this backup was ended')
   existing=c.doc.get('repair_rpc')
   if existing is not None:
    if existing['request']!=body:raise Refused('another repair intent exists')

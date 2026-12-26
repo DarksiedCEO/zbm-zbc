@@ -9,6 +9,7 @@ import copy,hashlib,json,re,sqlite3
 from pathlib import Path
 from owner_wire import canonical,decode,Refused
 MAX_EVENTS=64;MAX_BODY=4096;MAX_TESTS=8 # test mails never take the room of real alerts
+OVER=('COMPLETE','REPAIRED_COMPLETE','GIVEN_UP','MISSED') # the next due counts
 
 def check(ok):
  if not ok:raise Refused('schedule/outbox evidence refused')
@@ -54,7 +55,7 @@ class Schedule:
   current=self.current();due=config['first_due']
   if current is not None:
    check(current['due']>=due and (current['due']-due)%config['cadence']==0)
-   due=current['due']+(config['cadence'] if current['phase'] in ('COMPLETE','REPAIRED_COMPLETE') else 0)
+   due=current['due']+(config['cadence'] if current['phase'] in OVER else 0)
   valid_due(due);valid_due(due+config['grace'])
   return {'state':'ARMED','expected_due':due}
  def close(self):self.db.close()
@@ -64,7 +65,7 @@ class Schedule:
   if row is None:return None
   check(len(row[0])<=8192);v=decode(row[0].encode())
   check(set(v)=={'due','trigger_id','run','phase','completion'});valid_due(v['due']);valid_run(v['run'])
-  check(v['trigger_id']=='scheduled-'+str(v['due']) and v['phase'] in ('BOUND','DISPATCHED','FAILED','COMPLETE','REPAIRED_COMPLETE'))
+  check(v['trigger_id']=='scheduled-'+str(v['due']) and v['phase'] in ('BOUND','DISPATCHED','FAILED',*OVER))
   return v
  def save(self,v):
   raw=canonical(v);check(len(raw)<=8192)
@@ -75,10 +76,9 @@ class Schedule:
    config=self.configuration()
    if config is not None:check(due==self.monitoring()['expected_due'])
    old=self.current()
-   if old and old['phase'] not in ('COMPLETE','REPAIRED_COMPLETE'):
+   if old and old['phase'] not in OVER:
     check(old['due']==due and old['run']==run);self.db.commit();return old
-   if old:check(due>old['due'] and run!=old['run'])
-   check(self.db.execute('SELECT count(*) FROM events').fetchone()[0]<MAX_EVENTS)
+   if old:check(due>old['due'] and (run!=old['run'] or old['phase']in ('GIVEN_UP','MISSED')))
    value={'due':due,'trigger_id':'scheduled-'+str(due),'run':run,'phase':'BOUND','completion':None};self.save(value);self.db.commit();return value
   except BaseException:self.db.rollback();raise
  def dispatched(self,due,run):
@@ -106,20 +106,17 @@ class Schedule:
    v=self.current();config=self.configuration();event=None
    # Armed deadline is durable and cannot be moved by observer arguments/restart.
    grace=config['grace'] if config is not None else deadline
-   if v and v['phase'] not in ('COMPLETE','REPAIRED_COMPLETE') and (v['phase']=='FAILED' or now>=v['due']+grace):
+   if v and v['phase'] not in OVER and (v['phase']=='FAILED' or now>=v['due']+grace):
     code='BACKUP_FAILED' if v['phase']=='FAILED' else 'MISSED_COMPLETION'
     event={'trigger_id':v['trigger_id'],'run':v['run'],'due':v['due'],'error':code}
-   elif config is not None and (v is None or v['phase'] in ('COMPLETE','REPAIRED_COMPLETE')):
+   elif config is not None and (v is None or v['phase'] in OVER):
     due=self.monitoring()['expected_due']
     if now>=due+grace:event={'trigger_id':'scheduled-'+str(due),'run':None,'due':due,'error':'MISSING_TRIGGER'}
+    # Told, and the next one is due: go on with that one, or every later day would be told as missed.
+    if now>=due+config['cadence'] and event is not None and self.db.execute('SELECT 1 FROM events WHERE id=?',(digest(event),)).fetchone():
+     self.save({'due':due,'trigger_id':'scheduled-'+str(due),'run':'cold-'+'0'*32,'phase':'MISSED','completion':None});event=None
    if event is not None:
-    eid=digest(event);body={'event':event,'to':['andre@zbestmedia.com'],'cc':['hello@zbestmedia.com'],'copy_is_independent_fallback':False,'idempotency_key':'cold-alert/'+eid}
-    raw=canonical(body);check(len(raw)<=MAX_BODY)
-    row=self.db.execute('SELECT body,sha FROM events WHERE id=?',(eid,)).fetchone()
-    if row:check(row==(raw.decode(),hashlib.sha256(raw).hexdigest()))
-    else:
-     check(self.db.execute('SELECT count(*) FROM events').fetchone()[0]<MAX_EVENTS)
-     self.db.execute('INSERT INTO events VALUES(?,?,?,?,0)',(eid,raw.decode(),hashlib.sha256(raw).hexdigest(),'PENDING'))
+    self.insert(event)
    self.db.commit()
   except BaseException:self.db.rollback();raise
   return self.pending()
@@ -134,15 +131,8 @@ class Schedule:
   check(member in ('coordinator','ledger','finance','legal','compliance','seo'))
   check(type(identity)is str and re.fullmatch('[0-9a-f]{64}',identity)is not None)
   event={'trigger_id':'archive-'+identity,'run':None,'due':None,'error':'ARCHIVE_FULL','member':member}
-  eid=digest(event);body={'event':event,'to':['andre@zbestmedia.com'],'cc':['hello@zbestmedia.com'],'copy_is_independent_fallback':False,'idempotency_key':'cold-alert/'+eid}
-  raw=canonical(body);check(len(raw)<=MAX_BODY);self.transaction()
-  try:
-   old=self.db.execute('SELECT body,sha FROM events WHERE id=?',(eid,)).fetchone()
-   if old is not None:check(old==(raw.decode(),hashlib.sha256(raw).hexdigest()))
-   else:
-    check(self.db.execute('SELECT count(*) FROM events').fetchone()[0]<MAX_EVENTS)
-    self.db.execute('INSERT INTO events VALUES(?,?,?,?,0)',(eid,raw.decode(),hashlib.sha256(raw).hexdigest(),'PENDING'))
-   self.db.commit()
+  self.transaction()
+  try:eid=self.insert(event);self.db.commit()
   except BaseException:self.db.rollback();raise
   return {'event_id':eid,'retained':True}
  @staticmethod
@@ -151,36 +141,48 @@ class Schedule:
   return {'trigger_id':'test-%04d'%number,'run':None,'due':None,'error':'TEST'}
  def test_alert(self,number):
   """One test mail for a number, for ever: the same number again adds nothing and sends nothing."""
-  event=self.test_event(number);eid=digest(event);body={'event':event,'to':['andre@zbestmedia.com'],'cc':['hello@zbestmedia.com'],'copy_is_independent_fallback':False,'idempotency_key':'cold-alert/'+eid}
-  raw=canonical(body);check(len(raw)<=MAX_BODY);self.transaction()
+  event=self.test_event(number);self.transaction()
   try:
-   old=self.db.execute('SELECT body,sha FROM events WHERE id=?',(eid,)).fetchone()
-   if old is not None:check(old==(raw.decode(),hashlib.sha256(raw).hexdigest()))
-   else:
-    kept=[decode(b.encode())['event']['error'] for b,in self.db.execute('SELECT body FROM events')]
-    check(len(kept)<MAX_EVENTS and kept.count('TEST')<MAX_TESTS)
-    self.db.execute('INSERT INTO events VALUES(?,?,?,?,0)',(eid,raw.decode(),hashlib.sha256(raw).hexdigest(),'PENDING'))
-   self.db.commit()
+   if self.db.execute('SELECT 1 FROM events WHERE id=?',(digest(event),)).fetchone()is None:
+    check([decode(b.encode())['event']['error'] for b,in self.db.execute('SELECT body FROM events')].count('TEST')<MAX_TESTS)
+   self.insert(event);self.db.commit()
   except BaseException:self.db.rollback();raise
   return self.test_delivery(number)
  def test_delivery(self,number):
   row=self.db.execute('SELECT delivery FROM events WHERE id=?',(digest(self.test_event(number)),)).fetchone()
   return {'number':number,'delivery':row[0] if row else 'NOT_ASKED'}
- def recovery_locked(self,run,identity):
-  valid_run(run)
+ def recovery_locked(self,run,identity,member=None,word=None):
+  valid_run(run);check(member in (None,'ledger','finance','legal','compliance','seo') and (word is None or type(word)is str and re.fullmatch('[A-Z0-9_]{1,60}',word)is not None))
   check(type(identity)is str and re.fullmatch('[0-9a-f]{64}',identity)is not None)
-  event={'trigger_id':'recovery-'+identity,'run':run,'due':None,'error':'RECOVERY_LOCKED'}
-  eid=digest(event);body={'event':event,'to':['andre@zbestmedia.com'],'cc':['hello@zbestmedia.com'],'copy_is_independent_fallback':False,'idempotency_key':'cold-alert/'+eid}
-  raw=canonical(body);check(len(raw)<=MAX_BODY);self.transaction()
-  try:
-   old=self.db.execute('SELECT body,sha FROM events WHERE id=?',(eid,)).fetchone()
-   if old is not None:check(old==(raw.decode(),hashlib.sha256(raw).hexdigest()))
-   else:
-    check(self.db.execute('SELECT count(*) FROM events').fetchone()[0]<MAX_EVENTS)
-    self.db.execute('INSERT INTO events VALUES(?,?,?,?,0)',(eid,raw.decode(),hashlib.sha256(raw).hexdigest(),'PENDING'))
-   self.db.commit()
+  event={'trigger_id':'recovery-'+identity,'run':run,'due':None,'error':'RECOVERY_LOCKED',**({'member':member,'word':word} if word else {})}
+  self.transaction()
+  try:eid=self.insert(event);self.db.commit()
   except BaseException:self.db.rollback();raise
   return {'event_id':eid,'retained':True}
+ def insert(self,event):
+  """In a transaction. One event is one row, for as long as it is kept. At the limit the oldest one whose mail is over makes room: never one that was not
+  sent yet, no test (its number is used up for ever), and nothing about the due that counts now, which would be told a second time."""
+  eid=digest(event);body={'event':event,'to':['andre@zbestmedia.com'],'cc':['hello@zbestmedia.com'],'copy_is_independent_fallback':False,'idempotency_key':'cold-alert/'+eid}
+  raw=canonical(body);check(len(raw)<=MAX_BODY)
+  old=self.db.execute('SELECT body,sha FROM events WHERE id=?',(eid,)).fetchone()
+  if old is not None:check(old==(raw.decode(),hashlib.sha256(raw).hexdigest()));return eid
+  current=self.current();due=self.monitoring()['expected_due'];kept=self.db.execute('SELECT id,body,delivery FROM events ORDER BY rowid').fetchall()
+  if len(kept)>=MAX_EVENTS:
+   told=[(oid,decode(text.encode())['event']) for oid,text,delivery in kept if delivery in ('ACCEPTED','FAILED','UNKNOWN')]
+   old=[oid for oid,e in told if e['error']!='TEST' and (e['due']is None or e['due']not in (due,current and current['due']))];check(old!=[])
+   self.db.execute('DELETE FROM events WHERE id=?',(old[0],))
+  self.db.execute('INSERT INTO events VALUES(?,?,?,?,0)',(eid,raw.decode(),hashlib.sha256(raw).hexdigest(),'PENDING'));return eid
+ def given_up(self,due,run):
+  """A person opened the business again, or a backup was refused before it closed anything: this due is over. It is told by mail if it was not yet."""
+  valid_due(due);valid_run(run);self.transaction()
+  try:
+   v=self.current();check(v is not None and v['due']==due and v['run']==run)
+   if v['phase'] not in OVER:
+    told=[{'trigger_id':v['trigger_id'],'run':run,'due':due,'error':e} for e in ('BACKUP_FAILED','MISSED_COMPLETION')]
+    if not any(self.db.execute('SELECT 1 FROM events WHERE id=?',(digest(e),)).fetchone() for e in told):self.insert(told[0])
+    v['phase']='GIVEN_UP';self.save(v)
+   self.db.commit();return v
+  except BaseException:self.db.rollback();raise
  def attempt(self,eid,outcome):
   """Synthetic-only delivery outcome. DISPATCHING is durable before invocation."""
   check(outcome in ('ACCEPTED','FAILED','UNKNOWN'));self.pending(include_terminal=True);self.transaction()

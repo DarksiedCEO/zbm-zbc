@@ -8,6 +8,7 @@ from clean_receipt import python_receipt,ledger_receipt
 from cold_front import Front
 from cold_capture import source_inventory
 from supervisor_log import say,word
+from child_log import ChildLog,prune
 import gate3_restic as engine
 PREFIX={'ledger':'LEDGER','finance':'FIN','legal':'LEGAL','compliance':'COMPLIANCE','seo':'SEO'}
 LOCK={'ledger':'ledger.jsonl.lock','finance':'fin.lock','legal':'legal.lock','compliance':'compliance.lock','seo':'seo.lock'}
@@ -54,6 +55,7 @@ class Owner:
   from volume_layout import Layout,member_root
   self.layout=Layout(member_root(self.member,config['app_env']),self.member);self.root=self.layout.control;self.source=self.layout.source
   self.journal=Journal(self.root/'owner-state.json',self.member,self.boot)
+  prune(self.root)
   self.password=config['backup_password'];self.token=config['coord_token'];self.transport_credentials=dict(config['transport_credentials'])
   if not isinstance(self.password,str) or not 32<=len(self.password)<=128:raise Refused('backup credential shape')
   supplied=config['app_env'];prefix=PREFIX[self.member]
@@ -74,6 +76,7 @@ class Owner:
   install_recovery(self)
   self.why='EARLIER_RUN' if self.journal.recovered else 'NEW'
   if self.left_in_order():self.why='EARLIER_RUN_LEFT_IN_ORDER'
+  if self.journal.leftovers:say('owner',member=self.member,boot=self.boot,reason='INTERRUPTED_WRITE_PUT_ASIDE',files=self.journal.leftovers)
   self.tell()
  def left_in_order(self):
   from left_in_order import found
@@ -96,10 +99,7 @@ class Owner:
   from native_readiness import parse
   child=self.child;nonce=self.child_nonce;epoch=self.epoch
   if child is None or child.poll() is not None:raise Refused('readiness child absent')
-  self.log_handle.flush();fd=self.log_handle.fileno()
-  if os.fstat(fd).st_size>262144:raise Refused('native log envelope')
-  text=os.pread(fd,262145,0).decode('utf-8')
-  proof=parse(text,child.pid,nonce,self.member,epoch)
+  proof=parse(self.log.proof(),child.pid,nonce,self.member,epoch)
   if self.child is not child or child.poll() is not None or self.child_nonce!=nonce or self.epoch!=epoch:raise Refused('readiness child changed')
   return proof
  def initialize(self):
@@ -116,7 +116,7 @@ class Owner:
   used(self) # an application that runs has no note
   os.chown(self.source,10001,10001)
   self.seq+=1;self.child_nonce=secrets.token_hex(16);self.epoch='owner-'+str(self.seq)
-  self.log=self.root/('child-'+str(self.seq)+'.log');self.log_handle=self.log.open('w+b')
+  self.log=ChildLog(self.root/('child-'+str(self.seq)+'.log'))
   cmd=['/usr/bin/setpriv','--reuid=10001','--regid=10001','--clear-groups','--no-new-privs','--bounding-set=-all','--inh-caps=-all','--ambient-caps=-all','--']+(['/opt/zbm-maintenance/bin/ledger-server'] if self.member=='ledger' else ['/opt/venv/bin/python','-B','/opt/zbm-maintenance/cold/native_entrypoint.py',self.member,self.epoch])
   child_env=dict(self.env,ZBM_STARTUP_PROFILE='existing-store',COLD_INSTANCE=self.child_nonce);child_fd=None;parent_fd=None
   if self.member=='compliance' and self.env.get('COMPLIANCE_SCHEDULER_ENABLED','').strip()=='1':
@@ -124,8 +124,11 @@ class Owner:
    from scheduler_channel import Parent
    parent_fd,child_fd=socket.socketpair();child_env['COLD_SCHEDULER_FD']=str(child_fd.fileno())
    self.scheduler_control=Parent(parent_fd,self.epoch,self.child_nonce)
-  try:self.child=subprocess.Popen(cmd,env=child_env,stdout=self.log_handle,stderr=subprocess.STDOUT,start_new_session=True,pass_fds=(child_fd.fileno(),) if child_fd else ())
+  try:
+   self.child=subprocess.Popen(cmd,env=child_env,stdout=self.log.write,stderr=subprocess.STDOUT,start_new_session=True,pass_fds=(child_fd.fileno(),) if child_fd else ())
+   self.log.started()
   except BaseException:
+   self.log.close()
    if self.scheduler_control is not None:self.scheduler_control.close();self.scheduler_control=None
    raise
   finally:
@@ -140,16 +143,14 @@ class Owner:
   if type(pid)is not int or pid<=0 or child.poll()is not None or os.getpgid(pid)!=pid:raise Refused('owned live process group required')
   os.killpg(pid,signal.SIGTERM);code=child.wait(seconds)
   if not absent(self.child.pid):raise Refused('owned process group survives')
-  self.log_handle.flush()
-  if self.log.stat().st_size>262144:raise Refused('native log envelope')
-  text=self.log.read_text();pid=self.child.pid
+  self.log.finish(max(1,min(10,end-time.monotonic())));text=self.log.proof()
   if self.member=='ledger':
    if code!=0:raise Refused('Ledger nonclean exit')
    proof=ledger_receipt(text,pid)
   else:
    if code!=143:raise Refused('Python nonclean exit')
    proof=python_receipt(text,pid,self.child_nonce,self.member,self.epoch)
-  self.log_handle.close()
+  self.log.close()
   with self.mutex:self.child=None
   if self.scheduler_control is not None:self.scheduler_control.close();self.scheduler_control=None
   fd=os.open(self.source/LOCK[self.member],os.O_RDWR);fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
@@ -253,7 +254,7 @@ class Owner:
    with self.front.cv:self.front.opened=False
   if self.guard is not None:self.guard_identity()
   resources={n:(Path('/sys/fs/cgroup')/n).read_text() for n in ('memory.current','memory.peak','memory.events','memory.swap.current','pids.current','pids.events') if (Path('/sys/fs/cgroup')/n).exists()}
-  return {'capacity_policy_sha256':fingerprint(),'relay':{'mode':self.relay_mode,'active':self.relay.active,'unknown':self.relay.unknown,'counts':dict(self.relay.counts)},'backup_failure':getattr(self,'backup_failure',None),'last_success':self.journal.doc.get('last_success'),'failure':getattr(self,'failure',None),'resources':resources,'member':self.member,'boot':self.boot,'phase':self.phase,'run':self.journal.doc['run'],'child_pid':child.pid if child else None,'fenced':self.fenced or self.journal.recovered,'in_doubt':self.fenced,'left_in_order':self.left_in_order()is not None,'operations':{k:{kk:vv for kk,vv in v.items() if kk!='receipt' or k==operation} for k,v in self.visible_operations().items()}}
+  return {'capacity_policy_sha256':fingerprint(),'relay':{'mode':self.relay_mode,'active':self.relay.active,'unknown':self.relay.unknown,'counts':dict(self.relay.counts)},'backup_failure':getattr(self,'backup_failure',None),'last_success':self.journal.doc.get('last_success'),'failure':getattr(self,'failure',None),'resources':resources,'member':self.member,'boot':self.boot,'phase':self.phase,'run':self.journal.doc['run'],'child_pid':child.pid if child else None,'fenced':self.fenced or self.journal.recovered,'in_doubt':self.fenced,'busy':bool(self.worker and self.worker.is_alive() or self.repairs.worker and self.repairs.worker.is_alive()),'left_in_order':self.left_in_order()is not None,'operations':{k:{kk:vv for kk,vv in v.items() if kk!='receipt' or k==operation} for k,v in self.visible_operations().items()}}
  def visible_operations(self):
   ops=dict(self.journal.doc['operations']);old=self.journal.doc.get('last_retirement')
   if old:ops[old['operation']]=old['record']
@@ -262,7 +263,7 @@ class Owner:
   with self.mutex:
    if not isinstance(body,dict) or body.get('member')!=self.member:raise Refused('member binding')
    if self.leaving and path!='/status':raise Refused('owner is leaving')
-   if path in ('/rearm','/rearm-status'):
+   if path in ('/rearm','/rearm-status','/rearm-check'):
     from owner_rearm import dispatch
     return dispatch(self,path,body)
    if path=='/rearm-close':
