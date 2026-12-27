@@ -23,7 +23,7 @@ def members(c,value):
 
 def preserve(c,request):
  preflight(c);p=c.root/'catalog-repair-original.json'
- if p.exists() or p.is_symlink() or p.with_name(p.name+'.tmp').exists():raise Refused('catalog repair custody exists')
+ if p.exists() or p.is_symlink():raise Refused('catalog repair custody exists')
  if digest(c.doc)!=request['incident_sha256']:raise Refused('catalog original incident mismatch')
  save(p,c.doc)
 

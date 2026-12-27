@@ -50,7 +50,7 @@ def walk(now=None):
         return real(kind, ev, d, frozen, step=step, ctx=ctx, evidence_sha=evidence_sha, now=now)
     with rs.before_the_merge():
         frozen, git = r18.frozen_with(), sr.PlannedMerge(rs.reviewed_head())
-        with patch.object(sr, "verify_facts", note):
+        with patch.object(sr, "verify_facts", note), patch.object(sr, "TRIGGER_HAS_ENDED", rs.TRIGGER_HAS_ENDED):  # the times of a real sitting
             walk.final = sr.rehearse(frozen, git=git, now=now).chain
     return frozen, seen
 
@@ -343,11 +343,12 @@ class EveryId(Walk):
 INSTANT = {  # kind -> {key of the evidence: where its instant is}; '=' the key is an instant; text in brackets: why it needs none
     "baseline": "captured_at", "close_export": "captured_at", "adopt": "captured_at", "converge": "captured_at", "inventory": "captured_at", "writer_export": "captured_at", "commission_export": "captured_at",
     "images_before": "captured_at", "decisions": "(typed at this terminal)", "writer_state": "(the writer's own file)", "attest": "(a statement, not a readback)",
-    "repoint": "captured_at", "seo_activation": "captured_at", "schedule": {"trigger_runs": "?trigger_runs.captured_at", "*": "captured_at"}, "compliance_guard": "captured_at",
+    "repoint": "captured_at", "seo_activation": {"supervisor_logs": "?supervisor_logs.*.captured_at", "*": "captured_at"},
+    "schedule": {"trigger_runs": "?trigger_runs.captured_at", "supervisor_logs": "?supervisor_logs.*.captured_at", "*": "captured_at"}, "compliance_guard": "captured_at",
     "commission_guard": "captured_at", "crash": "captured_at", "capacity": {"end_state_export": "?end_state_export.captured_at", "*": "measured_at"}, "routing": {"services": "services.*.captured_at", "*": "captured_at"},
     "production_readback": {"services": "services.*.captured_at", "result": "(a statement)", "checked": "(a statement)",
                             "main_merge_commit": "(checked with local git)", "reviewed_head_commit": "(the plan's)"},
-    "staged": {"converged_export": "?converged_export.captured_at", "converged_values": "?converged_values.captured_at", "own_start_commands": "?own_start_commands.captured_at",
+    "staged": {"converged_export": "?converged_export.captured_at", "converged_values": "?converged_values.captured_at", "own_start_commands": "?own_start_commands.captured_at", "supervisor_logs": "?supervisor_logs.*.captured_at",
                "*": "captured_at"},
     "secret_commit": {"services": "services.*.captured_at", "live_variable_names": "live_names_captured_at", "live_names_captured_at": "=", "*": "captured_at"},
     "ledger_switch": {"compliance_variable_names": "compliance_names_captured_at", "compliance_names_captured_at": "=", "*": "captured_at"},

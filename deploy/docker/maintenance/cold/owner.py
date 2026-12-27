@@ -99,6 +99,8 @@ class Owner:
   from native_readiness import parse
   child=self.child;nonce=self.child_nonce;epoch=self.epoch
   if child is None or child.poll() is not None:raise Refused('readiness child absent')
+  end=time.monotonic()+10 # the line comes through the log's own thread: the application can answer a moment earlier
+  while 'PYTHON_NATIVE_READY ' not in self.log.proof() and child.poll()is None and time.monotonic()<end:time.sleep(.05)
   proof=parse(self.log.proof(),child.pid,nonce,self.member,epoch)
   if self.child is not child or child.poll() is not None or self.child_nonce!=nonce or self.epoch!=epoch:raise Refused('readiness child changed')
   return proof
@@ -254,7 +256,7 @@ class Owner:
    with self.front.cv:self.front.opened=False
   if self.guard is not None:self.guard_identity()
   resources={n:(Path('/sys/fs/cgroup')/n).read_text() for n in ('memory.current','memory.peak','memory.events','memory.swap.current','pids.current','pids.events') if (Path('/sys/fs/cgroup')/n).exists()}
-  return {'capacity_policy_sha256':fingerprint(),'relay':{'mode':self.relay_mode,'active':self.relay.active,'unknown':self.relay.unknown,'counts':dict(self.relay.counts)},'backup_failure':getattr(self,'backup_failure',None),'last_success':self.journal.doc.get('last_success'),'failure':getattr(self,'failure',None),'resources':resources,'member':self.member,'boot':self.boot,'phase':self.phase,'run':self.journal.doc['run'],'child_pid':child.pid if child else None,'fenced':self.fenced or self.journal.recovered,'in_doubt':self.fenced,'busy':bool(self.worker and self.worker.is_alive() or self.repairs.worker and self.repairs.worker.is_alive()),'left_in_order':self.left_in_order()is not None,'operations':{k:{kk:vv for kk,vv in v.items() if kk!='receipt' or k==operation} for k,v in self.visible_operations().items()}}
+  return {'capacity_policy_sha256':fingerprint(),'relay':{'mode':self.relay_mode,'active':self.relay.active,'unknown':self.relay.unknown,'counts':dict(self.relay.counts)},'backup_failure':getattr(self,'backup_failure',None),'last_success':self.journal.doc.get('last_success'),'failure':getattr(self,'failure',None),'resources':resources,'member':self.member,'boot':self.boot,'phase':self.phase,'run':self.journal.doc['run'],'child_pid':child.pid if child else None,'fenced':self.fenced or self.journal.recovered,'in_doubt':self.fenced,'rearm_base':self.journal.doc.get('rearm_base'),'busy':bool(self.worker and self.worker.is_alive() or self.repairs.worker and self.repairs.worker.is_alive()),'left_in_order':self.left_in_order()is not None,'operations':{k:{kk:vv for kk,vv in v.items() if kk!='receipt' or k==operation} for k,v in self.visible_operations().items()}}
  def visible_operations(self):
   ops=dict(self.journal.doc['operations']);old=self.journal.doc.get('last_retirement')
   if old:ops[old['operation']]=old['record']

@@ -45,7 +45,7 @@ def submit(c,body):
     from typed_cleanup_repair import raw
     from owner_wire import decode
     archive=c.root/'cleanup-terminal-coordinator.json'
-    if archive.with_name(archive.name+'.tmp').exists() or archive.is_symlink():raise Refused('ambiguous coordinator reconciliation')
+    if archive.is_symlink():raise Refused('ambiguous coordinator reconciliation')
     if not archive.exists():immutable(archive,c.doc)
     elif decode(raw(archive,262144)).get('repair_rpc',{}).get('request')!=body:raise Refused('coordinator reconciliation identity')
     c.update(repair_rpc={'request':copy.deepcopy(body),'phase':'APPLYING','result':None})

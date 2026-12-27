@@ -7,6 +7,7 @@ import hashlib,os
 from pathlib import Path
 from owner_wire import Refused,canonical,decode
 from metadata_retirement import read,save,CAP
+from leftover import aside
 SLOT_BYTES=CAP
 SLOTS=4
 ALERT_BYTES=16384
@@ -19,6 +20,7 @@ class Archive:
   self.root.mkdir(mode=0o700,exist_ok=True)
  def scan(self):
   allowed={'slot-'+str(i)+'.json' for i in range(SLOTS)}
+  for n in allowed:aside(self.root/(n+'.tmp'),self.control)
   if any(p.name not in allowed for p in self.root.iterdir()):raise Refused('interrupted or unknown archive entry')
   values=[];seen=set();total=0
   for p in sorted(self.root.iterdir()):

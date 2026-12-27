@@ -70,8 +70,6 @@ def finish(c):
  fresh(c,a)
  current=decode(read(c.path))
  if current not in (a['old'],a['new']) or c.doc!=current:raise Refused('advance exact old/new required')
- # A failed save may leave an exact prefix of the already predetermined NEW.
- if c.path.with_suffix('.tmp').exists():raise Refused('legacy coordinator temp requires supported loader')
  for m in MEMBERS:
   body={'member':m,'boot':a['old']['boots'][m],'run':a['old']['run'],'action':'metadata-retire','advance_sha256':a['identity']}
   expected={'member':m,'boot':body['boot'],'run':body['run'],'advance_sha256':a['identity'],'metadata_retired':True}
@@ -90,10 +88,22 @@ def finish(c):
   p=c.root/name
   if p.exists():p.unlink();sync(p.parent)
  # Use fixed atomic writer for resumable partial NEW replacement, not new run ID.
- save(c.path,a['new']);c.doc=copy.deepcopy(a['new']);c.counts={};c.catalog.proof=None;c.completion.published=None
+ save(c.path,a['new'],then=lambda:setattr(c,'doc',copy.deepcopy(a['new'])));c.counts={};c.catalog.proof=None;c.completion.published=None
  save(c.root/'advance.json',dict(a,phase='DONE'))
  return c.doc['run']
 
+def settle(c):
+ """The next run is published last: once run.json names it, everything before it was done, and only the word DONE is missing. Cut off there, it is written now."""
+ from repair_slots import inventory
+ p=c.root/'advance.json'
+ if p.exists():
+  try:a=archive(c)
+  except (Refused,KeyError,TypeError):a=None # unreadable: whoever needs it refuses, and a person's reopen puts it aside
+  if a and a['phase']!='DONE' and a['new']['run']==c.doc['run']:save(p,dict(a,phase='DONE'))
+ for p in [d/'repaired-retirement.json' for d in inventory(c.root)]+[c.root/'repaired-retirement.json']:
+  if p.exists():
+   s=decode(read(p))
+   if s.get('phase')!='DONE' and (s.get('new') or {}).get('run')==c.doc['run']:save(p,dict(s,phase='DONE'))
 def require_no_pending(c):
  from repair_slots import inventory
  candidates=[d/'repaired-retirement.json' for d in inventory(c.root) if (d/'repaired-retirement.json').exists()]
@@ -105,7 +115,7 @@ def require_no_pending(c):
   r=decode(read(p))
   if r.get('phase')!='DONE' and (r.get('new') or {}).get('run')==c.doc.get('run'):raise Refused('finish-repaired-run required')
  p=c.root/'advance.json'
- if (c.root/'advance.json.tmp').exists() or (c.root/'run.json.tmp').exists() or (p.exists() and archive(c)['phase']!='DONE'):raise Refused('finish-advance required before new backup')
+ if p.exists() and archive(c)['phase']!='DONE':raise Refused('finish-advance required before new backup')
 
 def control(c,path,body):
  import threading

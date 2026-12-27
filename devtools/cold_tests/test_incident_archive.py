@@ -22,8 +22,11 @@ class Cases(unittest.TestCase):
    a=Archive(Path(d))
    for v in ({'identity':'x','phase':'PENDING','evidence':{}},{'identity':'x','phase':'RESOLVED','evidence':{'x':'x'*SLOT_BYTES}}):
     with self.assertRaises(Refused):a.append(v)
-   (a.root/'slot-0.json.tmp').write_text('{}')
-   with self.assertRaises(Refused):a.append({'identity':'x','phase':'RESOLVED','evidence':{}})
+   (a.root/'slot-0.json.tmp').write_text('{}') # cut off before it was published: kept beside, and in nobody's way
+   self.assertEqual(a.append({'identity':'x','phase':'RESOLVED','evidence':{}})['slot'],'slot-0.json')
+   self.assertEqual([p.read_text() for p in (Path(d)/'leftovers').iterdir()],['{}'])
+   (a.root/'something').write_text('{}') # what nobody knows still stops it
+   with self.assertRaises(Refused):a.append({'identity':'y','phase':'RESOLVED','evidence':{}})
 if __name__=='__main__':unittest.main()
 
 class OutboxCases(unittest.TestCase):
@@ -31,6 +34,6 @@ class OutboxCases(unittest.TestCase):
   from schedule_state import Schedule
   with tempfile.TemporaryDirectory() as d:
    p=Path(d)/'outbox.db';s=Schedule(p)
-   a=s.archive_full('ledger','a'*64);s.close();s=Schedule(p)
-   self.assertEqual(a,s.archive_full('ledger','a'*64))
-   self.assertEqual(len(s.pending()),1);s.close()
+   a=s.archive_full('ledger','a'*64,1000);s.close();s=Schedule(p)
+   self.assertEqual(a,s.archive_full('ledger','a'*64,2000))
+   self.assertEqual([x['key'] for x in s.troubles(3000)],['ARCHIVE_FULL:ledger']);s.close()

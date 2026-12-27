@@ -120,11 +120,11 @@ class EveryControlFile(unittest.TestCase):
             for n in names:
                 (root / n).parent.mkdir(parents=True, exist_ok=True)
                 (root / n).write_text(n)
-            self.assertEqual(leftover.sweep(root, lambda: order.append(len(list(root.rglob("*.tmp"))))), len(names))
+            self.assertEqual(leftover.sweep(root, lambda found: order.append(len(found))), len(names))
             self.assertEqual((order, sorted(p.parent.name for p in root.rglob("*.tmp"))), ([len(names)], ["leftovers"] * leftover.KEPT))
             for p in (root / "leftovers").iterdir():
                 self.assertEqual(p.read_text().rsplit("/", 1)[-1], p.name.split("-", 1)[1])
-            self.assertEqual((leftover.sweep(root, lambda: order.append(0)), len(order)), (0, 1))
+            self.assertEqual((leftover.sweep(root, lambda found: order.append(0)), len(order)), (0, 1))
 
     def test_a_failed_write_in_a_living_process(self):
         with tempfile.TemporaryDirectory() as d:

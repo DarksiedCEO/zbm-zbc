@@ -1,42 +1,49 @@
-import _runtime_path
-import tempfile,unittest
+"""A recovery that is locked: said once by the recovery, durable at the observer, over when the coordinator is fine again."""
+import tempfile
+import time
+import unittest
 from pathlib import Path
-from unittest.mock import patch,Mock
-from datetime import datetime,timezone
+
+import _runtime_path  # noqa: F401
 from observer_control import Control
-from schedule_state import MAX_EVENTS
-from cold_alerts import Alerts
 from owner_wire import Refused
+
+BODY = {"action": "recovery-locked", "run": "cold-" + "b" * 32, "identity": "c" * 64}
+FINE = {"action": "state", "run": BODY["run"], "kind": "fine", "word": "FINE", "member": None, "command": None, "open": True, "opened": None}
+
+
 class RecoveryAlert(unittest.TestCase):
- def test_durable_idempotent_without_schedule_mutation(self):
-  with tempfile.TemporaryDirectory() as d:
-   p=Path(d)/'monitor.sqlite';c=Control(p,'a'*64,first_due=2000000000,cadence=86400,grace=900)
-   body={'action':'recovery-locked','run':'cold-'+'b'*32,'identity':'c'*64}
-   before=c.dispatch('/status',{'kind':'monitor_status'})
-   one=c.dispatch('/submit',body);self.assertEqual(one,c.dispatch('/submit',body));c.close()
-   c=Control(p,'a'*64,first_due=2000000000,cadence=86400,grace=900)
-   self.assertEqual(before,c.dispatch('/status',{'kind':'monitor_status'}))
-   with c.store() as s:
-    rows=s.pending();self.assertEqual(len(rows),1);self.assertEqual(rows[0]['body']['event']['error'],'RECOVERY_LOCKED')
-   c.close()
- def test_fixed_shape_and_capacity_never_evict(self):
-  with tempfile.TemporaryDirectory() as d:
-   c=Control(Path(d)/'monitor.sqlite','a'*64,first_due=2000000000,cadence=86400,grace=900)
-   base={'action':'recovery-locked','run':'cold-'+'b'*32,'identity':'c'*64}
-   for bad in (dict(base,reason='secret'),dict(base,run='bad'),dict(base,identity='bad')):
-    with self.assertRaises(Refused):c.dispatch('/submit',bad)
-   for i in range(MAX_EVENTS):c.dispatch('/submit',dict(base,identity=f'{i:064x}'))
-   with self.assertRaises(Refused):c.dispatch('/submit',base)
-   with c.store() as s:self.assertEqual(len(s.pending()),MAX_EVENTS)
-   c.close()
- def test_existing_alert_bridge_maps_locked(self):
-  with tempfile.TemporaryDirectory() as d:
-   c=Control(Path(d)/'monitor.sqlite','a'*64,first_due=2000000000,cadence=86400,grace=900)
-   c.dispatch('/submit',{'action':'recovery-locked','run':'cold-'+'b'*32,'identity':'c'*64})
-   dispatcher=Mock();dispatcher.step.return_value={'primary':'ACCEPTED','secondary':'ACCEPTED'}
-   with patch('cold_alerts.FallbackDispatcher',return_value=dispatcher):
-    a=Alerts(c,Path(d)/'outbox',{},None);a.tick(datetime.now(timezone.utc))
-   self.assertEqual(dispatcher.step.call_args.args[0]['error'],'LOCKED')
-   with c.store() as s:self.assertEqual(s.pending(),[])
-   c.close()
-if __name__=='__main__':unittest.main()
+    def setUp(self):
+        self.path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "monitor.sqlite"
+
+    def control(self):
+        return Control(self.path, "a" * 64, first_due=2000000000, cadence=86400, grace=900)
+
+    def keys(self, c):
+        with c.store() as s:
+            return [x["key"] for x in s.troubles(int(time.time()))]
+
+    def test_durable_idempotent_and_over_when_it_is_fine(self):
+        c = self.control()
+        before = c.dispatch("/status", {"kind": "monitor_status"})
+        one = c.dispatch("/submit", BODY)
+        self.assertEqual((one, set(one)), (c.dispatch("/submit", BODY), {"event_id", "retained"}))
+        c.close()
+        c = self.control()
+        self.assertEqual((before, self.keys(c)), (c.dispatch("/status", {"kind": "monitor_status"}), ["RECOVERY_LOCKED"]))
+        start = c.dispatch("/submit", {"action": "state-begin"})["start"]
+        c.dispatch("/submit", {**FINE, "start": start, "count": 1})
+        self.assertEqual(self.keys(c), [])
+        c.close()
+
+    def test_fixed_shape(self):
+        c = self.control()
+        for bad in ({**BODY, "reason": "secret"}, {**BODY, "run": "bad"}, {**BODY, "identity": "bad"}):
+            with self.assertRaises(Refused):
+                c.dispatch("/submit", bad)
+        self.assertEqual(self.keys(c), [])
+        c.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

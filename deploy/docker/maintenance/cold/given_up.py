@@ -56,9 +56,11 @@ def preview(c):
   if v.get('busy')is not False:raise Refused('owner active') # a seal, an upload or a cleanup may still be going on
   asked={x['body']['action'] for x in d['receipts'].values() if x['body'].get('member')==m and x['body']['action']in COPY}
   # What the owner says; NOT_KNOWN if the coordinator asked for it and the owner has no word of it.
-  members[m]={**dict.fromkeys(sorted(asked),'NOT_KNOWN'),**{x['action']:x['phase'] for x in v['operations'].values() if x['run']==run and x['action']in COPY}}
+  # A step whose receipt the coordinator has is done, also if the owner has put its own away since.
+  known={x['body']['action'] for x in d['receipts'].values() if x['body'].get('member')==m and x.get('phase')=='DONE'}|({'retire'} if (v.get('last_success')or{}).get('run')==run else set())
+  members[m]={**{a:'DONE' if a in known else 'NOT_KNOWN' for a in sorted(asked)},**{x['action']:x['phase'] for x in v['operations'].values() if x['run']==run and x['action']in COPY}}
  c.about=None
- return {'run':run,'phase':d['phase'],'due':(d.get('schedule')or{}).get('due'),'members':members,'in_doubt':sorted(m+':'+a for m,x in members.items() for a,phase in x.items() if phase!='DONE'),'complete':complete(d)}
+ return {'run':run,'phase':d['phase'],'due':(d.get('schedule')or{}).get('due'),'members':members,'in_doubt':sorted(m+':'+a for m,x in members.items() for a,phase in x.items() if phase!='DONE'),'complete':complete(d),'locator':(d.get('catalog_proof')or{}).get('locator')}
 def digest(v):return hashlib.sha256(canonical(v)).hexdigest()
 def end(c,shown):
  """Under c.control_lock with nothing under way. The record first, then the observer, then the run: broken off anywhere, it can be given again."""
@@ -73,32 +75,55 @@ def end(c,shown):
   give_up(c)
   c.update(ended={'run':run,'sha256':shown})
   c.tell('BACKUP_ENDED_'+('COMPLETE' if value['complete'] else 'COPY_IN_DOUBT' if value['in_doubt'] else 'NOT_COMPLETE'))
- return status(c)
 def status(c):
- return {'run':c.doc['run'],'to_end':to_end(c.doc),'ended':next((v for v in records(c.root) if v['run']==c.doc['run']),None) if ended(c.doc) else None}
+ w=getattr(c,'end_work',None) or {'show':None,'error':None}
+ return {'run':c.doc['run'],'to_end':to_end(c.doc),'ended':next((v for v in records(c.root) if v['run']==c.doc['run']),None) if ended(c.doc) else None,'active':bool(c.repair_worker and c.repair_worker.is_alive()),'shown':w['show'],'error':w['error']}
 def control(c,path,b):
+ """As reopen: a submit that begins the work, then a status that is asked. The five owners may be slow, the answer never is."""
+ import threading
+ from supervisor_log import word
  from scheduled_trigger import alive
+ if path=='/repair-status' and b=={'command':'end-backup'}:return status(c)
+ if path!='/repair' or set(b)!={'command','run','shown'} or b['run']!=c.doc['run'] or b['shown']is not None and type(b['shown'])is not str:raise Refused('fixed end-backup command')
  with c.control_lock:
   if c.normal_active or alive(c) or c.repair_worker and c.repair_worker.is_alive():raise Refused('coordinator busy')
-  if path=='/repair-status' and b=={'command':'end-backup'}:return status(c)
-  if path=='/repair-status' and b=={'command':'end-backup','show':True}:return preview(c)
-  if path!='/repair' or set(b)!={'command','run','shown'} or b['run']!=c.doc['run']:raise Refused('fixed end-backup command')
-  return end(c,b['shown'])
+  if ended(c.doc):return {'phase':'STARTING'}
+  if not copied(c.doc):raise Refused('no copy was begun')
+  c.normal_active=True;work={'show':None,'error':None};c.end_work=work
+  def run():
+   try:
+    if b['shown']is None:work['show']=preview(c)
+    else:end(c,b['shown'])
+   except BaseException as exc:work['error']={'reason':word(exc),'member':c.about}
+   finally:
+    with c.control_lock:c.normal_active=False
+  c.repair_worker=threading.Thread(target=run,daemon=True);c.repair_worker.start()
+ return {'phase':'STARTING'}
 def operator_end(client,run=None):
  """Without the run number it only shows what it would write down, and the whole command. A lost answer is asked for; the same command may be given again."""
+ def ask(shown):
+  try:client.call('/repair',{'command':'end-backup','run':v['run'],'shown':shown})
+  except Refused as exc:
+   if str(exc)!='control outcome unavailable':raise
+  finish=time.monotonic()+300
+  while time.monotonic()<finish:
+   time.sleep(.2)
+   try:now=client.call('/repair-status',{'command':'end-backup'})
+   except Refused:continue
+   if now['run']!=v['run']:raise Refused('this is not the run of the coordinator')
+   if now['ended']:return now
+   if now['active']:continue
+   if now['error']:exc=Refused(now['error']['reason']);exc.member=now['error']['member'];raise exc
+   if shown is None and now['shown']:return now
+   raise Refused('control outcome unavailable') # it never began; the same command may be given again
+  raise Refused('repair status deadline; original intent retained')
  v=client.call('/repair-status',{'command':'end-backup'})
  if not v['to_end']:
   if v['ended'] and run in (None,v['run']):return v
   raise Refused('no copy was begun')
- shown=client.call('/repair-status',{'command':'end-backup','show':True})
- if run is None:return {'nothing_was_done':True,'would_write':shown,'command':command(shown)}
- if run!=shown['run']:raise Refused('this is not the run of the coordinator')
- print(canonical({'writes_down':shown}).decode(),flush=True)
- for last in (False,False,True):
-  try:return client.call('/repair',{'command':'end-backup','run':run,'shown':digest(shown)})
-  except Refused:
-   if last:raise
-   time.sleep(2)
-   try:v=client.call('/repair-status',{'command':'end-backup'})
-   except Refused:continue
-   if v['run']==run and v['ended']:return v
+ if run not in (None,v['run']):raise Refused('this is not the run of the coordinator')
+ got=ask(None)
+ if got['ended']:return got
+ if run is None:return {'nothing_was_done':True,'would_write':got['shown'],'command':command(got)}
+ print(canonical({'writes_down':got['shown']}).decode(),flush=True)
+ return ask(digest(got['shown']))

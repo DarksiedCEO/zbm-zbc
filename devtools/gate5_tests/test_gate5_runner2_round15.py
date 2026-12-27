@@ -638,6 +638,7 @@ class ReceiptReuse(r13.LiveBase):
             note, facts = sr.verify_facts("staged", dict(base, alert_delivery_receipt_id="receipt-new-0001"), self.run,
                                           self.frozen, step="control-activation", ctx=ctx)
         self.assertEqual(dt.datetime.fromisoformat(facts.pop("health_read_at")), dt.datetime.fromisoformat(base["captured_at"]))
+        self.assertRegex(facts.pop("coordinator_log_began"), "^[0-9a-f]{64}$")
         self.assertEqual(set(facts.pop("boots")), {"ledger", "legal", "compliance", "finance", "seo"})
         self.assertEqual(facts["ids"].pop("deployment"), {n: [r["deployment_id"], r["deployment_created_at"]] for n, r in base["supervisor_logs"].items()})
         self.assertEqual(facts, {"alert_delivery_receipt_id": "receipt-new-0001", "ids": {

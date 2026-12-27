@@ -26,6 +26,8 @@ try:
     sr.IMAGE_SOURCE_COUNT, sr.IMAGE_SOURCE_DIGEST = pin_of_this_tree()
 except sr.Refused:  # a tree of a test that holds only a part of the sources
     pass
+# The clock of a raw test stands almost still, and no test waits 13 minutes. honest_operator.py has a clock of its own and puts the real value back; test_gate5_runner2_round31_words.py asks for the times.
+TRIGGER_HAS_ENDED, sr.TRIGGER_HAS_ENDED = sr.TRIGGER_HAS_ENDED, _dt.timedelta(0)
 from table_pins import K  # round 18: every constant of the code as a pinned literal
 import oracle_facts as O  # round 16 (REDESIGN B): the literal oracle (imports nothing)
 from sentence_meanings import meaning  # round 25: what the sentence of each code must mean (imports nothing)
@@ -1407,7 +1409,9 @@ def with_converge_evidence(argv, frozen_path, write):
         try:
             ev = sr.strict_json(_data(argv[i]), "EVIDENCE")[1]
             if set(ev) == {"cron", "trigger_launch_enabled", "first_due_utc_seconds", "captured_at"}:
-                argv = argv[:i] + [write({**ev, "trigger_runs": trigger_runs(ev)})] + argv[i + 1:]
+                runs = trigger_runs(ev)
+                log = {**activation_logs()["coordinator"], "captured_at": captured_at(), **opened_by(argv)}
+                argv = argv[:i] + [write({**ev, "trigger_runs": runs, "supervisor_logs": {"coordinator": log}})] + argv[i + 1:]
         except Exception:  # noqa: BLE001 - a file the test broke: the runner says so itself
             return argv
     if argv[:1] == ["close"] and argv[1] in TWO_FILES and "--evidence" in argv and "--run" in argv and "--production-export" not in argv and "FAIL" not in argv:
@@ -1428,14 +1432,27 @@ def activation_logs(owner=None, due=None, receipt="receipt-synthetic-0001"):
     """Option B: supervisor_logs of an owner-activation (owner), or of control-activation: what the repaired images write when all is well. Each row a new deployment."""
     import json
     at, names = captured_at(), (owner,) if owner else ("coordinator", "observer", "ledger", "legal", "compliance", "finance", "seo")
-    words = {"coordinator": [{"member": None, "open": True, "phase": "OPEN", "reason": "OPENED", "run": "cold-" + "0" * 32, "who": "coordinator"}],
+    words = {"coordinator": [{"member": None, "open": False, "phase": "INITIALIZING", "reason": "FIRST_START", "run": "cold-" + "0" * 32, "who": "coordinator"},
+                             {"member": None, "open": True, "phase": "OPEN", "reason": "OPENED", "run": "cold-" + "0" * 32, "who": "coordinator"}],
              "observer": [{"expected_due": due, "reason": "ARMED", "who": "observer"},
                           {"event": "test-0001", "primary": "ACCEPTED", "provider_message_ids": [receipt, receipt + "-second"], "reason": "ALERT", "secondary": "ACCEPTED", "who": "observer"}]}
     out = {}
     for n in names:
-        lines = words.get(n) or [{"boot": sr.sha(n.encode())[:32], "fenced": False, "member": n, "phase": "CLOSED" if owner else "OPEN", "reason": "NEW" if owner else "PUBLISH", "who": "owner"}]
-        out[n] = {"deployment_id": deployment_id(), "deployment_created_at": at, "lines": ["ZBM_BACKUP " + json.dumps(x, sort_keys=True) for x in lines]}
+        i = deployment_id()
+        lines = words.get(n) or [{"boot": sr.sha((n + i).encode())[:32], "fenced": False, "member": n, "phase": "CLOSED" if owner else "OPEN", "reason": "NEW" if owner else "PUBLISH", "who": "owner"}]
+        out[n] = {"deployment_id": i, "deployment_created_at": at, "captured_at": captured_at(), "lines": ["ZBM_BACKUP " + json.dumps(x, sort_keys=True) for x in lines]}
+    if "coordinator" in out:  # the last one that is read
+        out["coordinator"]["captured_at"] = captured_at()
     return out
+
+
+def opened_by(argv):
+    """The deployment of the coordinator that the run was shown at control-activation: nobody deployed it since."""
+    from pathlib import Path
+    d = Path(argv[argv.index("--run") + 1])
+    facts = [r["facts"] for r in sr._load_chain(d, *sr.load_manifest(d)) if (r["step"], r["status"]) == ("control-activation", "PASS")]
+    i, at = facts[-1]["ids"]["deployment"]["coordinator"][:2]
+    return {"deployment_id": i, "deployment_created_at": at}
 
 
 def with_receipt(ev, receipt):

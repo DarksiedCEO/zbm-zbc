@@ -1,6 +1,7 @@
 """Offline-qualified fixed five-member catalog; no application admission handle."""
 import fcntl,os,shutil,time
 from pathlib import Path
+from leftover import publish
 import b2_adapter as b
 from capacity_policy import output_bytes
 CATBASE=b.BASE.replace('/restic/sets/','/restic/catalog/')
@@ -21,11 +22,7 @@ class Catalog:
  def save(self,name,value):
   raw=b.canonical(value)
   if len(raw)>32768:raise b.Refused('STATE_BOUND')
-  tmp=self.root/(name+'.tmp');fd=os.open(tmp,os.O_CREAT|os.O_EXCL|os.O_WRONLY|os.O_NOFOLLOW,0o600)
-  with os.fdopen(fd,'wb') as f:f.write(raw);f.flush();os.fsync(f.fileno())
-  os.replace(tmp,self.root/name);fd=os.open(self.root,os.O_RDONLY)
-  try:os.fsync(fd)
-  finally:os.close(fd)
+  publish(self.root/name,raw,keep=False)
  def read(self,name):
   try:
    fd=os.open(self.root/name,os.O_RDONLY|os.O_NOFOLLOW)
@@ -111,19 +108,10 @@ class Catalog:
    if source.is_symlink() or not source.is_dir() or b.local_inventory(source,b.limits(member)['repository'])!=self.seals[member]['repository_files'] or (root/'stage').exists():raise b.Refused('LOCAL_BINDING')
    # Owner-local intent before deletion; interruption remains pending, no auto retry.
    raw=b.canonical({'phase':'PENDING','member':member,'set_id':self.run,'locator_sha256':b.digest(locator)})
-   out=os.open(root/'cleanup-intent.json',os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
-   with os.fdopen(out,'wb') as f:f.write(raw);f.flush();os.fsync(f.fileno())
-   d=os.open(root,os.O_RDONLY)
-   try:os.fsync(d)
-   finally:os.close(d)
+   publish(root/'cleanup-intent.json',raw,keep=False)
    shutil.rmtree(source)
    result={'phase':'DONE','deleted':True,'member':member,'set_id':self.run,'locator_sha256':b.digest(locator)}
-   tmp=root/'cleanup-result.tmp'
-   out=os.open(tmp,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
-   with os.fdopen(out,'wb') as f:f.write(b.canonical(result));f.flush();os.fsync(f.fileno())
-   os.replace(tmp,root/'cleanup-result.json');d=os.open(root,os.O_RDONLY)
-   try:os.fsync(d)
-   finally:os.close(d)
+   publish(root/'cleanup-result.json',b.canonical(result),keep=False)
    return result
   finally:os.close(ownfd);os.close(fd)
 

@@ -12,7 +12,7 @@ def path(catalog,run):
 def sha(raw):return hashlib.sha256(raw).hexdigest()
 def retained(catalog,run):
  root,context=catalog.paths(run)
- for p in (context.with_name(context.name+'.tmp'),root/'catalog-intent.json.tmp',root/'catalog-state.json.tmp',root/'catalog-locator.json.tmp'):
+ for p in (root/'catalog-intent.json.tmp',root/'catalog-state.json.tmp',root/'catalog-locator.json.tmp'):
   if p.exists() or p.is_symlink():raise Refused('catalog interrupted artifact unsupported')
  raw=read(context,32768);value=b.decode(raw)
  if set(value)!={'run','uploads','seals'} or value['run']!=run:raise Refused('exact retained catalog context')
@@ -30,7 +30,6 @@ def retained(catalog,run):
 
 def validate(catalog,run):
  p=path(catalog,run)
- if p.with_name(p.name+'.tmp').exists() or p.with_name(p.name+'.tmp').is_symlink():raise Refused('catalog resolution interrupted')
  v=b.decode(read(p,32768));obj,context,artifacts,proof=retained(catalog,run)
  if set(v)!={'schema','run','incident_sha256','artifacts','proof','verification'} or v['schema']!='catalog-resolution-v1' or v['run']!=run or not b.hexid(v['incident_sha256']) or v['artifacts']!=artifacts or v['proof']!=proof or v['verification']!='fresh-exact-catalog-and-five-members':raise Refused('catalog resolution binding')
  return v

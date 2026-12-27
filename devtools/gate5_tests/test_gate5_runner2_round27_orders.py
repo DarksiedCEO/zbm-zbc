@@ -42,7 +42,7 @@ PERMITTED = {
                  "put it back as sitting 1 left it", "Put the path back to the one ledger-switch will set", "put the source branch back and start a new run",
                  ),
     "the phrase": ("Type exactly \"~\"", "Type exactly \"%s\" only if that is what you saw", "type the words by hand", "Type the phrase to put your STOP beside it", "Type the phrase to stop it now"),
-    "deploy": ("deploy that owner once more, first of all", "Then deploy the coordinator once more", "Put the cause right and press Deploy again", "deploy that one once more", "deploy that service once more", "Put that cause right, press Deploy for the change (Redeploy if",  # option B
+    "deploy": ("then Redeploy backup-trigger", "deploy that owner once more, first of all", "Then deploy the coordinator once more", "Put the cause right and press Deploy again", "deploy that service once more", "Put that cause right, press Deploy for the change (Redeploy if",  # option B
                "this page shows", "press Deploy for it.", "press Redeploy on the row of the newest deployment of each service named here", "which staged change you press Deploy for", "if that one has the image of the table", "repeats the start command shown there", "press Deploy for that", "press Deploy for these staged changes", "would repeat the start command of the crash",
                "Redeploy its recorded healthy deployment", "on ~, press Deploy for it", "press Deploy for it (not Redeploy)", "press Deploy for the staged limits, never commit without deploying", "then press Redeploy on that row", "then press Deploy", "and any Deploy or Redeploy would start the Ledger with PORT 27001",
                "press Deploy for the staged changes, never commit without deploying", "only this Deploy starts the owner image", "press Deploy for the staged changes", "Press Deploy for the staged changes and give that new deployment",
@@ -220,8 +220,8 @@ FIRST_WORD = re.compile(r"[^A-Za-z]*(?:(?:but|then|and|so|first|now|also) )*([A-
 # Round 30 (rt-counterfeit, logged since round 28 as CF-4): the reader above knows ten kinds of orders. An order in a word that it does not know ("Erase", "Reset") is seen here: by its first word.
 # What a clause may order, and how many clauses do so in all sources. A count that changes: read the new clause ("change", "exchange" and "touch" are always "nothing").
 ACTIONS = """
-    activate:2 add:4 adopt:1 apply:2 approve:5 begin:17 change:48 close:21 commit:12 confirm:1 connect:1 correct:14 create:2 delete:6 deploy:19 discard:6 enable:1 enter:1 exchange:3 freeze:2 init:2
-    install:2 launch:2 merge:2 move:3 open:25 press:22 publish:1 put:18 redeploy:9 remove:2 replace:1 restart:1 restore:1 reuse:1 revert:1 run:4 set:4 squash:1 stage:16 start:2 stop:13 take:19 touch:2
+    activate:2 add:4 adopt:1 apply:2 approve:5 begin:17 change:52 close:22 commit:12 confirm:1 connect:1 correct:14 create:2 delete:6 deploy:19 discard:6 enable:1 enter:1 exchange:3 freeze:2 init:2
+    install:2 launch:2 merge:2 move:3 open:29 press:23 publish:1 put:18 redeploy:10 remove:2 replace:1 restart:1 restore:1 reuse:1 revert:1 run:4 set:4 squash:1 stage:16 start:2 stop:13 take:21 touch:2
     turn:1 type:11 unlock:2 use:2 write:6
 """
 # Every other first word of a clause: no order that changes anything on Railway, on this Mac or in the record.

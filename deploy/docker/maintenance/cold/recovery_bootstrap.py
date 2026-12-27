@@ -40,7 +40,7 @@ def advance(c):
    if c.status(m,op)['operations'].get(op)!=record:raise Refused('fresh bootstrap receipt mismatch')
  if set(c.doc['receipts'])!=expected:raise Refused('unexpected bootstrap operation')
  path=c.root/'recovery-bootstrap.json'
- if path.exists() or path.is_symlink() or path.with_name(path.name+'.tmp').exists() or path.with_name(path.name+'.tmp').is_symlink():raise Refused('bootstrap archive already exists')
+ if path.exists() or path.is_symlink():raise Refused('bootstrap archive already exists')
  a={'schema':'recovery-bootstrap-archive-v1','old':copy.deepcopy(c.doc),'next_run':'cold-'+secrets.token_hex(16)}
  if a['next_run'] in (c.doc['run'],proof['selected_catalog']['set_id']):raise Refused('fresh recovery namespace collision')
  # save refuses existing/temp; archive precedes all owner mutation.

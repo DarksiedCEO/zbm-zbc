@@ -168,7 +168,7 @@ LATE = {
         COMMISSION_LOG_DIGEST_IS_ANOTHER_VALUE_OF_THIS_RUN:COPY_IT_FROM_THE_OUTPUT_OF_THE_ONE_SHOT
         COMMISSION_NOT_CLOSED COMMISSION_RESTART_PROOF COMMISSION_STAGED_MISMATCH COMMISSION_START_COMMAND_NOT_RESTORED
         COMMISSION_START_COMMAND_NOT_STAGED COMPLIANCE_LEGAL_TOKENS_ABSENT COMPLIANCE_IS_STILL_STARTING:WAIT_AND_READ_THE_GUARD_AGAIN COMPLIANCE_STARTED_PAST_CONFIG_LOAD
-        SUPERVISOR_LOG_SERVICES SUPERVISOR_LOG_ROW:* SUPERVISOR_LOG_LINE:* SUPERVISOR_LOG_OF_ANOTHER:* SUPERVISOR_DID_NOT_START:* OWNER_NOT_CLOSED_AND_NEW:* OWNER_NOT_OPEN:* COORDINATOR_NOT_OPEN COORDINATOR_DOES_NOT_ANSWER
+        SUPERVISOR_LOG_SERVICES SUPERVISOR_LOG_ROW:* SUPERVISOR_LOG_LINE:* SUPERVISOR_LOG_OF_ANOTHER:* SUPERVISOR_LOG_OF_ANOTHER_DEPLOYMENT:* COORDINATOR_LOG_NOT_SHOWN COORDINATOR_LOG_NOT_READ_LAST THE_TRIGGER_MAY_STILL_ASK SUPERVISOR_DID_NOT_START:* OWNER_NOT_CLOSED_AND_NEW:* OWNER_NOT_OPEN:* COORDINATOR_NOT_OPEN COORDINATOR_DOES_NOT_ANSWER
         OBSERVER_NOT_ARMED OBSERVER_CANNOT_TELL OBSERVER_ARMED_FOR_ANOTHER_DUE TEST_ALERT_NOT_ACCEPTED ALERT_RECEIPT_NOT_OF_THE_TEST_ALERT
         CONVERGE_STAGED_MISSING:* CRASH_DEPLOYMENT_ALREADY_RECORDED CRASH_EMAIL_NOT_PROVEN
         CRASH_TARGET_NOT_APPROVED FIRST_DUE_INVALID INVENTORY_* LEDGER_LOG_PATH_NOT_ON_VOLUME LEDGER_SETTINGS_CHANGED
@@ -367,7 +367,7 @@ class Rehearsed(unittest.TestCase):
         at = [dt.datetime.fromisoformat(r["at"]) for r in run.chain]
         self.assertEqual(at, sorted(at))
         self.assertLess(now, at[0])
-        self.assertLess(at[-1], now + dt.timedelta(hours=2, minutes=20))  # a rehearsal is short: it does not foretell durations (round 30: 16 exports more, a minute each)
+        self.assertLess(at[-1], now + dt.timedelta(hours=2, minutes=40))  # a rehearsal is short: it does not foretell durations (round 30: 16 exports more, a minute each; round 31: the logs, and 13 minutes for the trigger)
         self.assertEqual(timed.count("closed-configuration"), 2)  # begin and close
         begun = sr.chain_record(run.chain, "secret-commit", "UNKNOWN")["facts"]
         self.assertEqual(begun["staged_writer_names"], [])

@@ -1,16 +1,17 @@
 {
- "captured_at": "2026-12-28T18:25:13.000000Z",
- "committed_at": "2026-12-28T18:24:10.000000Z",
+ "captured_at": "2026-12-28T18:28:19.000000Z",
+ "committed_at": "2026-12-28T18:26:14.000000Z",
  "readback_matches_frozen_plan": true,
  "staged_services": [
   "compliance"
  ],
  "supervisor_logs": {
   "compliance": {
-   "deployment_created_at": "2026-12-28T18:24:11.000000Z",
+   "captured_at": "2026-12-28T18:27:17.000000Z",
+   "deployment_created_at": "2026-12-28T18:26:15.000000Z",
    "deployment_id": "00000000-0000-4000-8000-000000000048",
    "lines": [
-    "ZBM_BACKUP {\"boot\": \"29a3e14798aa2363dc0ca5d6cf18f3a0\", \"fenced\": false, \"member\": \"compliance\", \"phase\": \"CLOSED\", \"reason\": \"NEW\", \"who\": \"owner\"}"
+    "ZBM_BACKUP {\"boot\": \"fb4f7ecfe64ef25e013889d9db46682e\", \"fenced\": false, \"member\": \"compliance\", \"phase\": \"CLOSED\", \"reason\": \"NEW\", \"who\": \"owner\"}"
    ]
   }
  },

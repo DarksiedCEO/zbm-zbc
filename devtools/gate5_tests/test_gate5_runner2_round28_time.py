@@ -22,7 +22,7 @@ import test_gate5_runner2_round23b_seven as seven  # noqa: E402
 
 STEPS = seven.o22.STEPS
 # minutes from the step to the close of schedule-activation, plus a third: written down here, by hand, from the upper times of the checklist (25 + 30 + 10, and 5 for the schedule)
-RESERVE = {"secret-provision": 114, "compliance-commission": 94}
+RESERVE = {"secret-provision": 118, "compliance-commission": 98}
 
 
 class Reserve(seven.Base):

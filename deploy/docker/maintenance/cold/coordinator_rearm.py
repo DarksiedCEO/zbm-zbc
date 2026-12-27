@@ -53,7 +53,7 @@ def observer_binding(c,by=None):
  if monitor.get('state')!='ARMED' or type(monitor.get('expected_due'))is not int:raise Refused('observer next due not established')
  if by=='PERSON':return observed # what it still waits for is given up; a new observer that knows nothing is as good
  if current is not None and current.get('phase')in UNRESOLVED:raise Refused('observer next due not established')
- if current is not None and current.get('phase')in ('GIVEN_UP','MISSED'):return observed
+ if current is not None and current.get('phase')=='GIVEN_UP':return observed
  if not c.doc.get('last_success'): # before a first backup: armed, and none was begun
   if current is not None:raise Refused('observer next due not established')
   return observed
@@ -73,26 +73,30 @@ def give_up(c):
 def run(c,by=None):
  """by None: the command rearm-idle, once, after a finished backup. PERSON (the command reopen) and ITSELF may repeat it."""
  from coordinator import START,STOP
+ from schedule_advance import settle
  path=c.root/'idle-rearm.json';last=before(c)
+ if by is not None:settle(c)
  if last is not None and (by is None or by=='ITSELF' and last['phase']!='DONE'):raise Refused('existing rearm; restore fallback required')
  if by=='ITSELF' and marked(c.root):raise Refused('interrupted write')
- boots={}
+ boots={};bases=set()
  for m in MEMBERS:
   c.about=m;state=c.clients[m].call('/status',{'member':m,'boot':'discover'})
   if by is not None:acceptable(c,m,state,by)
   elif state.get('member')!=m or state.get('run')is not None or state.get('last_success')!=c.doc.get('last_success'):raise Refused('owner not idle retired')
-  boots[m]=state['boot']
+  boots[m]=state['boot'];bases.add(state.get('rearm_base'))
  if by is None:v=intent(c.doc,boots)
- else:v=intent_open(c.doc,boots,by,(last or {}).get('number',0)+1)
+ else:v=intent_open(c.doc,boots,by,(last or {}).get('number',0)+1,bases.pop() if len(bases)==1 else None)
  c.about=None
  v['observer']=observer_binding(c,by)
  from incident_archive import checked_capacity,control_capacity
  if by is None:checked_capacity(c.root,'coordinator',c.observer)
  else:control_capacity(c.root) # full incident slots are no reason to stay shut
- v['phase']='PREPARED';save(path,v)
- if by is not None:
+ v['phase']='PREPARED'
+ if by is None:save(path,v)
+ else:
   # Whatever can be known before is asked before: a reopening that is refused shuts nobody and is as if it had not been.
   try:
+   save(path,v)
    for m in MEMBERS:
     c.about=m
     if c.clients[m].call('/rearm-check',{'member':m,'boot':boots[m],'identity':v['identity'],'action':'close'})!={'member':m,'boot':boots[m],'ready':True}:raise Refused('owner uncertain')
@@ -128,7 +132,7 @@ def run(c,by=None):
    if v['next_run']!=old['run']:put_aside(c.root,good=v['last_success'])
    new={'schema':1,'run':v['next_run'],'phase':'OPEN','boots':boots,'receipts':{},'barrier':None,'seals':{},'rearm_identity':v['identity']}
    if v['last_success']:new['last_success']=v['last_success']
-   c.save(new);c.doc=new;c.counts={};c.catalog.proof=None;c.completion.published=None
+   c.counts={};c.save(new);c.catalog.proof=None;c.completion.published=None
   v=dict(v,phase='DONE');save(path,v)
   if by=='PERSON':settled(c.root)
   c.front.open();return v
@@ -148,8 +152,8 @@ def number(c):
 def control_reopen(c,path,b):
  if path=='/repair-status':
   if b!={'command':'reopen'}:raise Refused('fixed rearm command')
-  last=before(c)
-  return {'number':number(c),'active':bool(c.repair_worker and c.repair_worker.is_alive()),'end_backup_first':end_command(c.doc) if to_end(c.doc) else None,'why':getattr(c,'why_shut',None),'last':{k:last[k] for k in ('number','phase','by','boots','next_run','broke') if k in last} if last else None}
+  last=before(c) # one look: a reopening that goes on writes it meanwhile
+  return {'number':last.get('number',0) if last else 0,'active':bool(c.repair_worker and c.repair_worker.is_alive()),'end_backup_first':end_command(c.doc) if to_end(c.doc) else None,'why':getattr(c,'why_shut',None),'last':{k:last[k] for k in ('number','phase','by','boots','next_run','broke') if k in last} if last else None}
  if path!='/repair' or set(b)!={'command','after'} or type(b['after'])is not int:raise Refused('fixed rearm command')
  with c.control_lock:
   if number(c)!=b['after']:raise Refused('another reopening came first')
@@ -172,7 +176,7 @@ def control(c,path,b):
  if path=='/repair-status':return load(c)
  if path!='/repair':raise Refused('rearm route')
  with c.control_lock:
-  if c.normal_active or c.repair_worker and c.repair_worker.is_alive():raise Refused('coordinator busy')
+  if c.normal_active or alive(c) or c.repair_worker and c.repair_worker.is_alive():raise Refused('coordinator busy')
   if (c.root/'idle-rearm.json').exists():return load(c)
   c.normal_active=True
   def work():

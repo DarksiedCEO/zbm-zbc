@@ -65,6 +65,10 @@ INSTANTS = {
     ("staged", "committed_at"): ((">", "begin", "COMMITTED_AT_NOT_AFTER_THE_BEGIN"), ("<=", "every readback", EARLY)),
     ("staged", "supervisor_logs.*.deployment_created_at"): (READ_BACK, (">", "commit", "(the export of the same close: test_gate5_runner2_round30_one_rule)")),
     ("seo_activation", "supervisor_logs.*.deployment_created_at"): (READ_BACK, (">", "commit", "(the export of the same close: test_gate5_runner2_round30_one_rule)")),
+    ("staged", "supervisor_logs.*.captured_at"): ((">=", "commit", EARLY), *FRESH("%s_NOT_FRESH")),  # and the coordinator's is the latest: round31_words.TheOrder
+    ("seo_activation", "supervisor_logs.*.captured_at"): ((">=", "commit", EARLY), *FRESH("HEALTH_NOT_FRESH")),
+    ("schedule", "supervisor_logs.*.captured_at"): ((">=", "the trigger's deployment", "COORDINATOR_LOG_NOT_READ_LAST"), FRESH("SCHEDULE_NOT_FRESH")[1]),
+    ("schedule", "supervisor_logs.*.deployment_created_at"): (READ_BACK,),
     ("inventory", "captured_at"): ((">", "last", "INVENTORY_NOT_FRESH"), *FRESH("INVENTORY_NOT_FRESH")),
     ("inventory", "services.*.latestDeployment.at"): EXPORTED,
     ("compliance_guard", "captured_at"): ((">", "last", "GUARD_NOT_FRESH"), *FRESH("GUARD_NOT_FRESH"), (">", "Compliance's deployment in the export beside it", "(SameInstant)"),
@@ -217,6 +221,8 @@ class Table(run20.Base):
                         row[path[-1]] = stamp(at)
                         if path[-1] in ("at", "deployment_created_at") and "before" not in path:
                             row["deployment_id" if "deployment_id" in row else "id"] = str(uuid.uuid4())
+                        if path[0] == "supervisor_logs" and path[-1] == "deployment_created_at":  # another deployment has a log of its own (round 31)
+                            row["lines"] = [re.sub('"boot": "[0-9a-f]+"', '"boot": "' + "f" * 32 + '"', x) for x in (row["lines"] if name == "observer" else row["lines"][-1:])]
                         if kind == "schedule" and path == ("captured_at",):  # the trigger is deployed after that readback, and read then
                             read = when(ev["captured_at"])
                             ev["trigger_runs"].update({k: stamp(read + i * US) for i, k in enumerate(("deployment_created_at", "captured_at"), 1)})
@@ -240,7 +246,8 @@ COMPARES = {
     "at_the_commit": 3, "shown_ids_of": 1, "same_moment": 2, "capture_gate": 1,  # every field of EVIDENCE_KINDS: the begin, the last record, the last commit
     "deployment_rule": 5, "not_older": 2, "newest_seen": 1, "made_after": 2,  # the deployments of rows and exports
     "repoint_check": 5, "replaced_rows": 2, "same_compliance": 2, "every_compliance_row": 1, "since_sitting1": 2, "health_read_before": 1,  # two files, or a file and a record
-    "supervisor_lines": 1, "read_after_the_deployments": 2,  # whose log it is, and that it was read after that deployment (option B)
+    "supervisor_lines": 2, "read_in_their_order": 3,  # whose log it is, that it was read after that deployment (option B), and the coordinator's last of all (round 31)
+    "close_export_check": 2, "Rehearsal.closing": 1,  # the trigger's deployment and the export after it (round 31)
     "trigger_runs": 2,  # the deployment that took cron and launch over: after their readback
     "_verify_kind": 5,  # the crash: two pairs; schedule-activation: its readback is its commit, and is judged before the deployment that follows it
     "_baseline_check": 1, "export_for": 2, "converge_values": 2, "verify_facts": 1,  # older limits of single exports; the health instant recorded

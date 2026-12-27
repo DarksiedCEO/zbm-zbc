@@ -63,6 +63,8 @@ def wire(dispatch, path, body):
         out = canonical(dispatch(path, owner_wire.decode(canonical(body))))
     except Refused as exc:
         raise Refused(str(exc)[:100]) from None
+    except Exception as exc:
+        raise Refused(type(exc).__name__) from None
     assert len(out) <= owner_wire.MAX_RESPONSE, path
     return owner_wire.decode(out)
 
@@ -117,7 +119,7 @@ class Owner:
 
     def view(self):
         d = self.journal.doc
-        return {"member": self.member, "boot": self.boot, "phase": self.phase, "run": d["run"], "child_pid": 7 if self.child else None, "fenced": self.fenced or self.journal.recovered, "in_doubt": self.fenced, "busy": False,
+        return {"member": self.member, "boot": self.boot, "phase": self.phase, "run": d["run"], "child_pid": 7 if self.child else None, "fenced": self.fenced or self.journal.recovered, "in_doubt": self.fenced, "rearm_base": d.get("rearm_base"), "busy": False,
                 "left_in_order": self.left_in_order() is not None, "last_success": d.get("last_success"), "operations": copy.deepcopy(owner.Owner.visible_operations(self))}
 
     def start(self, initial=False):
@@ -273,7 +275,7 @@ class World:
         try:
             rearm.run(self.c, by)
             return "OPENED"
-        except Refused as exc:
+        except (Refused, OSError) as exc:
             return str(exc)
 
     def all_open(self):
@@ -284,7 +286,7 @@ class World:
         try:
             due = self.c.observer.call("/status", {"kind": "monitor_status"})["monitoring"]["expected_due"]
             answer = self.c.catalog_status("/submit", {"kind": "scheduled_backup", "due": due})
-        except Refused as exc:
+        except (Refused, OSError) as exc:
             return str(exc)
         if answer["accepted"]:
             self.c.scheduled_worker.join()

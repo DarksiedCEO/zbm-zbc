@@ -2,7 +2,7 @@
 import copy,fcntl,os
 from pathlib import Path
 from owner_wire import canonical,decode,Refused
-from leftover import WRITING,aside,sweep
+from leftover import publish,sweep
 CAP=512*1024;RECEIPT=24576;MAX_OPS=16
 class Journal:
  def __init__(self,path,member,boot):
@@ -15,7 +15,7 @@ class Journal:
  def open(self,member,boot):
   self.temp=self.path.with_suffix('.tmp')
   # A write of the last supervisor that was cut off: the note of a clean stop, if there is one, is worth nothing then.
-  self.leftovers=sweep(self.path.parent,lambda:self.path.with_name('left-in-order.json').unlink(missing_ok=True))
+  self.leftovers=sweep(self.path.parent,lambda found:self.path.with_name('left-in-order.json').unlink(missing_ok=True))
   self.recovered=self.path.exists()
   if self.path.exists():
    if self.path.stat().st_size>CAP:raise Refused('journal bound')
@@ -30,19 +30,12 @@ class Journal:
  def persist(self,value):
   raw=canonical(value)
   if len(raw)>CAP:raise Refused('journal capacity')
-  with WRITING:
-   aside(self.temp)
-   fd=os.open(self.temp,os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600)
-   with os.fdopen(fd,'wb') as f:f.write(raw);f.flush();os.fsync(f.fileno())
-   os.replace(self.temp,self.path)
-   parent=os.open(self.path.parent,os.O_RDONLY)
-   try:os.fsync(parent)
-   finally:os.close(parent)
+  publish(self.path,raw,tmp=self.temp,then=lambda:setattr(self,'doc',value)) # what is on the disk counts, also if the sync after it fails
  def start_over(self,boot):
   """After a first start that never opened anything (start_over.py asked for every condition): the old file is kept aside, one of them."""
   from start_over import unopened
   if not unopened(self.doc,self.doc['run']):raise Refused('a run that was opened is not begun again')
-  os.replace(self.path,self.path.with_name('owner-state-before.json'))
+  publish(self.path.with_name('owner-state-before.json'),canonical(self.doc))
   new={'schema':1,'member':self.doc['member'],'boot':boot,'run':None,'operations':{}}
   self.persist(new);self.doc=new;self.recovered=False
  def begin(self,run,op,action,*,resolved=None):

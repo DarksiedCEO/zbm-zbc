@@ -96,10 +96,12 @@ class TheTrigger(Judged):
 
     def test_the_honest_file_passes_and_the_deployment_is_recorded(self):
         no, (note, facts), _ = self.row(lambda row, ev, run: None)
-        row = self.at(SCHEDULE, "schedule")[0]["trigger_runs"]
+        ev = self.at(SCHEDULE, "schedule")[0]
+        row, log = ev["trigger_runs"], ev["supervisor_logs"]["coordinator"]
         self.assertIsNone(no)
         self.assertIn("deployed after that readback", note)
-        self.assertEqual(facts["ids"], {"deployment": {"backup-trigger": [row["deployment_id"], row["deployment_created_at"]]}})
+        self.assertEqual(facts["ids"], {"deployment": {"backup-trigger": [row["deployment_id"], row["deployment_created_at"]],
+                                                         "coordinator": [log["deployment_id"], log["deployment_created_at"]]}})
 
     def test_the_crashed_one_or_one_of_before_the_readback(self):
         def crashed(row, ev, run):
@@ -127,7 +129,8 @@ class TheCloseAsks(r2.Base):
     def test_without_the_page_no_close(self):
         read = {"cron": "0 11 * * *", "trigger_launch_enabled": "1", "first_due_utc_seconds": 1, "captured_at": rs.captured_at()}
         for step, whole, code in ((CONVERGE, {"converged_export": {}, "committed_at": rs.captured_at()}, "OWN_START_COMMANDS_NOT_SHOWN"), (SCHEDULE, read, "TRIGGER_NOT_DEPLOYED_AFTER_THE_READBACK")):
-            for more, want in (({}, code), ({CHANGES_A_COMMAND[step]: {}}, None)):
+            for more, want in (({}, code), ({CHANGES_A_COMMAND[step]: {}}, None if step != SCHEDULE else "COORDINATOR_LOG_NOT_SHOWN"),
+                               ({CHANGES_A_COMMAND[step]: {}, "supervisor_logs": {}}, None)):
                 try:
                     sr.load_evidence_full(self.ev({**whole, **more}), step)
                     got = None

@@ -2,27 +2,30 @@
 
 Every few seconds it asks the five. It acts only if the run is idle, every owner is either open as recorded or came up over a control file that was
 left in order, and no backup is known to the observer as under way; the reopening itself (coordinator_rearm.run) asks for all of that again and checks every store.
-At most three times an hour: then the gate is shut and stays so until a person has reopened, however long that takes. Whatever needs a person is said once in the log and once by mail."""
-import hashlib,time
-from owner_wire import Refused,MEMBERS,canonical,decode
+At most three times an hour: then the gate is shut and stays so until a person has reopened, however long that takes. How it stands goes to the
+observer at every change and every minute, and the observer tells a person (standing.py, telling.py)."""
+import time
+from owner_wire import Refused,MEMBERS,decode
 from metadata_retirement import read,save
 from supervisor_log import word
 from leftover import aside,marked
-from given_up import idle,to_end,command
+from given_up import idle,to_end,command,copied,KEYS
+from last_good import missing
+from standing import Standing
 from coordinator_rearm import acceptable,before,begin,observer_binding
-EVERY=5;HOUR=3600;MOST=3;PATIENCE=900;MAILS_A_DAY=4
+EVERY=5;HOUR=3600;MOST=3;PATIENCE=900
 class SelfOpen:
- def __init__(self,c,now=time.time):self.c=c;self.now=now;self.path=c.root/'self-open.json';self.said=None;self.seen=None;self.missing=None;self.about=None
+ def __init__(self,c,now=time.time):self.c=c;self.now=now;self.path=c.root/'self-open.json';self.said=None;self.seen=None;self.missing=None;self.about=None;self.standing=Standing(c.observer)
  def number(self):return (before(self.c) or {}).get('number',0)
  def record(self):
-  """opened, mails: when. shut: after which reopening it was too often. situation: what a person was told, or has to be told."""
-  if not self.path.exists():return {'schema':1,'opened':[],'mails':[],'shut':None,'situation':None}
+  """opened: when. shut: after which reopening it was too often. counted, days: how often it opened by itself, day by day."""
+  if not self.path.exists():return {'schema':2,'opened':[],'shut':None,'counted':0,'days':[]}
   try:
-   v=decode(read(self.path,16384));s=v['situation'] if type(v)is dict else None
-   good=type(v)is dict and set(v)=={'schema','opened','mails','shut','situation'} and v['schema']==1 and all(type(v[k])is list and all(type(t)is int for t in v[k]) for k in ('opened','mails')) and (v['shut']is None or type(v['shut'])is int) and (s is None or type(s)is dict and set(s)=={'key','since','sent'})
-  except (Refused,KeyError,ValueError):good=False
+   v=decode(read(self.path,16384))
+   good=type(v)is dict and set(v)=={'schema','opened','shut','counted','days'} and v['schema']==2 and type(v['opened'])is list and all(type(t)is int for t in v['opened']) and (v['shut']is None or type(v['shut'])is int) and type(v['counted'])is int and type(v['days'])is list and all(type(d)is list and len(d)==2 and all(type(x)is int for x in d) for d in v['days'])
+  except (Refused,ValueError):good=False
   if not good: # nobody knows how often it opened: a person decides, and that ends it
-   aside(self.path);v={'schema':1,'opened':[],'mails':[],'shut':self.number(),'situation':None};save(self.path,v)
+   aside(self.path);v={'schema':2,'opened':[],'shut':self.number(),'counted':self.number(),'days':[]};save(self.path,v)
   return v
  def busy(self):
   from scheduled_trigger import alive
@@ -30,15 +33,30 @@ class SelfOpen:
  def look(self):
   """One look. Whatever goes wrong here opens nothing."""
   try:
-   if self.busy():return 'BUSY'
-   result=self.judge()
+   if self.busy():result='BUSY'
+   else:self.count();result=self.judge()
   except Exception as exc:result='STAYS_SHUT_'+word(exc)
-  if result!=self.said:
+  if result!=self.said and result!='BUSY':
    self.said=result;end={'command':command(self.c.doc)} if result=='STAYS_SHUT_RUN_NOT_IDLE' and to_end(self.c.doc) else {}
-   if result not in ('FINE','BUSY','SETTLES','REOPENS'):self.c.tell(result,self.about,**end)
-  if result.startswith('STAYS_SHUT_'):self.mail(result)
-  elif result=='FINE':self.over()
+   if result not in ('FINE','SETTLES','REOPENS'):self.c.tell(result,self.about if self.about in MEMBERS else None,**end)
+  try:self.report(result)
+  except (Refused,OSError,ValueError):pass # asked again at the next look; the observer notices a silence
   return result
+ def count(self):
+  """Every opening by itself, on its day."""
+  last=before(self.c);v=self.record()
+  if last and last['phase']=='DONE' and last.get('by')=='ITSELF' and last['number']>v['counted']:
+   day=int(self.now())//86400;days={d:n for d,n in v['days']};days[day]=days.get(day,0)+1;save(self.path,dict(v,counted=last['number'],days=sorted([d,n] for d,n in days.items())[-3:]))
+ def report(self,result):
+  c=self.c;now=self.now();shut=result.startswith('STAYS_SHUT_');member=self.about;reason=result.removeprefix('STAYS_SHUT_');busy=result=='BUSY'
+  broke=(before(c) or {}).get('broke') if result=='STAYS_SHUT_REARM_NOT_DONE' else None
+  if broke:member,reason=broke['member'],broke['reason']
+  if result in ('FINE','FOUND_OPEN','RUN_NOT_IDLE') and missing(c.root,c.doc):shut=True;reason='GOOD_LOCATOR_NOT_KNOWN';member=None
+  first=['deploy %s again'%(member or 'that service').replace(',',' and ')] if reason in ('OWNER_FENCED_DEPLOY_IT_AGAIN_FIRST','OWNER_DOES_NOT_ANSWER') else []
+  ends=first+([command(c.doc)] if to_end(c.doc) else [])+(['repair reopen'] if result.startswith('STAYS_SHUT_') or not idle(c.doc) else [])
+  days=[d for d in self.record()['days'] if d[0]<int(now)//86400]
+  self.standing.say({'run':c.doc['run'],'kind':'shut' if shut else 'fine' if result in ('FINE','FOUND_OPEN','RUN_NOT_IDLE') else 'way','word':reason[:96],'member':member,
+   'command':', then '.join(ends) if ends and not busy else None,'open':bool(c.front.opened),'opened':{'day':days[-1][0],'times':days[-1][1]} if days else None},now)
  def judge(self):
   c=self.c;self.about=None
   states={}
@@ -46,12 +64,16 @@ class SelfOpen:
    try:states[m]=c.clients[m].call('/status',{'member':m,'boot':'discover'})
    except Refused:pass
   if len(states)<len(MEMBERS):
-   self.seen=None;self.missing=self.now() if self.missing is None else self.missing
+   self.about=','.join(m for m in MEMBERS if m not in states);self.seen=None;self.missing=self.now() if self.missing is None else self.missing
    return 'STAYS_SHUT_OWNER_DOES_NOT_ANSWER' if self.now()-self.missing>PATIENCE else 'WAITS_FOR_AN_OWNER'
   self.missing=None
   if not idle(c.doc): # a backup or a repair that failed or broke off: the business may be open all the same
    if self.busy():return 'BUSY' # it began meanwhile
-   return 'RUN_NOT_IDLE' if c.front.opened and all(v.get('phase')in ('OPEN','OPEN_REPAIRED') and not v.get('in_doubt',True) for v in states.values()) else 'STAYS_SHUT_RUN_NOT_IDLE'
+   shut=[m for m,v in states.items() if v.get('phase')not in ('OPEN','OPEN_REPAIRED') or v.get('in_doubt',True)]
+   if not shut and c.doc['phase']=='OPEN' and c.doc['barrier']is None and not copied(c.doc) and not set(c.doc)-KEYS-{'trigger_failure'}:
+    c.take_back();return 'BOOKING_TAKEN_BACK' # it began nothing; an answer was lost, or this program was cut off
+   self.about=','.join(shut) or None
+   return 'RUN_NOT_IDLE' if c.front.opened and not shut else 'STAYS_SHUT_RUN_NOT_IDLE'
   if all(v.get('boot')==c.doc['boots'].get(m) and v.get('phase')=='OPEN' and v.get('fenced')is False for m,v in states.items()):
    if c.front.opened:return 'FINE'
    with c.control_lock: # no backup may begin between the last look and the opening
@@ -69,34 +91,16 @@ class SelfOpen:
   boots={m:v['boot'] for m,v in states.items()}
   if boots!=self.seen:self.seen=boots;return 'SETTLES' # several may restart one after the other: one reopening for all
   observer_binding(c)
-  record=self.record();now=int(self.now());recent=[t for t in record['opened'] if t>now-HOUR]
-  number=(last or {}).get('number',0)
-  if record['shut']==number or len(recent)>=MOST:
-   c.front.close()
-   if record['shut']!=number:save(self.path,dict(record,shut=number))
-   return 'STAYS_SHUT_TOO_OFTEN'
-  with c.control_lock:
+  with c.control_lock: # counted, judged and begun in one: a reopening that has just ended is no reason to shut
    if self.busy():return 'BUSY'
    if not idle(c.doc):return 'RUN_NOT_IDLE'
+   last=before(c);number=(last or {}).get('number',0)
+   if c.doc['boots']==boots:return 'SETTLES' # a person was faster
+   record=self.record();now=int(self.now());recent=[t for t in record['opened'] if t>now-HOUR]
+   if record['shut']==number or len(recent)>=MOST:
+    c.front.close()
+    if record['shut']!=number:save(self.path,dict(record,shut=number))
+    return 'STAYS_SHUT_TOO_OFTEN'
    save(self.path,dict(record,opened=[*recent,now])) # counted before it is tried
    begin(c,'ITSELF')
   return 'REOPENS'
- def mail(self,result):
-  """One mail for one situation, however often this program starts; four a day. What was not taken, or was one too many, is asked again at the next look."""
-  c=self.c;now=int(self.now())
-  try:
-   record=self.record();key=hashlib.sha256(canonical({'run':c.doc['run'],'number':self.number(),'word':result})).hexdigest();s=record['situation']
-   if s is None or s['key']!=key:s={'key':key,'since':now,'sent':False};record=dict(record,situation=s);save(self.path,record)
-   recent=[t for t in record['mails'] if t>now-24*HOUR]
-   if s['sent'] or len(recent)>=MAILS_A_DAY:return
-   broke=(before(c) or {}).get('broke') if result=='STAYS_SHUT_REARM_NOT_DONE' else None
-   who=broke or {'member':self.about,'reason':result.removeprefix('STAYS_SHUT_')}
-   c.observer.call('/submit',{'action':'recovery-locked','run':c.doc['run'],'member':who['member'],'word':who['reason'][:60],'identity':hashlib.sha256(canonical({'key':key,'since':s['since']})).hexdigest()})
-   save(self.path,dict(record,mails=[*recent,now],situation=dict(s,sent=True)))
-  except (Refused,OSError,ValueError):pass
- def over(self):
-  """All five are open: the next trouble is a new one."""
-  try:
-   record=self.record()
-   if record['situation']is not None:save(self.path,dict(record,situation=None))
-  except (Refused,OSError,ValueError):pass

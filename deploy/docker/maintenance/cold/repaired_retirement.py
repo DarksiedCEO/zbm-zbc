@@ -23,7 +23,6 @@ def catalog_repair_binding(c,old):
  if request.get('command')!='recover-catalog':return
  import catalog_resolution as cr
  p=c.root/'catalog-repair-original.json'
- if p.with_name(p.name+'.tmp').exists() or p.with_name(p.name+'.tmp').is_symlink():raise Refused('interrupted catalog original custody')
  incident=decode(read(p));sha=digest(incident);run=old['run']
  if request!={'command':'recover-catalog','run':run,'incident_sha256':sha} or rpc.get('phase')!='RESOLVED':raise Refused('catalog repair request mismatch')
  if incident.get('run')!=run or incident.get('boots')!=old['boots'] or incident.get('seals')!=old['seals'] or incident.get('phase')!='FAILED':raise Refused('catalog incident identity mismatch')
@@ -68,8 +67,7 @@ def completion(c,due,run):
 def finish(c):
  op,sp=paths(c)
  for p in (op,sp):
-  temp=p.with_name(p.name+'.tmp')
-  if temp.exists() or temp.is_symlink() or p.is_symlink():raise Refused('ambiguous repaired publication')
+  if p.is_symlink():raise Refused('ambiguous repaired publication')
  if not sp.exists():
   old=preflight(c)
   archived=op.exists()
@@ -136,7 +134,7 @@ def finish(c):
   if s['new']is not None and s['new']!=new:raise Refused('next repaired identity mismatch')
   s['new']=new;save_state(c,s)
   if c.doc.get('run')not in (old['run'],new['run']):raise Refused('current repaired lineage')
-  save(c.path,new);c.doc=copy.deepcopy(new);c.counts={};c.catalog.proof=None;c.completion.published=None
+  save(c.path,new,then=lambda:setattr(c,'doc',copy.deepcopy(new)));c.counts={};c.catalog.proof=None;c.completion.published=None
   s['phase']='DONE';save_state(c,s)
  return s
 

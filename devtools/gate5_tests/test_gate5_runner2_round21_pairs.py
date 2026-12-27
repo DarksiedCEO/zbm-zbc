@@ -183,7 +183,7 @@ class Walked(run20.Base):
             ev, run, now = self.at(step, kind)
             begun = self.begun(run, step)
             reads = [ev[k] for k in ("captured_at", "start_command_captured_at", "live_names_captured_at") if k in ev]
-            reads += [r["captured_at"] for r in ev.get("services", {}).values()] + [ev[k]["captured_at"] for k in ("converged_values", "converged_export") if k in ev]
+            reads += [r["captured_at"] for r in (*ev.get("services", {}).values(), *ev.get("supervisor_logs", {}).values())] + [ev[k]["captured_at"] for k in ("converged_values", "converged_export") if k in ev]
             read = min(map(when, reads), default=now + dt.timedelta(seconds=60))
             for at, code in ((begun, "COMMITTED_AT_NOT_AFTER_THE_BEGIN"), (begun + US, None), (read, "any"), (read + US, "COMMITTED_AT_AFTER_THE_READBACK")):
                 got = self.verify(step, kind, {**ev, "committed_at": stamp(at)}, run, now)

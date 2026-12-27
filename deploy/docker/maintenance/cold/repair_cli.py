@@ -225,7 +225,9 @@ def operator_command(client,command,run=None):
   prior=status['repair'].get('request',{})
   if set(prior)!={'command','run','incident_sha256'} or prior['command']!=command or prior['run']!=status['run']:raise Refused('different retained cleanup command')
   body=copy.deepcopy(prior)
- client.call('/repair',body) # Lost acknowledgement requires inspect, never new identity.
+ try:client.call('/repair',body)
+ except Refused as exc: # a lost answer is asked for below, never with a new identity
+  if str(exc)!='control outcome unavailable':raise
  end=time.monotonic()+600
  while time.monotonic()<end:
   status=client.call('/repair-status',{'kind':'repair_inspect'});r=status.get('repair')

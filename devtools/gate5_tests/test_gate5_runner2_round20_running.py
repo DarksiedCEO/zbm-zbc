@@ -172,7 +172,7 @@ class EndState(Base):
         ev, run, now = self.at("capacity", "capacity")
         crash = self.at("crash-notification", "crash")[0]
         self.assertEqual((crash["service"], crash["deployment_status"]), ("backup-trigger", "CRASHED"))
-        self.assertIn("Then, after that readback, press Deploy for these staged changes (round 20): the latest deployment of backup-trigger is the one that crashed", " ".join(next(s["actions"] for s in K.sitting_runner.STEPS if s["name"] == "schedule-activation")))
+        self.assertIn("Then wait two minutes, because the clock of your Mac may be ahead, and press Deploy for these staged changes (round 20): the latest deployment of backup-trigger is the one that crashed", " ".join(next(s["actions"] for s in K.sitting_runner.STEPS if s["name"] == "schedule-activation")))
         self.assertIsNone(self.refusal(ev, run, now))
         self.deploy(ev, "backup-trigger", {"id": crash["deployment_id"], "at": crash["deployment_created_at"], "status": "CRASHED"})
         self.assertEqual(self.refusal(ev, run, now), "NOT_DEPLOYED_SINCE:schedule-activation:backup-trigger")
@@ -348,7 +348,7 @@ FORM = {
     "compliance_guard": GUARD, "commission_guard": {**GUARD, "unrelated_staged_changes": SCREEN, "staged_on_compliance": SCREEN},
     "crash": {"service": SCREEN, "deployment_id": "images", "deployment_created_at": "images", "deployment_status": "export", "crashed_at": TIME,
               "matching_email_received": SCREEN, "captured_at": TIME},
-    "schedule": {"cron": "export", "trigger_launch_enabled": SCREEN, "first_due_utc_seconds": SCREEN, "captured_at": TIME, "trigger_runs": SCREEN},
+    "schedule": {"cron": "export", "trigger_launch_enabled": SCREEN, "first_due_utc_seconds": SCREEN, "captured_at": TIME, "trigger_runs": SCREEN, "supervisor_logs": SCREEN},
     "capacity": {"measured_at": TIME, "stores": SCREEN, "end_state_export": "export", "portal_health_read_from": SCREEN},
     "commission": "output"}
 

@@ -1,7 +1,7 @@
 {
  "alert_delivery_receipt_id": "rehearsal-receipt",
- "captured_at": "2026-12-28T18:40:52.000000Z",
- "committed_at": "2026-12-28T18:39:49.000000Z",
+ "captured_at": "2026-12-28T18:53:16.000000Z",
+ "committed_at": "2026-12-28T18:44:59.000000Z",
  "readback_matches_frozen_plan": true,
  "seo_capabilities_by_env": [
   "audit",
@@ -15,42 +15,49 @@
  ],
  "supervisor_logs": {
   "compliance": {
-   "deployment_created_at": "2026-12-28T18:24:11.000000Z",
+   "captured_at": "2026-12-28T18:49:08.000000Z",
+   "deployment_created_at": "2026-12-28T18:26:15.000000Z",
    "deployment_id": "00000000-0000-4000-8000-000000000048",
    "lines": [
-    "ZBM_BACKUP {\"boot\": \"29a3e14798aa2363dc0ca5d6cf18f3a0\", \"fenced\": false, \"member\": \"compliance\", \"phase\": \"OPEN\", \"reason\": \"PUBLISH\", \"who\": \"owner\"}"
+    "ZBM_BACKUP {\"boot\": \"fb4f7ecfe64ef25e013889d9db46682e\", \"fenced\": false, \"member\": \"compliance\", \"phase\": \"OPEN\", \"reason\": \"PUBLISH\", \"who\": \"owner\"}"
    ]
   },
   "coordinator": {
-   "deployment_created_at": "2026-12-28T18:39:50.000000Z",
+   "captured_at": "2026-12-28T18:52:14.000000Z",
+   "deployment_created_at": "2026-12-28T18:45:00.000000Z",
    "deployment_id": "00000000-0000-4000-8000-000000000051",
    "lines": [
+    "ZBM_BACKUP {\"member\": null, \"open\": false, \"phase\": \"INITIALIZING\", \"reason\": \"FIRST_START\", \"run\": \"cold-00000000000000000000000000000000\", \"who\": \"coordinator\"}",
     "ZBM_BACKUP {\"member\": null, \"open\": true, \"phase\": \"OPEN\", \"reason\": \"OPENED\", \"run\": \"cold-00000000000000000000000000000000\", \"who\": \"coordinator\"}"
    ]
   },
   "finance": {
-   "deployment_created_at": "2026-12-28T18:29:24.000000Z",
+   "captured_at": "2026-12-28T18:50:10.000000Z",
+   "deployment_created_at": "2026-12-28T18:32:30.000000Z",
    "deployment_id": "00000000-0000-4000-8000-000000000049",
    "lines": [
-    "ZBM_BACKUP {\"boot\": \"eab762a03fd979a04cc4706e6536d382\", \"fenced\": false, \"member\": \"finance\", \"phase\": \"OPEN\", \"reason\": \"PUBLISH\", \"who\": \"owner\"}"
+    "ZBM_BACKUP {\"boot\": \"043e0dbe3ea6a04750402d7d25255b46\", \"fenced\": false, \"member\": \"finance\", \"phase\": \"OPEN\", \"reason\": \"PUBLISH\", \"who\": \"owner\"}"
    ]
   },
   "ledger": {
+   "captured_at": "2026-12-28T18:47:04.000000Z",
    "deployment_created_at": "2026-12-28T18:13:45.000000Z",
    "deployment_id": "00000000-0000-4000-8000-000000000046",
    "lines": [
-    "ZBM_BACKUP {\"boot\": \"fe14010b4fe83303852f0467c919ef9a\", \"fenced\": false, \"member\": \"ledger\", \"phase\": \"OPEN\", \"reason\": \"PUBLISH\", \"who\": \"owner\"}"
+    "ZBM_BACKUP {\"boot\": \"8d7167dd47a5a879358c22a4e3ad76c4\", \"fenced\": false, \"member\": \"ledger\", \"phase\": \"OPEN\", \"reason\": \"PUBLISH\", \"who\": \"owner\"}"
    ]
   },
   "legal": {
-   "deployment_created_at": "2026-12-28T18:18:58.000000Z",
+   "captured_at": "2026-12-28T18:48:06.000000Z",
+   "deployment_created_at": "2026-12-28T18:20:00.000000Z",
    "deployment_id": "00000000-0000-4000-8000-000000000047",
    "lines": [
-    "ZBM_BACKUP {\"boot\": \"a708df92c9e46229e8f1cd50d8b7d172\", \"fenced\": false, \"member\": \"legal\", \"phase\": \"OPEN\", \"reason\": \"PUBLISH\", \"who\": \"owner\"}"
+    "ZBM_BACKUP {\"boot\": \"20551025dce9f23009787f0bdac996fd\", \"fenced\": false, \"member\": \"legal\", \"phase\": \"OPEN\", \"reason\": \"PUBLISH\", \"who\": \"owner\"}"
    ]
   },
   "observer": {
-   "deployment_created_at": "2026-12-28T18:39:50.000000Z",
+   "captured_at": "2026-12-28T18:46:02.000000Z",
+   "deployment_created_at": "2026-12-28T18:45:00.000000Z",
    "deployment_id": "00000000-0000-4000-8000-000000000052",
    "lines": [
     "ZBM_BACKUP {\"expected_due\": 1798542000, \"reason\": \"ARMED\", \"who\": \"observer\"}",
@@ -58,10 +65,11 @@
    ]
   },
   "seo": {
-   "deployment_created_at": "2026-12-28T18:34:37.000000Z",
+   "captured_at": "2026-12-28T18:51:12.000000Z",
+   "deployment_created_at": "2026-12-28T18:38:45.000000Z",
    "deployment_id": "00000000-0000-4000-8000-000000000050",
    "lines": [
-    "ZBM_BACKUP {\"boot\": \"30f50f7fa4fa466a13861ff1f48759cb\", \"fenced\": false, \"member\": \"seo\", \"phase\": \"OPEN\", \"reason\": \"PUBLISH\", \"who\": \"owner\"}"
+    "ZBM_BACKUP {\"boot\": \"fdee44e60dd42294c45dde89c581866f\", \"fenced\": false, \"member\": \"seo\", \"phase\": \"OPEN\", \"reason\": \"PUBLISH\", \"who\": \"owner\"}"
    ]
   }
  },

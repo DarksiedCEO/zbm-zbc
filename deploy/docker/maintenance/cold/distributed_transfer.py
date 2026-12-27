@@ -1,6 +1,7 @@
 """Owner-local typed transfer. No coordinator filesystem access or app handle."""
 import os,fcntl,shutil
 from pathlib import Path
+from leftover import publish
 import b2_adapter as b
 from b2_catalog import CATBASE
 from capacity_policy import output_bytes
@@ -17,14 +18,10 @@ def preflight_catalog(seals,run):
  if len(b.canonical(seals))>24576:raise b.Refused('SEAL_CONTEXT_BOUND')
  return count
 
-def save(root,name,value):
+def save(root,name,value,keep=False):
  raw=b.canonical(value)
  if len(raw)>32768:raise b.Refused('STATE_BOUND')
- root=Path(root);tmp=root/(name+'.tmp');fd=os.open(tmp,os.O_CREAT|os.O_EXCL|os.O_WRONLY|os.O_NOFOLLOW,0o600)
- with os.fdopen(fd,'wb') as f:f.write(raw);f.flush();os.fsync(f.fileno())
- os.replace(tmp,root/name);fd=os.open(root,os.O_RDONLY)
- try:os.fsync(fd)
- finally:os.close(fd)
+ publish(Path(root)/name,raw,keep=keep)
 
 def require_member(v,run,member):
  if not isinstance(v,dict) or set(v)!={'schema','set_id','member','repository','source_snapshot','snapshot','manifest_sha256','seal_sha256','verification'}:raise b.Refused('MEMBER_SCHEMA')

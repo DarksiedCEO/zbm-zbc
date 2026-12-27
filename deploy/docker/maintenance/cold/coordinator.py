@@ -6,7 +6,8 @@ from cold_front import Front
 from coordinator_repair import exclusive
 from capacity_policy import configured,fingerprint
 from supervisor_log import say,word
-from leftover import WRITING,aside,mark,marked,settled,sweep
+from leftover import publish,mark,marked,settled,sweep
+from last_good import keep,find
 START=('ledger','legal','compliance','finance','seo');STOP=('seo','finance','compliance','legal','ledger')
 class Coordinator:
  def __init__(self,root,token,password,*,recover=False,transport_credentials=None,run_id=None,serve_control=True):
@@ -17,7 +18,7 @@ class Coordinator:
   self.owner_fd=os.open(self.root/'coordinator.lock',os.O_CREAT|os.O_RDWR,0o600)
   try:fcntl.flock(self.owner_fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
   except BaseException:os.close(self.owner_fd);raise Refused('coordinator already active')
-  self.leftovers=sweep(self.root,lambda:mark(self.root)) # a write of the last coordinator that was cut off
+  self.leftovers=sweep(self.root,lambda found:mark(self.root,found)) # a write of the last coordinator that was cut off
   if self.path.exists() and not recover:raise Refused('retained run needs supported recovery')
   retained=None
   if self.path.exists():
@@ -27,7 +28,7 @@ class Coordinator:
   self.clients={m:Client(m,m+'.railway.internal',27002,token) for m in MEMBERS}
   self.starting_over=False;self.about=None;self.doc=None
   if retained is None:self.new_run(run_id)
-  else:self.doc=retained
+  else:self.doc=retained;find(self.root,retained)
   from catalog import Catalog
   self.catalog=Catalog(password,transport_credentials)
   from scheduled_completion import Completion
@@ -41,13 +42,10 @@ class Coordinator:
   if self.leftovers:self.tell('INTERRUPTED_WRITE_PUT_ASIDE')
  def new_run(self,run_id=None):
   value={'schema':1,'run':run_id or 'cold-'+secrets.token_hex(16),'phase':'INITIALIZING','boots':{},'receipts':{},'barrier':None,'seals':{}}
-  self.save(value);self.doc=value
+  self.save(value)
  def keep(self,value):
   """The record of a first start that failed, aside: one of them, evidence only."""
-  tmp=self.root/'run-before.tmp'
-  fd=os.open(tmp,os.O_CREAT|os.O_TRUNC|os.O_WRONLY|os.O_NOFOLLOW,0o600)
-  with os.fdopen(fd,'wb') as f:f.write(canonical(value));f.flush();os.fsync(f.fileno())
-  os.replace(tmp,self.root/'run-before.json')
+  publish(self.root/'run-before.json',canonical(value))
  def counted(self):
   """How often this run asked each owner for each action. After a restart it is read from the record: from zero, `verify` would find its old receipt and be taken for a new one."""
   counts={}
@@ -59,14 +57,9 @@ class Coordinator:
  def save(self,value):
   raw=canonical(value)
   if len(raw)>262144:raise Refused('coordinator journal bound')
-  with WRITING:
-   tmp=self.path.with_suffix('.tmp');aside(tmp);fd=os.open(tmp,os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600)
-   with os.fdopen(fd,'wb') as f:f.write(raw);f.flush();os.fsync(f.fileno())
-   os.replace(tmp,self.path);fd=os.open(self.root,os.O_RDONLY)
-   try:os.fsync(fd)
-   finally:os.close(fd)
+  publish(self.path,raw,tmp=self.path.with_suffix('.tmp'),then=lambda:setattr(self,'doc',value)) # what is on the disk counts, also if the sync after it fails
  def update(self,**fields):
-  value=copy.deepcopy(self.doc);value.update(fields);self.save(value);self.doc=value
+  value=copy.deepcopy(self.doc);value.update(fields);keep(self.root,value);self.save(value)
  def ask(self,m,op=None,patience=5):
   """A question without an answer is asked again: it moves nothing, and no answer is ever taken for a yes. What an answer SAYS is judged once, by status()."""
   end=time.monotonic()+patience
@@ -123,18 +116,24 @@ class Coordinator:
    boots[m]=v['boot']
   self.update(boots=boots)
  def begin(self,retained):
-  """What a coordinator that comes up does by itself. It never raises for a state that has to stay shut: it stays up and says so."""
+  """What a coordinator that comes up does by itself. It never raises for a state that has to stay shut: it stays up and says so. The control port is open
+  before this: a person's command that came first is waited for."""
+  end=time.monotonic()+900
+  while True:
+   try:return self.first_look(retained)
+   except Refused as exc:
+    if str(exc)!='coordinator operation active' or time.monotonic()>end:exc.member=self.about;raise
+    time.sleep(.2)
+ def first_look(self,retained):
   from start_over import coordinator,first_start_failed
-  try:
-   if retained:
-    if not first_start_failed(self.doc):
-     with self.control_lock: # no backup may begin between the look and the opening
-      reason=self.found_open()
-      if reason is None:self.front.open();self.tell('FOUND_OPEN');return True
+  if retained:
+   if not first_start_failed(self.doc):
+    with self.control_lock: # no backup may begin between the look and the opening
+     reason=self.found_open()
+     if reason is None:self.front.open();self.tell('FOUND_OPEN');return True
      self.front.close();self.tell('STAYS_SHUT_'+reason);return False
-    self.tell('START_OVER');coordinator(self)
-   self.tell('FIRST_START');self.start();self.tell('OPENED');return True
-  except Refused as exc:exc.member=self.about;raise
+   self.tell('START_OVER');coordinator(self)
+  self.tell('FIRST_START');self.start();self.tell('OPENED');return True
  @exclusive
  def found_open(self):
   """None if this restart found all as it left it: the run open and idle, all five open with their recorded boots, nothing in flight. Else the word for why the gate stays shut. No owner is touched."""
@@ -143,9 +142,9 @@ class Coordinator:
   if set(d)-{'schema','run','phase','boots','receipts','barrier','seals','last_success','rearm_identity','schedule'} or d.get('schedule')is not None or d['barrier']is not None or d['seals']!={} or set(d['boots'])!=set(MEMBERS):return 'RUN_NOT_IDLE'
   if any(v.get('phase')!='DONE' for v in d['receipts'].values()):return 'OPERATION_NOT_DONE'
   if marked(self.root):return 'INTERRUPTED_WRITE'
-  from schedule_advance import require_no_pending
+  from schedule_advance import require_no_pending,settle
   try:
-   require_no_pending(self);rearm=self.root/'idle-rearm.json'
+   settle(self);require_no_pending(self);rearm=self.root/'idle-rearm.json'
    if rearm.exists() and decode(rearm.read_bytes()).get('phase')!='DONE':return 'REARM_NOT_DONE'
   except Refused:return 'ADVANCE_NOT_DONE'
   for m in MEMBERS:
@@ -219,13 +218,16 @@ class Coordinator:
   self.update(schedule=value);return value
  @exclusive
  def take_back(self):
-  """The booking of a backup that was refused while all five were still open."""
+  """The booking of a backup that was refused, or never announced, while all five were still open. What is told is that this day has no backup."""
   from given_up import put_aside
-  s=self.doc['schedule']
+  from schedule_advance import settle
+  s=self.doc.get('schedule')
   if self.doc['phase']!='OPEN' or self.doc['seals']!={} or self.doc['barrier']is not None:raise Refused('only idle advanced coordinator may rearm')
-  self.observer.call('/submit',{'action':'given-up','due':s['due'],'run':s['run']})
-  put_aside(self.root,('notifications/notification.json',))
-  value={k:v for k,v in self.doc.items() if k not in ('schedule','trigger_failure')};self.save(value);self.doc=value
+  if s:
+   current=self.observer.call('/status',{'kind':'monitor_status'})['current']
+   if current is not None and (current['due'],current['run'])==(s['due'],s['run']):self.observer.call('/submit',{'action':'given-up','due':s['due'],'run':s['run']}) # else it never heard of it
+  settle(self);put_aside(self.root,('notifications/notification.json',))
+  value={k:v for k,v in self.doc.items() if k not in ('schedule','trigger_failure')};self.save(value)
  def finish_recovery_bootstrap(self):
   from recovery_bootstrap import advance
   return advance(self)

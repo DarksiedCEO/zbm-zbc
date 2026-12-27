@@ -106,7 +106,9 @@ def main(env=None,argv=None):
     status=client.call('/status',{'kind':'scheduled_backup'});due=status['observer']['monitoring']['expected_due']
     if type(due)is not int:raise Refused('armed schedule unavailable')
     if due>int(time.time()):return 0
-    client.call('/submit',{'kind':'scheduled_backup','due':due});return 0
+    answer=client.call('/submit',{'kind':'scheduled_backup','due':due})
+    if answer.get('accepted') or answer.get('completed') or answer.get('active'):return 0
+    print('BACKUP_TRIGGER_DUE_IS_BLOCKED',file=sys.stderr);return 3 # an earlier backup failed or broke off; the observer tells every day which command ends it
    except RuntimeError:
     if time.monotonic()>end:raise
    time.sleep(15)
@@ -123,13 +125,13 @@ def main(env=None,argv=None):
   say('observer',reason='ARMED',expected_due=control.dispatch('/status',{'kind':'monitor_status'})['monitoring']['expected_due'])
   alerts=Alerts(control,root/'control/outbox',sender.profile,sender);srv=control.server();thread=threading.Thread(target=srv.serve_forever,daemon=True);thread.start()
   try:
-   told=None;good=time.monotonic()
+   told=None;good=at=time.monotonic()
    while not stop.wait(1):
     try:alerts.tick(datetime.now(timezone.utc));trouble=None;good=time.monotonic()
     except Exception as exc:
      trouble=word(exc) # one event that cannot be told ends neither the watch nor the next backup
      if time.monotonic()-good>600:raise # but ten minutes of it end this program, and the platform tells that
-    if trouble!=told:say('observer',reason='ALERTS_REFUSED_'+trouble if trouble else 'ALERTS_GO_ON')
+    if trouble!=told or trouble and time.monotonic()-at>=60:say('observer',reason='ALERTS_REFUSED_'+trouble if trouble else 'ALERTS_GO_ON');at=time.monotonic()
     told=trouble
   finally:srv.shutdown();srv.server_close();thread.join(3);control.close()
  else:

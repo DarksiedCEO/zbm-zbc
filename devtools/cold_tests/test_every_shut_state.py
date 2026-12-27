@@ -235,13 +235,14 @@ class Everything(InAWorld):
             phases.add(w.c.doc["phase"])
             self.assertEqual((w.all_open(), self_open.SelfOpen(w.c).look()[:11]), (False, "STAYS_SHUT_"))
             self.assertTrue(self.operator(w), n)
-            self.healthy(w, n) if n % 9 == 0 else self.assertTrue(w.all_open(), n)
+            self.healthy(w, n)
         self.assertGreater(n, 200)
         self.assertEqual(phases, {"OPEN", "CLOSING", "ALL_STOPPED_LOCKED", "SEALING", "ALL_SEALED", "PUBLISHING", "OPEN_SEALED", "UPLOADING", "REMOTE_VERIFIED", "CLEANING", "COMPLETE", "RETIRING", "RETIRED"})
 
     def test_a_backup_that_was_complete_counts(self):
         """The phases that need B2 are written by hand here: some owners know of the finished backup, some not yet."""
         proof = {k: SUCCESS[k] for k in ("catalog_sha256", "catalog_snapshot")}
+        here = {**proof, "locator": {"set_id": RUN}}
         for phase in ("REMOTE_VERIFIED", "CLEANING", "COMPLETE", "RETIRING", "RETIRED"):
             with self.subTest(phase):
                 w = self.begin()
@@ -252,7 +253,7 @@ class Everything(InAWorld):
                     j.persist(j.doc)
                 for name in ("completion.json", "advance.json", "catalog-" + RUN + ".json"):
                     (w.c.root / name).write_text("{}")
-                w.c.update(phase=phase, catalog_proof=proof, seals={}, schedule={"due": 1})
+                w.c.update(phase=phase, catalog_proof=here, seals={}, schedule={"due": 1})
                 everything_restarts(w)
                 self.assertTrue(self.operator(w))
                 known = {canonical(d.get("last_success")) for d in (w.c.doc, *(o.journal.doc for o in w.owners.values()))}
@@ -286,7 +287,7 @@ class TheDue(Everything):
             self.assertEqual(w.due(), "ACCEPTED")
         self.assertEqual((w.all_open(), set(w.c.doc) & {"schedule", "trigger_failure"}, self_open.SelfOpen(w.c).look()), (True, set(), "FINE"))
         with w.observer.store() as s:
-            self.assertEqual((s.current()["phase"], [e["body"]["event"]["error"] for e in s.pending()]), ("GIVEN_UP", ["BACKUP_FAILED"]))
+            self.assertEqual((s.current()["phase"], [x["error"] for x in s.troubles(int(time.time()))]), ("GIVEN_UP", ["BACKUP_FAILED"]))
         self.healthy(w, "taken back")
 
     def test_the_clean_restart_a_second_before(self):

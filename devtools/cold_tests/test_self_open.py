@@ -18,10 +18,16 @@ class Base(part2.TheCoordinator):
         seen = c.observer.call
 
         def observer(path, body):
-            if path == "/submit":
-                c.mails.append(body)
-                return {}
-            return seen(path, body)
+            if path != "/submit":
+                return seen(path, body)
+            if body["action"] == "state-begin":
+                return {"start": 1}
+            if body["kind"] == "shut" and (not c.mails or [body[k] for k in ("word", "member")] != [c.mails[-1][k] for k in ("word", "member")]):
+                c.mails.append(body)  # as the observer: the same trouble is one trouble (test_a_person_is_told.py)
+            elif body["kind"] == "fine":
+                c.mails.append({"word": None, "member": None})
+                c.mails[:] = [m for m in c.mails if m["word"]]
+            return {"heard": True}
         c.observer = NS(call=observer)
         c.found_open = lambda: None
         w = SelfOpen(c, now=lambda: self.t)
@@ -86,7 +92,7 @@ class ItStaysShut(Base):
                 c = self.make(**change)
                 w = self.watch(c)
                 self.assertEqual((set(self.looks(w, 4)), self.begun, len(c.mails), c.said), ({"STAYS_SHUT_" + word}, [], 1, ["STAYS_SHUT_" + word]))
-                self.assertEqual(c.mails[0]["action"], "recovery-locked")
+                self.assertEqual((c.mails[0]["word"], c.mails[0]["member"]), (word, "seo" if "seo" in change else "legal"))
 
     def test_no_restart_but_one_that_shut_itself(self):
         for change in ({"phase": "UNKNOWN", "in_doubt": True, "fenced": True}, {"phase": "CLOSED"}, {"phase": "OPEN", "fenced": True, "in_doubt": True}):
@@ -138,7 +144,8 @@ class ItStaysShut(Base):
             (self.d / "self-open.json").unlink(missing_ok=True)
             self.assertEqual((set(self.looks(w)), self.begun, len(c.mails)), ({"STAYS_SHUT_RUN_NOT_IDLE"}, [], 1), change)  # seo is shut, and that is told
             c.states["seo"].update(boot=part2.BOOT, phase="OPEN")
-            self.assertEqual((set(self.looks(w)), self.begun, len(c.mails)), ({"RUN_NOT_IDLE"}, [], 1), change)  # open all the same
+            began_nothing, c.take_back = bool(set(change) & {"schedule", "trigger_failure"}), lambda: None
+            self.assertEqual((set(self.looks(w)), self.begun, len(c.mails)), ({"BOOKING_TAKEN_BACK" if began_nothing else "RUN_NOT_IDLE"}, [], 1), change)  # open all the same
         c = self.make()
         w = self.watch(c)
         for change in ({"normal_active": True}, {"repair_worker": NS(is_alive=lambda: True)}, {"scheduled_worker": NS(is_alive=lambda: True)}):
@@ -166,10 +173,10 @@ class ItStaysShut(Base):
         c = self.make()
         c.observer = NS(call=lambda *a: {"monitoring": {"state": "ARMED", "expected_due": 1}, "current": {"phase": "DISPATCHED"}})
         w = self.watch(c)
-        self.assertEqual((self.looks(w)[-1], self.begun, (self.d / "self-open.json").exists()), ("STAYS_SHUT_OBSERVER_NEXT_DUE_NOT_ESTABLISHED", [], True))  # the file has the mail, no attempt
+        self.assertEqual((self.looks(w)[-1], self.begun, (self.d / "self-open.json").exists()), ("STAYS_SHUT_OBSERVER_NEXT_DUE_NOT_ESTABLISHED", [], False))  # no attempt was counted
         self.assertEqual(w.record()["opened"], [])
 
-    def test_a_damaged_record_and_a_full_day_of_mails(self):
+    def test_a_damaged_record(self):
         c = self.make()
         (self.d / "self-open.json").write_text("{}")
         w = self.watch(c)
@@ -178,47 +185,39 @@ class ItStaysShut(Base):
         self.assertEqual((w.look(), self.begun), ("REOPENS", ["ITSELF"]))
         (self.d / "idle-rearm.json").unlink()
         (self.d / "self-open.json").unlink()
-        c = self.make(legal={"in_doubt": True})
-        w = self.watch(c)
-        counts = []
-        for i in range(48):
-            c.doc["run"] = "cold-%032x" % i
-            for m in MEMBERS:
-                c.states[m]["run"] = c.doc["run"]
-            w.look()
-            if i % 7 == 6:
-                counts.append(len(c.mails))
-                self.t += 86401
-        self.assertEqual(counts, [4, 8, 12, 16, 20, 24])
 
-    def test_one_mail_for_one_event_and_not_for_every_start(self):
-        """R30-NEM-5: twenty starts of the coordinator while it was shut used up all mails, and the next trouble was told to nobody."""
+    def test_what_ends_it_is_said_with_the_service(self):
         c = self.make(legal={"in_doubt": True})
-        w = self.watch(c)
-        for _ in range(20):
-            SelfOpen(c, now=lambda: self.t).look()
-            self.t += 60
-        self.assertEqual(len(c.mails), 1)
-        c.states["legal"]["in_doubt"] = False
-        c.states["seo"].update(boot=part2.BOOT, phase="OPEN")
-        self.assertEqual(w.look(), "FINE")
-        c.states["legal"].update(in_doubt=True, fenced=True)
-        SelfOpen(c, now=lambda: self.t).look()
-        self.assertEqual((len(c.mails), len({m["identity"] for m in c.mails})), (2, 2))  # the same words again, but another event
+        self.watch(c).look()
+        self.assertEqual((c.mails[0]["member"], c.mails[0]["command"]), ("legal", "deploy legal again, then repair reopen"))
+        c = self.make(doc=part2.WhoMayBeTaken().run_doc(phase="FAILED", seals={"seo": 1}))
+        self.watch(c).look()
+        self.assertEqual((c.mails[0]["member"], c.mails[0]["command"]), ("seo", "repair end-backup " + part2.RUN + ", then repair reopen"))
 
-    def test_a_mail_that_was_not_taken_is_asked_again(self):
+    def test_a_report_that_was_not_taken_is_said_again(self):
         c = self.make(legal={"in_doubt": True})
         w = self.watch(c)
         real, n = c.observer.call, []
 
         def lame(path, body):
-            n.append(1)
-            if len(n) == 1:
+            n.append(body["action"])
+            if len(n) in (1, 3):
                 raise Refused("control outcome unavailable")
-            return real(path, body)
-        c.observer = NS(call=lame)
-        self.looks(w, 4)
-        self.assertEqual((len(n), len(c.mails)), (2, 1))
+            return {"heard": False} if len(n) == 4 else real(path, body)
+        c.observer = w.standing.observer = NS(call=lame)
+        self.looks(w, 6)
+        self.assertEqual((n, len(c.mails)), (["state-begin", "state-begin", "state", "state", "state-begin", "state"], 1))
+        self.t += 61
+        w.look()
+        self.assertEqual(n[-1:], ["state"])  # once a minute, though nothing has changed
+
+    def test_openings_by_itself_are_counted_by_day(self):
+        c = self.make(seo={"boot": part2.BOOT, "phase": "OPEN", "child_pid": 7})
+        w = self.watch(c)
+        for number, by in ((1, "ITSELF"), (2, "ITSELF"), (2, "ITSELF"), (3, "PERSON"), (4, "ITSELF")):
+            (self.d / "idle-rearm.json").write_text('{"phase":"DONE","by":"%s","number":%d}' % (by, number))
+            SelfOpen(c, now=lambda: self.t).look()
+        self.assertEqual(w.record()["days"], [[self.t // 86400, 3]])
 
 
 if __name__ == "__main__":

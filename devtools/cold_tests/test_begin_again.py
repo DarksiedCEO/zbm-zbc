@@ -396,7 +396,8 @@ class ATestAlert(Folder):
         for _ in range(3):
             c.dispatch("/submit", {"action": "test-alert", "number": 1})
             for _ in range(3):
-                quiet(alerts.tick, now)
+                with patch("observer_control.time", NS(time=now.timestamp)):
+                    quiet(alerts.tick, now)
         self.assertEqual([(x["to"], x["subject"]) for x in sent], [(["andre@zbestmedia.com"], "ZBM backup: TEST"), (["hello@zbestmedia.com"], "ZBM backup: TEST")])
         self.assertIn("Nothing is wrong", sent[0]["text"])
         self.assertEqual(c.dispatch("/status", {"kind": "test_alert", "number": 1}), {"number": 1, "delivery": "ACCEPTED", "provider_message_ids": ["id-1", "id-2"]})

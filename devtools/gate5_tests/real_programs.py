@@ -452,7 +452,17 @@ class Sitting:
 
     def log(self, name):
         """What the close files of the activations hold of a service: its lines in the platform's log, as they stand there."""
-        return {"deployment_id": name, "deployment_created_at": "2026-01-01T00:00:00Z", "lines": [x for x in self.r.said(name).splitlines() if x.startswith("ZBM_BACKUP ")]}
+        return {"deployment_id": name, "deployment_created_at": "2026-01-01T00:00:00Z", "captured_at": "2026-01-01T00:00:01Z", "lines": [x for x in self.r.said(name).splitlines() if x.startswith("ZBM_BACKUP ")]}
+
+    def business(self):
+        """Round 31: what the runner says of the real last lines of the coordinator and of the five owners, and the words they end with."""
+        time.sleep(0.3)
+        said = self.sr.supervisor_lines({n: self.log(n) for n in ("coordinator", *OWNERS)}, ("coordinator", *OWNERS))
+        try:
+            self.sr.business_is_open(said)
+            return ["open", said["coordinator"][-1]["reason"], *sorted({said[n][-1]["reason"] for n in OWNERS})]
+        except self.sr.Refused as e:
+            return [str(e), said["coordinator"][-1]["reason"]]
 
     def closes(self, step, judge):
         """The runner's own judgement of the real lines."""
@@ -619,11 +629,18 @@ class Sitting:
         r.deploy("coordinator")
         time.sleep(3)
         self.seen[step, "coordinator deployed once more"] = [self.word("coordinator"), self.through()]
+        self.seen[step, "the runner: coordinator deployed once more"] = self.business()
         for turn in ("once", "twice", "three times"):  # a clean stop: nobody has to do anything
             self.seen[step, "seo deployed once more, " + turn] = self.itself("seo", "OPENED")
-        self.seen[step, "seo deployed once more, four times"] = [self.itself("seo", "STAYS_SHUT_TOO_OFTEN"), self.through(), self.reopen()]  # within an hour: for a person
+        self.seen[step, "the runner: opened by itself"] = self.business()
+        shut = [self.itself("seo", "STAYS_SHUT_TOO_OFTEN"), self.through()]  # within an hour: for a person
+        self.seen[step, "the runner: too often"] = self.business()
+        self.seen[step, "seo deployed once more, four times"] = [*shut, self.reopen()]
         r.kill("ledger")
-        self.seen[step, "ledger killed"] = [self.itself("ledger", "STAYS_SHUT_OWNER_WAS_NOT_LEFT_IN_ORDER"), self.word("ledger"), self.reopen()]
+        shut = [self.itself("ledger", "STAYS_SHUT_OWNER_WAS_NOT_LEFT_IN_ORDER"), self.word("ledger")]
+        self.seen[step, "the runner: ledger killed"] = self.business()
+        self.seen[step, "ledger killed"] = [*shut, self.reopen()]
+        self.seen[step, "the runner: opened by a person"] = self.business()
         if self.through() != 200:
             self.differs(step, "a restart leaves the business shut for good")
 
@@ -661,6 +678,10 @@ class Sitting:
         self.seen[step, "ledger killed"] = self.itself("ledger", "STAYS_SHUT_OWNER_WAS_NOT_LEFT_IN_ORDER")
         r.variables["backup-trigger"]["BACKUP_LAUNCH_ENABLED"] = "1"
         r.deploy("backup-trigger")
+        event, end = "SHUT:OWNER_WAS_NOT_LEFT_IN_ORDER:ledger", time.monotonic() + 40
+        while event not in r.said("observer") and time.monotonic() < end:
+            time.sleep(0.5)
+        self.seen[step, "the observer tells"] = event in r.said("observer")
         self.seen[step, "the due comes"] = [r.ended("backup-trigger", 5), json.loads(self.control_file("coordinator", "run.json").read_text()).get("schedule")]
         self.seen[step, "reopened"] = self.reopen()
         for _ in range(1500):

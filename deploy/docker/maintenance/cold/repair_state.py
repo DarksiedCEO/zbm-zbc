@@ -6,6 +6,7 @@ restart is unresolved; begin never replays it. Original incident stays immutable
 """
 import copy,fcntl,hashlib,os,re,stat,threading
 from pathlib import Path
+from leftover import publish
 from owner_wire import canonical,decode,Refused
 CAP=65536;TERMINAL=24576
 COMMANDS=('quiesce-originals','verify-sealed','resume-originals','publish-originals','resume-sealed','retry-upload','verify-remote','finish-cleanup')
@@ -23,12 +24,11 @@ class Repairs:
   self.root=Path(root);self.root.mkdir(mode=0o700,parents=True,exist_ok=True)
   require(self.root.is_dir() and not self.root.is_symlink())
   self.identity=copy.deepcopy(identity);self.incident=copy.deepcopy(incident);self.closed=False;self.poisoned=False;self.lock=threading.RLock()
-  self.path=self.root/'repair.json';self.temp=self.path.with_suffix('.tmp');self.fd=None
+  self.path=self.root/'repair.json';self.fd=None
   try:
    self.fd=os.open(self.root/'repair.lock',os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600)
    require(stat.S_ISREG(os.fstat(self.fd).st_mode));fcntl.flock(self.fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
    self.lock_id=(os.fstat(self.fd).st_dev,os.fstat(self.fd).st_ino)
-   require(not self.temp.exists())
    self.doc=self.load()
    if self.doc is None:
     value={'schema':1,'identity':self.identity,'incident':self.incident,'incident_sha256':digest(self.incident),'repair':None}
@@ -53,22 +53,13 @@ class Repairs:
    require((r['failure'] is not None)==(r['phase']=='UNRESOLVED'))
   return v
  def check(self):
-  require(not self.closed and not self.poisoned and not self.temp.exists())
+  require(not self.closed and not self.poisoned)
   st=(self.root/'repair.lock').lstat();require((st.st_dev,st.st_ino)==self.lock_id)
   require(self.load()==self.doc)
  def persist(self,v):
   raw=canonical(v);require(len(raw)<=CAP)
   fs=os.statvfs(self.root);require(fs.f_bavail*fs.f_frsize>=2*CAP and fs.f_favail>=2)
-  fd=os.open(self.temp,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
-  try:
-   offset=0
-   while offset<len(raw):
-    n=os.write(fd,raw[offset:]);require(type(n)is int and n>0);offset+=n
-   os.fsync(fd)
-  finally:os.close(fd)
-  os.replace(self.temp,self.path);parent=os.open(self.root,os.O_RDONLY)
-  try:os.fsync(parent)
-  finally:os.close(parent)
+  publish(self.path,raw,then=lambda:setattr(self,'doc',v))
  def commit(self,v):
   try:self.persist(v)
   except BaseException:self.poisoned=True;raise

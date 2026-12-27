@@ -214,7 +214,7 @@ COMMISSION_KEYS = frozenset({'state', 'seed_sha256', 'passes', 'log_sha256', 'se
 PASS_KEYS = frozenset({'existing_store', 'proposal_id', 'log_records'})
 PROPOSAL_ID = re.compile('[A-Za-z0-9][A-Za-z0-9:._-]{0,127}')
 RECEIPT_ID = re.compile('[A-Za-z0-9][A-Za-z0-9:._@-]{7,127}')
-OWNER_LOG_KEYS = frozenset({'supervisor_logs'})  # {service: {deployment_id, deployment_created_at, lines}}: option B, r30/INTERFACE.md
+OWNER_LOG_KEYS = frozenset({'supervisor_logs'})  # {service: {deployment_id, deployment_created_at, captured_at, lines}}: option B, r30/INTERFACE.md
 CONTROL_KEYS = frozenset({'supervisor_logs', 'through_the_coordinator', 'seo_capabilities_by_env', 'alert_delivery_receipt_id'})
 # TO BE REMOVED with r30/TEXTS-B.md, part 3: the old form of the file of owner-activation:seo. Only the frozen test test_sitting_runner.py still gives it, straight to verify() and without a step; no close takes it.
 OWNER_HEALTH_KEYS = frozenset({'native_health', 'control_authentication'})
@@ -686,21 +686,21 @@ STEPS = [
             'Its /health answers 200 with "open":false: that proves nothing',
             f'Open the log of that new deployment on Railway. Its last line with ZBM_BACKUP must say: member {o}, phase CLOSED, fenced false, reason NEW. Then the next owner. "phase":"REFUSED": it did not start; the reason stands in that line. '
             f'Put the cause right and press Deploy again: that is allowed here. Any other reason or phase (EARLIER_RUN, fenced true): change nothing, contact the coordinator',
-            'Close evidence: staged service ' + o + ' only, plus supervisor_logs: ' + o + ' with the deployment_id and deployment_created_at of that deployment and lines: ' + THE_LINES],
+            'Close evidence: staged service ' + o + ' only, plus supervisor_logs: ' + o + ' with the deployment_id and deployment_created_at of that deployment, captured_at (when you read it) and lines: ' + THE_LINES],
            f'Stage BACKUP_LAUNCH_ENABLED=0 on {o}, press Deploy for it; stop activation order. ' + ('It serves again then, at its own address.' if o in ('ledger', 'seo') else
            'It ends by itself then, until routing and ledger-switch are taken back too: it finds no Ledger. That is no new fault.'),
            'seo_activation' if o == 'seo' else 'staged') for i, o in enumerate(OWNER_ORDER)],
     step('control-activation', 'operator', ['owner-activation:seo'], ['Enable coordinator, then observer and alerts; deploy each after this begin (round 20: the end state must show it). The first start of the coordinator opens all five owners: '
-        'its log must end with phase OPEN, open true, and the log of each owner with phase OPEN, fenced false',
+        'its log must end with phase OPEN, open true, reason OPENED or FOUND_OPEN, and the log of each owner with phase OPEN, fenced false',
         'Two ways, and capacity asks for no redeploy after either (round 22): commit both once without deploying, then deploy the coordinator, look at its log, then the observer '
         'with its alerts; or commit and deploy the coordinator, look at its log, then commit and deploy the observer with its alerts, and give committed_at for each: {service: time}',
         'If the coordinator ended before it opened anything: read the reason in its log and put the cause right. An owner whose log says fenced true: deploy that owner once more, first of all. Then deploy the coordinator once more: it begins again by itself. '
-        'If it ends a second time: change nothing, contact the coordinator of this project. If it stays up and its log says STAYS_SHUT_: ' + REOPEN,
+        'If it ends a second time: change nothing, contact the coordinator of this project. If it stays up and its log stands still at another reason than OPENED or FOUND_OPEN: ' + REOPEN,
         'Then one authorized request through the coordinator: GET http://coordinator.railway.internal:27001/seo/v1/status, sent from the container of seo (the command stands in the checklist). It must answer 200, and '
         'kill_switches.capabilities_by_env must include audit, fetch, render, ai_probe (D16). End that ssh session afterwards: while one is open an owner is not opened again',
-        'Then the test alert, in the container of the observer: ' + ADMIN_COMMAND + ' test-alert 1. It must say ACCEPTED, and both mails (subject "ZBM backup: TEST") must arrive. PENDING: give the same command again, that sends nothing new. '
-        'UNKNOWN or FAILED: look at the mail provider, then take the next number. End that session too',
-        'Close evidence: staged coordinator and observer; supervisor_logs of coordinator, observer and the five owners, each with the deployment_id and deployment_created_at of its newest deployment and lines: ' + THE_LINES + '; through_the_coordinator 200 and '
+        'Then the test alert, in the container of the observer: ' + ADMIN_COMMAND + ' test-alert 1. It must say ACCEPTED, and both mails (subject "ZBM backup: TEST") must arrive. PENDING, UNKNOWN or FAILED: the observer '
+        'tries that mail again by itself for an hour, so give the same command again after some minutes: that begins nothing new. Still not ACCEPTED: look at the mail provider, then take the next number (eight in all). End that session too',
+        'Close evidence: staged coordinator and observer; supervisor_logs of coordinator, observer and the five owners, each with the deployment_id and deployment_created_at of its newest deployment, captured_at (when you read it) and lines: ' + THE_LINES + '. Read the log of the coordinator last of all: only it says whether an owner was lost meanwhile. Then through_the_coordinator 200 and '
         'seo_capabilities_by_env as that request answered; alert_delivery_receipt_id: one of the provider_message_ids of the test alert'],
         'Stage observer alerts and coordinator launch off, then press Deploy for that. From then on no caller reaches the five: the coordinator is their only address.', 'staged'),
     step('crash-notification', 'operator', ['control-activation'], ['Founder confirms effective notification settings; approved synthetic crash on the approved target, backup-trigger (D09); matching email received',
@@ -711,11 +711,14 @@ STEPS = [
     step('schedule-activation', 'operator', ['crash-notification'], ['First put back whatever made the crash of the step before. Stage trigger launch and cron 0 11 * * * and do not deploy yet; read back trigger launch, cron and the observer first due; first due must equal '
         'the value recorded at closed-configuration (D12: 11:00 UTC on the day after the America/Los_Angeles date of '
         'that close); captured_at = the instant of this readback',
-        'Then, after that readback, press Deploy for these staged changes (round 20): the latest deployment of backup-trigger is the one that crashed, and a Redeploy would repeat the start command of the crash. The end state must '
+        'Then wait two minutes, because the clock of your Mac may be ahead, and press Deploy for these staged changes (round 20): the latest deployment of backup-trigger is the one that crashed, and a Redeploy would repeat the start command of the crash. The end state must '
         'show a deployment created after captured_at (round 21)',
         'Close evidence: the readback, and trigger_runs: that new deployment on its own page (' + THE_PAGE + '): deployment_id, deployment_created_at (after captured_at), start_command as the page shows it, captured_at',
-        'When nothing is due yet, the trigger ends at once: that is right. If the coordinator does not answer it, or the business is shut, it asks again for up to ten minutes and then ends with an error: so export only when that deployment has '
-        'ended, and if it did not end at once look at the log of the coordinator'],
+        'Nothing is due yet, so the trigger ends at once, also when the business is shut. If the coordinator or the observer does not answer, it asks again for up to ten minutes and only then ends with an error (exit 2). So take the export 13 minutes after '
+        'that deployment was made, not before: the close compares the two times. Railway starts it again only by its cron (restart policy NEVER). If it ended with an error, look at the logs of coordinator and observer: what refused to start or is gone is put '
+        'right first, then Redeploy backup-trigger. If its log says BACKUP_TRIGGER_DUE_IS_BLOCKED (exit 3), a due has come already: change nothing, contact the coordinator of this project',
+        'That the business is open is said by the coordinator alone: open its log when the 13 minutes are over. Its last line must say phase OPEN, open true, reason OPENED or FOUND_OPEN. Close evidence: supervisor_logs of coordinator, with '
+        'deployment_id, deployment_created_at, captured_at (when you read it) and lines: ' + THE_LINES + '. If it says anything else, ' + REOPEN],
         'Stage the trigger cron cleared and BACKUP_LAUNCH_ENABLED=0 on backup-trigger, then press Deploy for that: without it the running trigger keeps both.', 'schedule'),
     step('backup-proof', 'operator', ['schedule-activation'], ['All-five seal/verify/restart/reopen; B2 snapshots and catalog; restore to approved empty isolated targets; reconcile; delete targets; report cost'],
         'Keep platform backup schedules; delete only approved restore targets; preservation repository untouched.', 'attest'),
@@ -1082,8 +1085,9 @@ def load_evidence_full(path, step=None, must_commit=True):
                 need('after_the_one_shot' in obj, NOTHING_AFTER_THE_ONE_SHOT)
             if step == 'closed-configuration' and 'converged_export' in obj:  # round 28 (item 51): the settings never show what runs
                 need('own_start_commands' in obj, 'OWN_START_COMMANDS_NOT_SHOWN')
-        if step == 'schedule-activation' and type(obj) is dict and set(obj) == SCHEDULE_KEYS:
+        if step == 'schedule-activation' and SCHEDULE_KEYS <= set(obj):
             need('trigger_runs' in obj, 'TRIGGER_NOT_DEPLOYED_AFTER_THE_READBACK')
+            need('supervisor_logs' in obj, 'COORDINATOR_LOG_NOT_SHOWN')  # round 31: the trigger ends well also when the business is shut
         return obj, evidence_identity(obj), sha(data)
     except Refused:
         raise
@@ -3616,7 +3620,7 @@ def expected_staged(step_name):
 
 # ---- round 30, option B: what the supervisors say in Railway's log (r30/INTERFACE.md; the words: deploy/docker/maintenance/cold/supervisor_log.py). A close of an activation rests on these lines alone: /health answers 200 for a closed
 # owner and for a coordinator that never opens, and Railway's word says only that a program runs.
-LOG_ROW = frozenset({'deployment_id', 'deployment_created_at', 'lines'})
+LOG_ROW = frozenset({'deployment_id', 'deployment_created_at', 'captured_at', 'lines'})
 LOG_LINE = re.compile(r'(?:\A|.*\s)ZBM_BACKUP (\{.*\})\s*')
 LOG_FIELDS = {'owner': ({'boot', 'fenced', 'member', 'phase', 'reason', 'who'}, {'boot', 'files', 'member', 'reason', 'who'}),  # the second: INTERRUPTED_WRITE_PUT_ASIDE, never the last line of a start
               'coordinator': ({'member', 'open', 'phase', 'reason', 'run', 'who'}, {'command', 'member', 'open', 'phase', 'reason', 'run', 'who'}),  # command: what a person has to give first
@@ -3631,7 +3635,7 @@ def supervisor_lines(logs, services):
     out = {}
     for name in services:
         row, who, said = logs[name], 'owner' if name in OWNER_ORDER else name, []
-        need(type(row) is dict and set(row) == LOG_ROW and type(row['lines']) is list and 0 < len(row['lines']) <= 200 and type(row['deployment_id']) is str and instant_of(row['deployment_created_at']) is not None,
+        need(type(row) is dict and set(row) == LOG_ROW and instant_of(row['captured_at']) is not None and type(row['lines']) is list and 0 < len(row['lines']) <= 200 and type(row['deployment_id']) is str and instant_of(row['deployment_created_at']) is not None,
              'SUPERVISOR_LOG_ROW:' + name)
         for number, text in enumerate(row['lines'], 1):
             found = LOG_LINE.fullmatch(text) if type(text) is str else None
@@ -3652,29 +3656,71 @@ def supervisor_lines(logs, services):
 def last_line(line):
     return [{'its_last_line': {k: credential_plan.outside(line[k]) if type(line[k]) is str else line[k] for k in ('phase', 'fenced', 'open', 'reason') if k in line}}]
 
+# Round 31 (rt-counterfeit R31-CF1): the last words that a close accepts, and no other: a word that nobody judged is a refusal. The programs say "open": true together with STAYS_SHUT_, so the word counts, not only the two flags.
+# An owner says why it opened: PUBLISH at a first start; after a reopening the word it came up with is still there. test_gate5_runner2_round31_words turns red when the programs learn a word that is not judged there.
+SHUT_AND_NEW = ('NEW',)
+OWNER_OPEN_WORDS = ('PUBLISH', 'EARLIER_RUN', 'EARLIER_RUN_LEFT_IN_ORDER')
+COORDINATOR_OPEN_WORDS = ('OPENED', 'FOUND_OPEN')
+OBSERVER_LAST_WORDS = ('ALERT', 'ALERTS_GO_ON')
+
 def owner_is_closed(logs, owner):
     """The boot of an owner whose supervisor runs, shut and never used: CLOSED, not fenced, NEW."""
     line = supervisor_lines(logs, (owner,))[owner][-1]
-    need((line.get('phase'), line.get('fenced'), line['reason']) == ('CLOSED', False, 'NEW'), 'OWNER_NOT_CLOSED_AND_NEW:' + owner, lambda: last_line(line))
+    need(line.get('phase') == 'CLOSED' and line.get('fenced') is False and line['reason'] in SHUT_AND_NEW, 'OWNER_NOT_CLOSED_AND_NEW:' + owner, lambda: last_line(line))
     return line['boot']
+
+def coordinator_is_open(lines):
+    line = lines[-1]
+    need(line['phase'] == 'OPEN' and line['open'] is True and line['reason'] in COORDINATOR_OPEN_WORDS, 'COORDINATOR_NOT_OPEN', lambda: last_line(line))
+
+def business_is_open(said):
+    """{owner: its boot}, if the last lines of the coordinator and of all five owners say that they are open. said: supervisor_lines."""
+    coordinator_is_open(said['coordinator'])
+    for owner in OWNER_ORDER:
+        its = said[owner][-1]
+        need(its.get('phase') == 'OPEN' and its['fenced'] is False and its['reason'] in OWNER_OPEN_WORDS, 'OWNER_NOT_OPEN:' + owner, lambda its=its: last_line(its))
+    return {owner: said[owner][-1]['boot'] for owner in OWNER_ORDER}
+
+def observer_has_told(lines, due, receipt):
+    """The observer is armed for the recorded first due, and the last thing it told since then is a test alert that was accepted for both addresses."""
+    armed = [n for n, x in enumerate(lines) if x['reason'] == 'ARMED' and 'expected_due' in x]
+    need(armed, 'OBSERVER_NOT_ARMED')
+    for_due = lines[armed[-1]]['expected_due']
+    need(for_due == due, 'OBSERVER_ARMED_FOR_ANOTHER_DUE', lambda: [{'armed_for': for_due if is_int(for_due) else None, 'recorded': due}])
+    since = lines[armed[-1] + 1:]
+    told = [x for x in since if 'event' in x]
+    need(told, 'TEST_ALERT_NOT_ACCEPTED')
+    alert = told[-1]
+    need(type(alert['event']) is str and TEST_EVENT.fullmatch(alert['event']) is not None and (alert['primary'], alert['secondary']) == ('ACCEPTED', 'ACCEPTED'), 'TEST_ALERT_NOT_ACCEPTED',
+         lambda: [{'its_last_alert': {k: credential_plan.outside(alert[k]) for k in ('event', 'primary', 'secondary')}}])
+    need(type(alert['provider_message_ids']) is list and receipt in alert['provider_message_ids'], 'ALERT_RECEIPT_NOT_OF_THE_TEST_ALERT')
+    need(since[-1]['reason'] in OBSERVER_LAST_WORDS, 'OBSERVER_CANNOT_TELL', lambda: [{'its_reason': credential_plan.outside(since[-1]['reason'])}])
 
 def all_are_open(logs, due, receipt):
     """Coordinator and five owners are open, the observer is armed for the recorded first due, and the test alert was taken for both addresses. Returns {owner: its boot}."""
     said = supervisor_lines(logs, ('coordinator', 'observer', *OWNER_ORDER))
-    line = said['coordinator'][-1]
-    need(line['phase'] == 'OPEN' and line['open'] is True, 'COORDINATOR_NOT_OPEN', lambda: last_line(line))
-    for owner in OWNER_ORDER:
-        its = said[owner][-1]
-        need(its.get('phase') == 'OPEN' and its['fenced'] is False, 'OWNER_NOT_OPEN:' + owner, lambda its=its: last_line(its))
-    armed = [x['expected_due'] for x in said['observer'] if x['reason'] == 'ARMED' and 'expected_due' in x]
-    need(armed, 'OBSERVER_NOT_ARMED')
-    need(armed[-1] == due, 'OBSERVER_ARMED_FOR_ANOTHER_DUE', lambda: [{'armed_for': armed[-1] if is_int(armed[-1]) else None, 'recorded': due}])
-    tests = [x for x in said['observer'] if type(x.get('event')) is str and TEST_EVENT.fullmatch(x['event']) and (x['primary'], x['secondary']) == ('ACCEPTED', 'ACCEPTED')]
-    need(tests, 'TEST_ALERT_NOT_ACCEPTED')
-    need(any(type(x['provider_message_ids']) is list and receipt in x['provider_message_ids'] for x in tests), 'ALERT_RECEIPT_NOT_OF_THE_TEST_ALERT')
-    alerts = [x['reason'] for x in said['observer'] if set(x) == {'reason', 'who'}]
-    need(not alerts or alerts[-1] == 'ALERTS_GO_ON', 'OBSERVER_CANNOT_TELL', lambda: [{'its_reason': credential_plan.outside(alerts[-1])}])
-    return {owner: said[owner][-1]['boot'] for owner in OWNER_ORDER}
+    boots = business_is_open(said)
+    observer_has_told(said['observer'], due, receipt)
+    return boots
+
+def began(lines):
+    """What the log of the coordinator began with, as a word that can be compared: it has no boot of its own."""
+    return sha(canonical(lines[0]))
+
+def logs_of_their_deployments(run, logs, said):
+    """Round 31 (rt-counterfeit R31-CF3): the lines are those of the deployment the row names. A new deployment begins a log of its own: no boot that an earlier step recorded, no first start told before. The same deployment still
+    has the whole log: what was recorded of it stands there. Of the coordinator only the first start counts under a new deployment: two that found all open say the same."""
+    for name, lines in said.items():
+        for r in run.chain:
+            facts = r['facts'] or {}
+            was = ((facts.get('ids') or {}).get('deployment') or {}).get(name)
+            boot, first = (facts.get('boots') or {}).get(name), facts.get('coordinator_log_began') if name == 'coordinator' else None
+            if was is None or boot is None and first is None:
+                continue
+            same = was[0].casefold() == logs[name]['deployment_id'].casefold()
+            its_own = [x for x in lines if (x.get('boot') == boot if boot is not None else began([x]) == first and (same or x['reason'] in ('FIRST_START', 'START_OVER')))]
+            need(bool(its_own) == same, 'SUPERVISOR_LOG_OF_ANOTHER_DEPLOYMENT:' + name, lambda r=r, same=same: [{
+                'an_earlier_step_recorded_other_lines_of_this_deployment' if same else 'these_lines_were_recorded_for_the_deployment_before': r['step']}])
 
 # ------------------------------------------------------------------------------------------------ verifiers
 # Per-step evidence beyond the staged-change readback (round 3). owner-activation:seo keeps its own kind (see the
@@ -4329,8 +4375,8 @@ EVIDENCE_KINDS = {
     'production_readback': EvidenceKind(ids=(('rows', 'services'),), when='step', fields=('services.*.captured_at',), code='READBACK', source=
                                         READBACK_SOURCE + '; the merge commit is checked with local git'),
     'staged': EvidenceKind(ids=(('export', 'converged_export'), ('rows', 'supervisor_logs'), ('receipt', 'alert_delivery_receipt_id')), when='step',
-                           fields=('captured_at', '?own_start_commands.captured_at', '?converged_values.captured_at', '?converged_export.captured_at'), code='STAGED', source=READBACK_SOURCE),
-    'seo_activation': EvidenceKind(ids=(('rows', 'supervisor_logs'),), when='step', fields=('captured_at',), code='HEALTH', source=READBACK_SOURCE),
+                           fields=('captured_at', '?supervisor_logs.*.captured_at', '?own_start_commands.captured_at', '?converged_values.captured_at', '?converged_export.captured_at'), code='STAGED', source=READBACK_SOURCE),
+    'seo_activation': EvidenceKind(ids=(('rows', 'supervisor_logs'),), when='step', fields=('captured_at', '?supervisor_logs.*.captured_at'), code='HEALTH', source=READBACK_SOURCE),
     'secret_commit': EvidenceKind(ids=(('rows', 'services'),), when='step', fields=('captured_at', 'services.*.captured_at',
                                                                                     'live_names_captured_at'), code='READBACK',
                                   source=READBACK_SOURCE),
@@ -4347,7 +4393,7 @@ EVIDENCE_KINDS = {
     'crash': EvidenceKind(ids=(('row', None),), when='step', fields=('captured_at',), code='CRASH', source='source: the operator\'s statement '
                           'that the deployment crashed and that the matching email arrived; the runner checks the target, '
                           'the new deployment id and the times only'),
-    'schedule': EvidenceKind(ids=(('trigger', 'trigger_runs'),), when='step', fields=('captured_at', '?trigger_runs.captured_at'), code='SCHEDULE', source=READBACK_SOURCE),
+    'schedule': EvidenceKind(ids=(('trigger', 'trigger_runs'), ('rows', 'supervisor_logs')), when='step', fields=('captured_at', '?trigger_runs.captured_at', '?supervisor_logs.*.captured_at'), code='SCHEDULE', source=READBACK_SOURCE),
     'capacity': EvidenceKind(ids=(('export', 'end_state_export'),), when='step', fields=('measured_at', '?end_state_export.captured_at'), code='CAPACITY', source='source: the operator\'s '
                              'measurement; the runner computes the thresholds from it; end_state_export (a sitting run): '
                              + EXPORT_SOURCE),
@@ -4770,7 +4816,12 @@ def close_export_check(ev, frozen, run, step, now):
     copied = made_at('close_export', ev, run, committed[1], committed[2], 'exact') if step in COMMITTED_STEPS and committed[1] is not None else []
     if copied:  # as at_the_commit asks it of the evidence file
         raise refused_with('COMMITTED_AT_IS_THE_TIME_OF_A_DEPLOYMENT:' + copied[0], [{'your_committed_at': committed[2] or committed[1], 'is_when_railway_made_the_deployment_of': copied, 'how': TAKEN_HOW}])
-    return 'production export of this close: fresh, on the plan\'s target, nothing staged' + deployed_and_running(ev, frozen, run, step, {n for n, _, _ in shown})
+    ran = deployed_and_running(ev, frozen, run, step, {n for n, _, _ in shown})
+    if step == 'schedule-activation':  # round 31 (rt-counterfeit R31-CF2): a trigger that the coordinator refuses runs on for ten minutes before it ends with an error, and until then it looks like a good one
+        made, read = instant(canonical_instant(newest[CRASH_TARGET]['at'])), instant(canonical_instant(ev['captured_at']))
+        need(read - made >= TRIGGER_HAS_ENDED, 'THE_TRIGGER_MAY_STILL_ASK', lambda: [{'its_deployment_was_made': stamp(made), 'export_not_before': stamp(made + TRIGGER_HAS_ENDED)}])
+        ran += '; a trigger that is refused ends with an error within ' + str(int(TRIGGER_HAS_ENDED.total_seconds() // 60)) + ' minutes, and this one did not'
+    return 'production export of this close: fresh, on the plan\'s target, nothing staged' + ran
 
 def with_its_evidence(run, name, kind, ev, facts):
     """The run as the export of a close is judged against: with the instants of the commit (changed_at) and the deployments that its evidence file names."""
@@ -4986,9 +5037,9 @@ def verify_facts(kind, ev, d, frozen, step=None, ctx=None, evidence_sha=None, no
             raise refused_with('ALERT_RECEIPT_REUSED', [{'your_receipt': ev['alert_delivery_receipt_id'], 'this_run_knows': copied, 'how': 'it is, is a part of, or contains a value of this run '
                                                          '(an id, a digest, a commit, a chain head or a name). Take the id of the delivered test alert from the mail provider\'s own page'}])
     capture_gate(kind, ev, None if EVIDENCE_KINDS[kind].when == 'none' else run_of(d, ctx), step or STEP_OF_KIND[kind], now)
+    if type(ev) is dict and 'supervisor_logs' in ev:
+        read_in_their_order(ev)
     if closing in HEALTH_STEPS and kind != 'close_export':
-        if 'supervisor_logs' in ev:
-            read_after_the_deployments(ev)
         facts = {**(facts or {}), 'health_read_at': instant_of(ev['captured_at'])}
     return note + '; ' + EVIDENCE_KINDS[kind].source, facts
 
@@ -5068,10 +5119,15 @@ def changed_at(run, step, service=None):
 def seo_audits_are_off(caps):
     need(type(caps) is list and all(type(c) is str for c in caps) and SEO_KILLED <= set(caps), 'SEO_KILL_SWITCH_NOT_ENGAGED')
 
-def read_after_the_deployments(ev):
-    """The logs of supervisor_logs are of deployments that were there when they were read. That each is the newest one of now: the export of the same close (close_export_check)."""
-    for name, row in sorted(ev['supervisor_logs'].items()):
-        need(canonical_instant(row['deployment_created_at']) <= canonical_instant(ev['captured_at']), 'DEPLOYMENT_CREATED_AFTER_READBACK:' + name)
+def read_in_their_order(ev):
+    """Each log was read after its deployment was made; that this is the newest one of now: the export of the same close (close_export_check). The log of the coordinator is the last one read: only it says that an owner was lost after
+    its own log was read (rt-counterfeit R31-CF1). At schedule-activation it is read after the trigger was deployed."""
+    logs = ev['supervisor_logs']
+    for name, row in sorted(logs.items()):
+        need(canonical_instant(row['deployment_created_at']) <= canonical_instant(row['captured_at']), 'DEPLOYMENT_CREATED_AFTER_READBACK:' + name)
+    if 'coordinator' in logs:
+        before = [row['captured_at'] for row in logs.values()] + [ev[k]['deployment_created_at'] for k in ('trigger_runs',) if k in ev]
+        need(canonical_instant(logs['coordinator']['captured_at']) >= max(map(canonical_instant, before)), 'COORDINATOR_LOG_NOT_READ_LAST')
 
 def owner_activated(note, ev, step):
     owner = step.split(':')[1]
@@ -5225,14 +5281,16 @@ def _verify_kind(kind, ev, d, frozen, step, ctx, evidence_sha, now):
             # a deployment id, a commit, a receipt; compared case-insensitively, never against a facts key) refuses.
             # Offline the runner cannot prove the receipt is new to the alert provider; that stays the operator's.
             need(rid.casefold() not in recorded_strings(run_of(d, ctx)), 'ALERT_RECEIPT_REUSED')  # and known_values, after the ids have been named (verify_facts)
+            said = supervisor_lines(ev['supervisor_logs'], ('coordinator', 'observer', *OWNER_ORDER))
             boots = all_are_open(ev['supervisor_logs'], (chain_facts(run_of(d, ctx).chain, 'closed-configuration') or {}).get('first_due_utc_seconds'), rid)
+            logs_of_their_deployments(run_of(d, ctx), ev['supervisor_logs'], said)
             need(is_int(ev['through_the_coordinator']) and ev['through_the_coordinator'] == 200, 'COORDINATOR_DOES_NOT_ANSWER')
             seo_audits_are_off(ev['seo_capabilities_by_env'])
             return (note + '; the logs say: coordinator and all five owners OPEN, observer armed for the recorded first due, test alert ACCEPTED for both addresses; a request through the coordinator answered 200 and shows seo audits killed by env (D16), '
                     'as read back' + restarted(run_of(d, ctx), boots) + '; alert delivery receipt id ' + json.dumps(rid) + ' (compare it with the alert '
                     'mail, not with a deployment) well-formed '
                     'and not one recorded earlier in this run (recorded; its delivery is the operator\'s readback, '
-                    'not verified by the runner)', {'alert_delivery_receipt_id': rid, 'boots': boots})
+                    'not verified by the runner)', {'alert_delivery_receipt_id': rid, 'boots': boots, 'coordinator_log_began': began(said['coordinator'])})
         if step in HEALTH_STEPS:
             return owner_activated(note, ev, step)
         return note, None
@@ -5307,7 +5365,7 @@ def _verify_kind(kind, ev, d, frozen, step, ctx, evidence_sha, now):
         return ('synthetic crash of ' + CRASH_TARGET + ' (D09) and its email reported; OOM and child-failure delivery '
                 'remain unproven', {'crash_deployment_id': i})
     if kind == 'schedule':
-        need(type(ev) is dict and set(ev) - {'trigger_runs'} == SCHEDULE_KEYS, 'SCHEDULE_READBACK')
+        need(type(ev) is dict and set(ev) - {'trigger_runs', 'supervisor_logs'} == SCHEDULE_KEYS, 'SCHEDULE_READBACK')
         need(ev['cron'] == '0 11 * * *' and ev['trigger_launch_enabled'] == '1', 'SCHEDULE_READBACK')
         due = ev['first_due_utc_seconds']
         # D12 round 3: the value is chosen and checked once, at closed-configuration (the observer arms it at its
@@ -5324,6 +5382,11 @@ def _verify_kind(kind, ev, d, frozen, step, ctx, evidence_sha, now):
         if 'trigger_runs' in ev:
             fresh_capture(ev['captured_at'], None, now, 'SCHEDULE')  # first: a time copied wrong is no reason to deploy once more
             runs = trigger_runs(run_of(d, ctx), ev['trigger_runs'], ev['captured_at'])
+        if 'supervisor_logs' in ev:
+            said = supervisor_lines(ev['supervisor_logs'], ('coordinator',))
+            coordinator_is_open(said['coordinator'])
+            logs_of_their_deployments(run_of(d, ctx), ev['supervisor_logs'], said)
+            runs += '; the log of the coordinator, read after that deployment, says that the business is open'
         return ('schedule read back; first due equals the value recorded at closed-configuration (D12)' + runs,
                 {'committed_at': instant_of(ev['captured_at'])})  # round 21: deployed after this readback, not before it
     if kind == 'images_before':
@@ -5494,6 +5557,8 @@ def after_the_one_shot(run, row):
 # Round 28 (item 51; practice project, 2026-12-25): a Redeploy runs the start command of the deployment it repeats, and the settings, so every export, show the new one all the same. Where a step changed a start
 # command its close therefore asks what the page of that ONE deployment shows, and compares it with the plan's (freeze_plan.plan_expect: the three admin roles; the owners have none).
 SCHEDULE_KEYS = frozenset({'cron', 'trigger_launch_enabled', 'first_due_utc_seconds', 'captured_at'})
+# The trigger asks for 600 s, waits 15 s between two tries, and one try takes a few seconds (cold/admin_entrypoint.py); a container needs its time to start. Round 31.
+TRIGGER_HAS_ENDED = dt.timedelta(minutes=13)
 TRIGGER_RUNS = frozenset({'deployment_id', 'deployment_created_at', 'start_command', 'captured_at'})
 
 ADMIN_ROLES = freeze_plan.plan_expect()['start_command']
@@ -7811,10 +7876,10 @@ def holds_for(rule, run, name):
     return name in CLOCK_RULES[run.m.get('kind', 'sitting') if run is not None else 'sitting'][rule]
 
 # Minutes that each step from the first one-time step on takes until its close. The checklist has times for its phases only ("Estimates exclude unexpected failures"); the upper ones are divided here over their steps: secrets and
-# commissioning 25, rollout 30, the crash notification 10. It has none for the schedule: 5, and the ten minutes that the trigger may ask before it ends.
+# commissioning 25, rollout 30, the crash notification 10. It has none for the schedule: 18, because its export is taken 13 minutes after the trigger's deployment (TRIGGER_HAS_ENDED).
 STEP_MINUTES = {'secret-provision': 10, 'secret-commit': 5, 'compliance-commission': 10,
                 'ledger-switch': 3, 'routing': 5, 'owner-limits': 2, **{'owner-activation:' + o: 3 for o in OWNER_ORDER}, 'control-activation': 10,
-                'crash-notification': 10, 'schedule-activation': 15}
+                'crash-notification': 10, 'schedule-activation': 18}
 
 def reserve_of(name):
     """What the steps from this one to schedule-activation need, plus a third."""
@@ -7921,7 +7986,8 @@ MUST_RUN_FIRST = {
     'control-activation': (OWNER_ORDER, 'shut, and not fenced by their logs. The coordinator first, then the observer. A first start that opened nothing may be repeated in this step; an owner whose log says fenced true is deployed again before that'),
     'crash-notification': (('observer',), 'its alerts; a try that fails is repeated in this step'), 'schedule-activation': (('coordinator', 'observer'), 'and all five are open: if the coordinator does not answer, the trigger asks for up to ten minutes before it ends'),
     'backup-proof': (_CORE, 'a run of the schedule that is missed costs a day. At the due all five must be open: the trigger asks for ten minutes, then the day is missed and a mail says so. During the copy all five are shut, and open again by themselves. If they stay shut, or the mail says that the backup failed: ' + REOPEN + '. '
-                     'docs/runbooks/cold-backup.md has the whole way. Folders named leftovers and given-up in a control folder: delete nothing'), 'schedule-removal': ((), ''), 'portal': (('legal', 'coordinator'), ''),
+                     'docs/runbooks/cold-backup.md has the whole way. Folders named leftovers and given-up in a control folder: delete nothing. After the good backup you keep a copy of /volume/control/last-good.json of the coordinator outside Railway: without it nobody '
+                     'finds the backup in B2, and with that volume it would be lost (how: the checklist)'), 'schedule-removal': ((), ''), 'portal': (('legal', 'coordinator'), ''),
     'capacity': (tuple(sorted(freeze_plan.KIND_SERVICES['admission'])), 'checked in the export of the close. ' + THREE_AN_HOUR), 'admission': ((), '')}
 
 def must_run_first(name):
@@ -8297,6 +8363,7 @@ class Rehearsal:
         self.frozen, self.run, self.now = frozen, run, now
         self.state = expected_after('baseline', frozen, {})
         self.compliance_ran = {i for i, _, _ in deployments_seen(known_before(frozen, run)).get('compliance', [])}  # round 23: every deployment of Compliance there was
+        self.times, self.opened_by = {}, None  # how often each service was deployed; the deployment of the coordinator that opened the business
         self.redeploy(self.state['services'])
         self.values = {}
 
@@ -8314,6 +8381,7 @@ class Rehearsal:
         for n in names:
             e = self.state['services'][n]
             up = n != 'compliance' or active
+            self.times[n] = self.times.get(n, 0) + 1
             e['latestDeployment'] = {'id': str(uuid.uuid4()), 'at': stamp(self.now), 'status': 'SUCCESS' if up else 'CRASHED'} if e['source'] else None
             if n == 'compliance' and e['latestDeployment']:
                 self.compliance_ran.add(e['latestDeployment']['id'])
@@ -8494,10 +8562,12 @@ class Rehearsal:
             due = chain_facts(self.run.chain, 'closed-configuration')['first_due_utc_seconds']
             read = {'cron': self.state['services']['backup-trigger']['deploy'].get('cronSchedule'), 'trigger_launch_enabled': self.values.get('backup-trigger', {}).get('BACKUP_LAUNCH_ENABLED'),
                     'first_due_utc_seconds': due, 'captured_at': self.tick()}
-            self.now += dt.timedelta(seconds=1)
+            self.now += dt.timedelta(minutes=2)
             self.redeploy([CRASH_TARGET])  # after the readback, as the step says
             e = self.state['services'][CRASH_TARGET]
-            return {**read, 'trigger_runs': {'deployment_id': e['latestDeployment']['id'], 'deployment_created_at': e['latestDeployment']['at'], 'start_command': e['deploy']['startCommand'], 'captured_at': self.tick()}}
+            runs = {'deployment_id': e['latestDeployment']['id'], 'deployment_created_at': e['latestDeployment']['at'], 'start_command': e['deploy']['startCommand'], 'captured_at': self.tick()}
+            self.now = max(self.now, instant(canonical_instant(runs['deployment_created_at'])) + TRIGGER_HAS_ENDED)  # the export of this close is not taken before
+            return {**read, 'trigger_runs': runs, 'supervisor_logs': self.logs(self.coordinator_says())}
         if kind == 'capacity':
             return {'end_state_export': self.export(), 'portal_health_read_from': 'https://' + self.state['services']['client-portal']['domains']['serviceDomains'][0].split(':')[0] + '/health', 'measured_at': self.tick(), 'stores': {
                 m: {'source_bytes': 1, 'source_files': 1, 'available_bytes': 2 ** 32} for m in capacity_report.MEMBERS}}
@@ -8522,9 +8592,20 @@ class Rehearsal:
         out = {}
         for n, words in said:
             ld = self.state['services'][n]['latestDeployment']
-            line = {**({'boot': sha(n.encode())[:32], 'fenced': False, 'member': n} if n in OWNER_ORDER else {}), **words, 'who': 'owner' if n in OWNER_ORDER else n}
-            out.setdefault(n, {'deployment_id': ld['id'], 'deployment_created_at': ld['at'], 'lines': []})['lines'].append('ZBM_BACKUP ' + json.dumps(line, sort_keys=True))
+            boot = sha((n + str(self.times[n])).encode())[:32]  # every deployment has its own
+            line = {**({'boot': boot, 'fenced': False, 'member': n} if n in OWNER_ORDER else {}), **words, 'who': 'owner' if n in OWNER_ORDER else n}
+            if n not in out:
+                out[n] = {'deployment_id': ld['id'], 'deployment_created_at': ld['at'], 'captured_at': self.tick(), 'lines': []}
+            out[n]['lines'].append('ZBM_BACKUP ' + json.dumps(line, sort_keys=True))
         return out
+
+    def coordinator_says(self):
+        """Its log: of the deployment that opened the business, or of a later one that found it open."""
+        now = self.state['services']['coordinator']['latestDeployment']['id']
+        self.opened_by = self.opened_by or now
+        words = {'member': None, 'run': 'cold-' + '0' * 32}
+        return [('coordinator', {**words, 'open': False, 'phase': 'INITIALIZING', 'reason': 'FIRST_START'}), ('coordinator', {**words, 'open': True, 'phase': 'OPEN', 'reason': 'OPENED'})] if now == self.opened_by else [
+            ('coordinator', {**words, 'open': True, 'phase': 'OPEN', 'reason': 'FOUND_OPEN'})]
 
     def staged_step(self, name):
         phase, _, owner = name.partition(':')
@@ -8535,9 +8616,9 @@ class Rehearsal:
             killed = self.values.get('seo', {}).get('SEO_KILLED_CAPABILITIES', '').split(',')
             due = chain_facts(self.run.chain, 'closed-configuration')['first_due_utc_seconds']
             return self.staged(touched, through_the_coordinator=200, seo_capabilities_by_env=killed, alert_delivery_receipt_id='rehearsal-receipt', supervisor_logs=self.logs([
-                ('coordinator', {'member': None, 'open': True, 'phase': 'OPEN', 'reason': 'OPENED', 'run': 'cold-' + '0' * 32}), ('observer', {'expected_due': due, 'reason': 'ARMED'}),
+                ('observer', {'expected_due': due, 'reason': 'ARMED'}),
                 ('observer', {'event': 'test-0001', 'primary': 'ACCEPTED', 'provider_message_ids': ['rehearsal-receipt', 'rehearsal-second'], 'reason': 'ALERT', 'secondary': 'ACCEPTED'}),
-                *[(o, {'phase': 'OPEN', 'reason': 'PUBLISH'}) for o in OWNER_ORDER]]))
+                *[(o, {'phase': 'OPEN', 'reason': 'PUBLISH'}) for o in OWNER_ORDER], *self.coordinator_says()]))
         if name != 'closed-configuration':
             return self.staged(touched)
         export, read = self.export(), self.tick()

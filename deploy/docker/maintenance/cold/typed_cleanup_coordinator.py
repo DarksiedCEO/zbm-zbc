@@ -1,6 +1,7 @@
 """Same-boot full-set cleanup repair; all remote evidence freshly read first."""
 import copy,os
 from owner_wire import Refused,MEMBERS,canonical,decode
+from leftover import publish
 from distributed_transfer import require_proof,preflight_catalog
 from repair_state import digest
 from typed_cleanup_repair import raw
@@ -21,22 +22,11 @@ def preserve(c,request):
  preflight(c)
  data=canonical(c.doc)
  if digest(c.doc)!=request['incident_sha256'] or len(data)>262144:raise Refused('cleanup original incident binding')
- path=c.root/'typed-cleanup-original.json';tmp=path.with_suffix('.tmp')
- if path.exists() or tmp.exists():raise Refused('existing cleanup repair custody')
+ path=c.root/'typed-cleanup-original.json'
+ if path.exists():raise Refused('existing cleanup repair custody')
  fs=os.statvfs(c.root)
  if fs.f_bavail*fs.f_frsize<524288 or fs.f_favail<2:raise Refused('cleanup custody capacity')
- fd=os.open(tmp,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
- try:
-  offset=0
-  while offset<len(data):
-   n=os.write(fd,data[offset:])
-   if type(n)is not int or not 0<n<=len(data)-offset:raise Refused('custody write progress')
-   offset+=n
-  os.fsync(fd)
- finally:os.close(fd)
- os.replace(tmp,path);fd=os.open(c.root,os.O_RDONLY)
- try:os.fsync(fd)
- finally:os.close(fd)
+ publish(path,data)
 
 def resume_preflight(c):
  from types import SimpleNamespace

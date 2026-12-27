@@ -151,7 +151,7 @@ MISTAKES = (
     ("a time in the future", "both", CAPTURED, put("captured_at", shifted(minutes=5)),
      "BASELINE_NOT_FRESH IMAGES_BEFORE_NOT_FRESH REPOINT_NOT_FRESH ADOPT_NOT_FRESH CONVERGE_NOT_FRESH STAGED_NOT_FRESH INVENTORY_NOT_FRESH "
      "GUARD_NOT_FRESH SECRET_COMMIT_EXPORT_NOT_FRESH READBACK_NOT_FRESH COMMISSION_EXPORT_NOT_FRESH LEDGER_SWITCH_NOT_FRESH HEALTH_NOT_FRESH "
-     "CRASH_NOT_FRESH SCHEDULE_NOT_FRESH"),
+     "CRASH_NOT_FRESH TRIGGER_NOT_DEPLOYED_AFTER_THE_READBACK"),  # the last: the file is given a quarter of an hour after its readback (round 31), so five minutes later is no future
     ("no time", "both", lambda ev: CAPTURED(ev) and NO_GUARD(ev), without("captured_at"),
      "BASELINE_FIELD_MISSING IMAGES_BEFORE_SCHEMA REPOINT_SCHEMA STAGED_SCHEMA SECRET_COMMIT_SCHEMA CRASH_SCHEMA SCHEDULE_READBACK"),
     # (not at secret-commit: this production shows the writer's names live and nothing staged there, so there is no commit to forget: K32)

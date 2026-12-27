@@ -193,6 +193,7 @@ class NoAnswerIsSupplied(unittest.TestCase):
 
 ALLOWED_NAMES = {
     "OWNER_ORDER": "which services have a supervisor that writes a log of an owner",
+    "TRIGGER_HAS_ENDED": "how long the operator waits before the export: the rehearsal's clock goes on by it", "canonical_instant": "reads that clock", "instant": "reads that clock",
     "BY_NAME": "a step's row", "COMMITTED_STEPS": "the steps whose file also holds the operator's clock",
     "PRODUCTION_COMMIT_FULL": "what the four services run: Railway shows it, no plan operation makes it (the branch is pinned to it)",
     "SEED_SHA256": "the commissioning program's output",
@@ -207,7 +208,7 @@ ALLOWED_NAMES = {
     "canonical": "writes JSON"}
 ALLOWED_TEXTS = {
     "set_variables": "the plan's tool name: finds its operations", "cronSchedule": "the name of a field", ":": "joins a name", ".": "joins a name",
-    **dict.fromkeys(("CLOSED", "OPEN", "NEW", "ARMED", "ACCEPTED"), "the words of the images' own log (supervisor_log.py); test_gate5_runner2_round30_real judges the lines of the real programs"), "PASS": "the operator's statement", "CRASHED": "the crash the operator makes",
+    **dict.fromkeys(("CLOSED", "OPEN", "ARMED", "ACCEPTED"), "the words of the images' own log (supervisor_log.py); test_gate5_runner2_round30_real judges the lines of the real programs"), "PASS": "the operator's statement", "CRASHED": "the crash the operator makes",
     "COMMISSIONED_CLOSED": "the commissioning program's output", "image": "the form of a source", "ledger": "a service's name",
     "compliance": "a service's name", "config.load": "where the operator reads that the log of Compliance ends (round 28)",
     "UNKNOWN": "the status of a begin record: finds what the operator gave at the begin"}

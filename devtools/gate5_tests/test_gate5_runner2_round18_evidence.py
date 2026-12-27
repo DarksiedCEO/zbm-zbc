@@ -286,7 +286,7 @@ COPIES = {
     "write_doubt": 2, "unknown_row": 1, "guard_in_form": 3, "guard_fatal_first": 1, "unjudged": 1, "clock_was_ahead": 2, "newer_than_doubts": 1, "railway_version": 1, "nothing_by_hand": 1,  # a doubt file and lines of a refusal: the guard itself is not changed
     "onetime_not_lost": 1,  # the claims of one run, less those its prepared bytes account for
     "stop_sighted": 1,  # the names of markers, each once
-    "_verify_kind": 10, "Rehearsal.logs": 1, "images_before_check": 4, "held_images": 1,
+    "_verify_kind": 10, "Rehearsal.logs": 1, "Rehearsal.coordinator_says": 3, "images_before_check": 4, "held_images": 1,
     "link": 2,  # the names of the two descriptors, from one mapping of this module
     "changes_since": 3, "comparable": 3, "expected_end": 1,  # models that check_baseline returned, for the comparison
     "repoint_check": 4, "production_readback": 2,  # the rows, each with its instant, for the one deployment rule

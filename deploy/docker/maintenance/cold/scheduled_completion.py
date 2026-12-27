@@ -9,6 +9,7 @@ visible files alone never establish successful publication after an error.
 import os,stat,copy
 from owner_wire import Refused,MEMBERS,decode,canonical
 import b2_adapter as b
+from leftover import publish
 from distributed_transfer import require_proof
 
 class Completion:
@@ -58,20 +59,14 @@ class Completion:
    expected={'member':m,'boot':before['boots'][m],'run':None,'phase':'OPEN','fenced':False,'last_success':before['last_success']}
    if any(v.get(k)!=x for k,x in expected.items()):raise Refused('completion owner retirement')
   if self.load(self.c.path,262144)!=before or self.c.doc!=before:raise Refused('completion changed during finalization')
-  tmp=self.path.with_suffix('.json.tmp')
-  if self.path.exists() or tmp.exists():raise Refused('completion publication already attempted')
+  if self.path.exists():raise Refused('completion publication already attempted')
   raw=canonical(value)
-  fd=os.open(tmp,os.O_CREAT|os.O_EXCL|os.O_WRONLY|os.O_NOFOLLOW,0o600)
-  with os.fdopen(fd,'wb') as f:f.write(raw);f.flush();os.fsync(f.fileno())
-  os.replace(tmp,self.path);fd=os.open(self.c.root,os.O_RDONLY)
-  try:os.fsync(fd)
-  finally:os.close(fd)
+  publish(self.path,raw)
   self.published=copy.deepcopy(value)
   return value
  def read(self,due,run):
   if self.published is None:raise Refused('completion publication unconfirmed; reconciliation required')
   before,expected=self.evidence(due,run)
-  if self.path.with_suffix('.json.tmp').exists():raise Refused('completion publication interrupted')
   actual=self.load(self.path,2048)
   if actual!=expected or actual!=self.published or self.load(self.c.path,262144)!=before or self.c.doc!=before:raise Refused('completion durable evidence changed')
   return actual

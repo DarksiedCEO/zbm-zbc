@@ -29,7 +29,7 @@ and unexpected failures; stop on a failed gate, with no automatic retry.
    approval before committing each phase. Preserve all four existing /data
    volume identities, sizes, regions, domains and schedules. Keep ingress and
    client admission closed, trigger disabled until deliberate schedule activation.
-   [Round 30] Plan 15 minutes more: the logs of seven services are read at control-activation, and the trigger may ask for up to ten minutes at schedule-activation.
+   [Round 31] Plan 25 minutes more: the logs of seven services are read at control-activation, and at schedule-activation the export is taken 13 minutes after the trigger was deployed.
 5. **First backup / restore (20–35 min).** Set/read back approved cron, first due
    and observer cadence. Verify all-five seal, restart and actual traffic reopen.
    Verify B2 snapshots/catalog, restore into approved empty isolated targets and
@@ -400,7 +400,7 @@ and compared with them by a test. This table explains what they mean.]
 | ledger-switch | staged ledger and compliance, `captured_at`, plus `compliance_variable_names` (after the commit) with its own `compliance_names_captured_at` (round 17): exactly closed-configuration's Compliance variables, the writer's Compliance names (secret-provision record) and the commission URL minus `LEDGER_SERVICE_URL`; every `RAILWAY_*` name is ignored on both sides; an empty or partial readback refuses (round 4) |
 | routing | staged routing services (`captured_at`) plus readback of detection, orchestrator, stripe-gateway as for merge, and the ledger as `{"source": "image", "image_sha256": <owner image digest set at ledger-switch>, "deployment_id": <UUID>, "deployment_created_at": <instant>, "captured_at": <instant>}` (round 19: five fields; every row's `deployment_id` new, see rounds 8 and 9) |
 | capacity | a sitting run also: `end_state_export`, a full export taken after this begin (rounds 19, 20), and `portal_health_read_from`, the address in the browser when the portal's health is read once more, `https://<domain>/health` (round 24). `measured_at` (one canonical instant) and five stores with `source_bytes`, `source_files` and `available_bytes`, all as `capacity_report.py` reads them; nothing 0 in bytes or files; result `TODAY_BELOW_THE_LIMITS_GROWTH_NOT_MEASURED` (N24: no growth; a refusal names every store and its reason, and says what to do). Round 10: `measured_at` after capacity's UNKNOWN record, at most 30 minutes old, at most 60 s ahead (`CAPACITY_NOT_FRESH`). Round 11: `capacity_report.py` inside the runner allows the same 60 s ahead (on its own, the command allows none and refuses `FRESH_MEASUREMENT_REQUIRED`); a `measured_at` more than 60 s ahead refuses `CAPACITY_FRESH_MEASUREMENT_REQUIRED` |
-| schedule-activation | cron `0 11 * * *`, launch `1`, first due equal to the value recorded at closed-configuration (D12; the observer arms it at its first start, so the clock at this close is not used); `captured_at` (round 17) |
+| schedule-activation | cron `0 11 * * *`, launch `1`, first due equal to the value recorded at closed-configuration (D12; the observer arms it at its first start, so the clock at this close is not used); `captured_at` (round 17); [Round 31] the last line of the coordinator's log OPEN, open true, `OPENED` or `FOUND_OPEN`; the export at least 13 minutes after the trigger's deployment |
 | crash-notification | (round 17) `{"service": "backup-trigger", "deployment_id": <UUID, not recorded before in this run>, "deployment_created_at": <instant after begin (round 19)>, "deployment_status": "CRASHED", "crashed_at": <instant after begin>, "matching_email_received": true, "captured_at": <instant>}` |
 | backup-proof, schedule-removal, portal, admission | attestation `result` PASS with exactly the step's named checks, taken from its action text (each action split at `; `, admission's at `, `; order free; a missing, extra or other check refuses `ATTESTATION_CHECKS_NOT_STEP`; R4-Q4, Andre 2026-12-21). The runner still records the operator's typing, not a probe |
 
@@ -642,10 +642,14 @@ defended.
   step needs it.
 - **What the activations close on** [Round 30, repaired images]. An activated owner has a supervisor and stays shut: its application starts at control-activation, when the coordinator opens all five. Until then no caller gets an
   answer, and that is right. `/health` answers 200 for a shut owner and for a coordinator that never opens: it proves nothing, and neither does the word SUCCESS.
-  The proof is Railway's log. Open the newest deployment of the service, its log, search `ZBM_BACKUP`, and copy every such line from the start on, whole, into `lines`; `deployment_id` and `deployment_created_at` are those of that deployment.
+  The proof is Railway's log. Open the newest deployment of the service, its log, search `ZBM_BACKUP`, and copy every such line from the start on, whole, into `lines`; `deployment_id` and `deployment_created_at` are those of that deployment,
+  `captured_at` [Round 31] is when you read that log. A new deployment has a new log: lines of the one before are refused (`SUPERVISOR_LOG_OF_ANOTHER_DEPLOYMENT:<service>`).
   The lines hold no secret.
   - Owner-activation: the last line says phase CLOSED, fenced false, reason NEW. `"phase": "REFUSED"`: it did not start, the reason stands there; repair and Deploy again, that is allowed in this step.
-  - Control-activation: the last line of the coordinator says OPEN with open true, the last line of each owner OPEN with fenced false; the observer has a line ARMED with the recorded first due, and one for the test alert, ACCEPTED twice.
+  - Control-activation: the last line of the coordinator says OPEN with open true and the reason `OPENED` or `FOUND_OPEN`. [Round 31] No other reason counts, also not beside open true: `STAYS_SHUT_...`, `WAITS_FOR_AN_OWNER` and `RUN_NOT_IDLE` can
+    stand there with open true. That all is well again is not told; then `repair reopen` writes the word `OPENED`. The last line of each owner says OPEN with fenced false and the reason `PUBLISH`, `EARLIER_RUN` or `EARLIER_RUN_LEFT_IN_ORDER`.
+    The observer has a line ARMED with the recorded first due, and after it, as its last alert, the test alert, ACCEPTED twice. Another alert after it, or one that is not ACCEPTED twice: take the next number.
+  - [Round 31] **Read the log of the coordinator last of all** (`COORDINATOR_LOG_NOT_READ_LAST`): an owner that is lost after its own log was read is told only there.
   - The request through the coordinator, in the container of seo (`railway ssh`; nobody has tried yet whether that session has the variables of the service):
 
     ```sh
@@ -653,7 +657,8 @@ defended.
     ```
 
     It prints the status and the switched-off functions, no secret.
-  - The test alert, in the container of the observer: `/opt/venv/bin/python -I -B /opt/zbm-maintenance/admin_launcher.py test-alert 1`. The same number never sends twice; at most eight numbers in all.
+  - The test alert, in the container of the observer: `/opt/venv/bin/python -I -B /opt/zbm-maintenance/admin_launcher.py test-alert 1`. The same number never makes a second test; at most eight numbers in all.
+    [Round 31] Without an answer of the provider the observer tries the same mail again by itself for an hour, so `UNKNOWN` can become `ACCEPTED`: give the same number again after some minutes, and copy the log only then.
   - End every ssh session afterwards: while one is open in an owner, its supervisor is not alone and the coordinator does not open that owner again.
   - Later, every new deployment of an owner shuts all five for a moment; the coordinator opens them by itself, at most three times an hour. A stop can take up to 40 seconds. So one after another.
   - **When the five stay shut** (STAYS_SHUT_ in the log of the coordinator, or a mail `ZBM backup: LOCKED`): `/opt/venv/bin/python -I -B /opt/zbm-maintenance/admin_launcher.py repair reopen` in the container of the coordinator.
@@ -662,9 +667,25 @@ defended.
     how far it came, so contact the coordinator of this project before you give it. Any other word: change nothing, contact him. It stays shut until the cause is repaired. The old commands `resume-originals` and `resume-sealed` do the same.
   - Lines that may stand among the others and are no fault: `INTERRUPTED_WRITE_PUT_ASIDE` (a write was cut off; the file itself counts), `ALERTS_GO_ON`. A coordinator that says it stays shut until `repair reopen`. `ALERTS_REFUSED_` without
     `ALERTS_GO_ON` after it: the observer cannot send, and control-activation does not close.
+  - [Round 31] `ALERTS_REFUSED_` comes every minute while it lasts; after ten minutes the observer ends itself.
   - Folders `leftovers` and `given-up` and the files beside them in a control folder: delete nothing. They hold what was put aside.
-  - **The trigger** ends at once when nothing is due. If the coordinator does not answer it, or the business is shut at the due, it asks every 15 seconds for up to ten minutes and then ends with an error. So at schedule-activation export only when
-    its deployment has ended. A due that found the business shut is missed: the observer says so by mail 15 minutes after it, and the next day counts.
+  - **The trigger** ends at once when nothing is due. If the coordinator does not answer it, or the business is shut at the due, it asks every 15 seconds for up to ten minutes and then ends with an error. So at schedule-activation
+    [Round 31] take the export 13 minutes after its deployment was made (`THE_TRIGGER_MAY_STILL_ASK` names the time). It ends well also when the business is shut: that the business is open is shown by the log of the coordinator, read after the
+    trigger was deployed and given as `supervisor_logs`. Its exits: 0, nothing is due or the backup was begun; 2, coordinator or observer did not answer for ten minutes; 3, an earlier backup blocks the due (`BACKUP_TRIGGER_DUE_IS_BLOCKED`, not possible before the
+    first due). The plan gives it the restart policy NEVER (D09): Railway does not start it again after 2 or 3, only its cron does, the next day at 11:00 UTC. The close accepts neither: a trigger that shows CRASHED is refused. A due that found the business shut is missed: the observer says so by mail 15 minutes after it, and the next day counts.
+- **The place of the last good backup** [Round 31]. After the first good backup (backup-proof), and after every later change of the plan, Andre copies one small file off Railway: in the container of the coordinator (`railway ssh`)
+  `cat /volume/control/last-good.json`, and the whole output goes into the password manager, beside the password of the backup: a restore needs both. It holds no secret, only where the backup stands and its digests. End the session afterwards.
+  Every later good backup replaces the file on Railway; the copy still names the backup that it was made of, as long as that one is kept in B2.
+- **Which mails come in a normal sitting** [Round 31]. A mail of this list, at its step, is right. Every other one is a reason to look, always: none of them comes for nothing.
+  - From the observer, subject `ZBM backup: ...`, each to andre@ and hello@ (the same inbox, so everything comes twice):
+    `TEST` at control-activation, when you give the command test-alert. It is the only one before the first due.
+    `OPENED_BY_ITSELF` on the day after, if a service was deployed once more after control-activation: for your information.
+    `OVERDUE` 15 minutes after the first due (11:15 UTC) if the first backup still runs then, once for that due. Look that it ends; no second one comes for it.
+  - Not expected, so look at once: `LOCKED` (something is shut; the mail names the command), `NOT_HEARD` (the coordinator has not reported for 15 minutes; it comes also if the observer runs before the coordinator, so keep the order of the step), `NOT_SETTLED`,
+    `MISSING_TRIGGER` (the due came and no backup was begun: schedule-activation was not done in time, or the business was shut), `BACKUP_FAILED`, `ARCHIVE_FULL`, `LOCATOR`.
+  - From Railway, that a deployment crashed. While the plan itself does not let a program run yet, each deployment of it may bring one: coordinator, observer and backup-trigger until control-activation (backup-trigger until schedule-activation), Compliance until its owner
+    activation, Legal and Finance from secret-commit until their owner activation, SEO from secret-commit until routing. At crash-notification exactly one, of backup-trigger: that is the one you confirm. From control-activation on every other one is not expected.
+    Whether Railway mails each of them has not been tried.
 - **The way back behind ledger-switch** [Round 29]. A FAIL at routing, owner-limits or an owner activation shows `the_whole_way_back`: the rollbacks from that step back to ledger-switch, in their order. After the rollback of routing the
   callers look for the Ledger at port 8090, and it answers there only after the rollback of ledger-switch. From control-activation on: the step's own rollback only, then the coordinator.
 - **Services that never had a deployment** [Round 29]. closed-configuration needs a new deployment of coordinator, observer and backup-trigger. If one never had any and nothing is staged for it, nobody has tried whether Railway deploys it.
@@ -1916,7 +1937,7 @@ the close files of closed-configuration, secret-commit, compliance-commission [R
 exactly that time is shown). `COMMITTED_AT_REQUIRED`, `COMMITTED_AT_NOT_READ`, `COMMITTED_AT_NOT_AFTER_THE_BEGIN` and `COMMITTED_AT_AFTER_THE_READBACK`
 leave the step open: correct the file. `DEPLOYMENT_NOT_AFTER_THE_COMMIT:<service>` and `NOT_DEPLOYED_SINCE` mean: deploy that service once more,
 then read back again. Order in every one of these steps: note the time, commit, deploy, read back. At schedule-activation: read
-back, then deploy backup-trigger.
+back, wait two minutes (the clock of the Mac may be ahead), deploy backup-trigger, wait 13 minutes, read the log of the coordinator, export.
 [Round 22] More about this time:
 - **With the seconds** (`COMMITTED_AT_NEEDS_THE_SECONDS`): a deployment of the same minute can be older than the commit. [Round 27] Look again: the activity of the
   production environment on Railway has the time of that commit; open the entry to see the seconds. If you find none, do not make them up: contact the coordinator.
@@ -2068,21 +2089,21 @@ command again. No other step or run can use it. A claim whose step was then clos
 | routing | close `--production-export` | a full export |
 | owner-limits | close `--evidence` | `captured_at`, `readback_matches_frozen_plan`, `staged_services`, `unrelated_staged_changes` |
 | owner-limits | close `--production-export` | a full export |
-| owner-activation:ledger | close `--evidence` | `captured_at`, `committed_at`, `readback_matches_frozen_plan`, `staged_services`, `supervisor_logs` (`ledger` (`deployment_created_at`, `deployment_id`, `lines`)), `unrelated_staged_changes` |
+| owner-activation:ledger | close `--evidence` | `captured_at`, `committed_at`, `readback_matches_frozen_plan`, `staged_services`, `supervisor_logs` (`ledger` (`captured_at`, `deployment_created_at`, `deployment_id`, `lines`)), `unrelated_staged_changes` |
 | owner-activation:ledger | close `--production-export` | a full export |
-| owner-activation:legal | close `--evidence` | `captured_at`, `committed_at`, `readback_matches_frozen_plan`, `staged_services`, `supervisor_logs` (`legal` (`deployment_created_at`, `deployment_id`, `lines`)), `unrelated_staged_changes` |
+| owner-activation:legal | close `--evidence` | `captured_at`, `committed_at`, `readback_matches_frozen_plan`, `staged_services`, `supervisor_logs` (`legal` (`captured_at`, `deployment_created_at`, `deployment_id`, `lines`)), `unrelated_staged_changes` |
 | owner-activation:legal | close `--production-export` | a full export |
-| owner-activation:compliance | close `--evidence` | `captured_at`, `committed_at`, `readback_matches_frozen_plan`, `staged_services`, `supervisor_logs` (`compliance` (`deployment_created_at`, `deployment_id`, `lines`)), `unrelated_staged_changes` |
+| owner-activation:compliance | close `--evidence` | `captured_at`, `committed_at`, `readback_matches_frozen_plan`, `staged_services`, `supervisor_logs` (`compliance` (`captured_at`, `deployment_created_at`, `deployment_id`, `lines`)), `unrelated_staged_changes` |
 | owner-activation:compliance | close `--production-export` | a full export |
-| owner-activation:finance | close `--evidence` | `captured_at`, `committed_at`, `readback_matches_frozen_plan`, `staged_services`, `supervisor_logs` (`finance` (`deployment_created_at`, `deployment_id`, `lines`)), `unrelated_staged_changes` |
+| owner-activation:finance | close `--evidence` | `captured_at`, `committed_at`, `readback_matches_frozen_plan`, `staged_services`, `supervisor_logs` (`finance` (`captured_at`, `deployment_created_at`, `deployment_id`, `lines`)), `unrelated_staged_changes` |
 | owner-activation:finance | close `--production-export` | a full export |
-| owner-activation:seo | close `--evidence` | `captured_at`, `committed_at`, `readback_matches_frozen_plan`, `staged_services`, `supervisor_logs` (`seo` (`deployment_created_at`, `deployment_id`, `lines`)), `unrelated_staged_changes` |
+| owner-activation:seo | close `--evidence` | `captured_at`, `committed_at`, `readback_matches_frozen_plan`, `staged_services`, `supervisor_logs` (`seo` (`captured_at`, `deployment_created_at`, `deployment_id`, `lines`)), `unrelated_staged_changes` |
 | owner-activation:seo | close `--production-export` | a full export |
-| control-activation | close `--evidence` | `alert_delivery_receipt_id`, `captured_at`, `committed_at`, `readback_matches_frozen_plan`, `seo_capabilities_by_env`, `staged_services`, `supervisor_logs` (`compliance` (`deployment_created_at`, `deployment_id`, `lines`), `coordinator` (`deployment_created_at`, `deployment_id`, `lines`), `finance` (`deployment_created_at`, `deployment_id`, `lines`), `ledger` (`deployment_created_at`, `deployment_id`, `lines`), `legal` (`deployment_created_at`, `deployment_id`, `lines`), `observer` (`deployment_created_at`, `deployment_id`, `lines`), `seo` (`deployment_created_at`, `deployment_id`, `lines`)), `through_the_coordinator`, `unrelated_staged_changes` |
+| control-activation | close `--evidence` | `alert_delivery_receipt_id`, `captured_at`, `committed_at`, `readback_matches_frozen_plan`, `seo_capabilities_by_env`, `staged_services`, `supervisor_logs` (`compliance` (`captured_at`, `deployment_created_at`, `deployment_id`, `lines`), `coordinator` (`captured_at`, `deployment_created_at`, `deployment_id`, `lines`), `finance` (`captured_at`, `deployment_created_at`, `deployment_id`, `lines`), `ledger` (`captured_at`, `deployment_created_at`, `deployment_id`, `lines`), `legal` (`captured_at`, `deployment_created_at`, `deployment_id`, `lines`), `observer` (`captured_at`, `deployment_created_at`, `deployment_id`, `lines`), `seo` (`captured_at`, `deployment_created_at`, `deployment_id`, `lines`)), `through_the_coordinator`, `unrelated_staged_changes` |
 | control-activation | close `--production-export` | a full export |
 | crash-notification | close `--evidence` | `captured_at`, `crashed_at`, `deployment_created_at`, `deployment_id`, `deployment_status`, `matching_email_received`, `service` |
 | crash-notification | close `--production-export` | a full export |
-| schedule-activation | close `--evidence` | `captured_at`, `cron`, `first_due_utc_seconds`, `trigger_launch_enabled`, `trigger_runs` (`captured_at`, `deployment_created_at`, `deployment_id`, `start_command`) |
+| schedule-activation | close `--evidence` | `captured_at`, `cron`, `first_due_utc_seconds`, `supervisor_logs` (`coordinator` (`captured_at`, `deployment_created_at`, `deployment_id`, `lines`)), `trigger_launch_enabled`, `trigger_runs` (`captured_at`, `deployment_created_at`, `deployment_id`, `start_command`) |
 | schedule-activation | close `--production-export` | a full export |
 | backup-proof | close `--evidence` | `checked`, `result` |
 | schedule-removal | close `--evidence` | `checked`, `result` |

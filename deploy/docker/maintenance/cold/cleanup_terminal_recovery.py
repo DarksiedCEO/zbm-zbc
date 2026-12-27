@@ -20,7 +20,7 @@ def submit(manager,body,rec,old):
    if not stat.S_ISREG(s.st_mode) or s.st_size!=0:raise Refused('cleanup lock type')
    fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
   archive=rec.root/'cleanup-terminal-original.json'
-  if t.present(archive.with_name(archive.name+'.tmp')) or archive.is_symlink():raise Refused('ambiguous terminal archive')
+  if archive.is_symlink():raise Refused('ambiguous terminal archive')
   if not archive.exists():immutable(archive,old)
   else:
    saved=t.b.decode(t.raw(archive,65536))

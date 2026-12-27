@@ -1,16 +1,17 @@
 {
- "captured_at": "2026-12-28T18:35:39.000000Z",
- "committed_at": "2026-12-28T18:34:36.000000Z",
+ "captured_at": "2026-12-28T18:40:49.000000Z",
+ "committed_at": "2026-12-28T18:38:44.000000Z",
  "readback_matches_frozen_plan": true,
  "staged_services": [
   "seo"
  ],
  "supervisor_logs": {
   "seo": {
-   "deployment_created_at": "2026-12-28T18:34:37.000000Z",
+   "captured_at": "2026-12-28T18:39:47.000000Z",
+   "deployment_created_at": "2026-12-28T18:38:45.000000Z",
    "deployment_id": "00000000-0000-4000-8000-000000000050",
    "lines": [
-    "ZBM_BACKUP {\"boot\": \"30f50f7fa4fa466a13861ff1f48759cb\", \"fenced\": false, \"member\": \"seo\", \"phase\": \"CLOSED\", \"reason\": \"NEW\", \"who\": \"owner\"}"
+    "ZBM_BACKUP {\"boot\": \"fdee44e60dd42294c45dde89c581866f\", \"fenced\": false, \"member\": \"seo\", \"phase\": \"CLOSED\", \"reason\": \"NEW\", \"who\": \"owner\"}"
    ]
   }
  },

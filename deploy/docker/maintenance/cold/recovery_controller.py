@@ -156,15 +156,14 @@ def retain_locked(value,*,root=None,client=None):
  from pathlib import Path
  from packaged_restore import selection
  from owner_wire import Client
- from leftover import aside
+ from leftover import publish
  loc=selection(value['restore']['selection']);token=value['coordination_token']
  if type(token)is not str or not re.fullmatch('[0-9a-f]{64}',token):raise Refused('alert identity')
  body={'action':'recovery-locked','run':loc['set_id'],'identity':hashlib.sha256(canonical(loc)).hexdigest()}
  root=Path('/volume/control') if root is None else Path(root)
  root.mkdir(mode=0o700,parents=True,exist_ok=True)
  if root.is_symlink() or root.resolve()!=root:raise Refused('alert custody')
- path=root/'recovery-locked.json';tmp=root/'recovery-locked.tmp';raw=canonical(body)
- aside(tmp)
+ path=root/'recovery-locked.json';raw=canonical(body)
  if path.exists() or path.is_symlink():
   fd=os.open(path,os.O_RDONLY|os.O_NONBLOCK|os.O_NOFOLLOW)
   try:
@@ -172,11 +171,7 @@ def retain_locked(value,*,root=None,client=None):
    if not stat.S_ISREG(st.st_mode) or st.st_size>1024 or os.read(fd,1025)!=raw:raise Refused('retained recovery incident differs')
   finally:os.close(fd)
  else:
-  fd=os.open(tmp,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
-  with os.fdopen(fd,'wb') as f:f.write(raw);f.flush();os.fsync(f.fileno())
-  os.replace(tmp,path);fd=os.open(root,os.O_RDONLY)
-  try:os.fsync(fd)
-  finally:os.close(fd)
+  publish(path,raw)
  c=client or Client('observer','observer.railway.internal',27003,token)
  result=c.call('/submit',body)
  if type(result)is not dict or set(result)!={'event_id','retained'} or result['retained']is not True or not re.fullmatch('[0-9a-f]{64}',str(result['event_id'])):raise Refused('observer alert unconfirmed')

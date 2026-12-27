@@ -14,7 +14,7 @@ class Control:
  def __init__(self,path,token,*,first_due,cadence,grace):
   self._token=token
   self.completion=Client('coordinator','coordinator.railway.internal',27002,token)
-  self.test_ids={} # of this start of the observer; the durable answer is the delivery word
+  self.teller=None # cold_alerts
   self.path=Path(path);self.lock=threading.RLock();self.fd=None;self.schedule=None;self.closed=False
   self.path.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
   self.lock_path=self.path.with_suffix('.owner.lock')
@@ -46,23 +46,31 @@ class Control:
    yield self.schedule
  def tick(self):
   with self.store() as s:return s.observe(int(time.time()))
+ def delivery(self,number):
+  with self.store() as s:asked=s.asked(number)
+  return {'number':number,'delivery':'NOT_ASKED' if not asked else self.teller.delivery('test-%04d'%number) if self.teller else 'PENDING'}
  def dispatch(self,path,body):
   if path=='/submit' and type(body)is dict and body.get('action')=='test-alert':
    if set(body)!={'action','number'}:raise Refused('test alert schema')
-   with self.store() as store:return store.test_alert(body['number'])
+   with self.store() as store:store.test_alert(body['number'],int(time.time()))
+   return self.delivery(body['number'])
   if path=='/status' and type(body)is dict and body.get('kind')=='test_alert':
    if set(body)!={'kind','number'}:raise Refused('test alert schema')
-   with self.store() as store:v=store.test_delivery(body['number'])
-   return dict(v,provider_message_ids=self.test_ids.get('test-%04d'%body['number'],[]))
+   return dict(self.delivery(body['number']),provider_message_ids=self.teller.ids('test-%04d'%body['number']) if self.teller else [])
+  if path=='/submit' and body=={'action':'state-begin'}:
+   with self.store() as store:return store.begin_reports()
+  if path=='/submit' and type(body)is dict and body.get('action')=='state':
+   if set(body)!={'action','start','count','run','kind','word','member','command','open','opened'}:raise Refused('state schema')
+   with self.store() as store:return store.report(body,int(time.time()))
   if path=='/status':
    if body!={'kind':'monitor_status'}:raise Refused('fixed observer status')
-   with self.store() as s:return {'monitoring':s.monitoring(),'current':s.current()}
+   with self.store() as s:s.observe(int(time.time()));return {'monitoring':s.monitoring(),'current':s.current()}
   if path=='/submit' and type(body)is dict and body.get('action')=='recovery-locked':
-   if set(body)not in ({'action','run','identity'},{'action','run','identity','member','word'}):raise Refused('recovery alert schema')
-   with self.store() as store:return store.recovery_locked(body['run'],body['identity'],body.get('member'),body.get('word'))
+   if set(body)!={'action','run','identity'}:raise Refused('recovery alert schema')
+   with self.store() as store:return store.recovery_locked(body['run'],body['identity'],int(time.time()))
   if path=='/submit' and type(body)is dict and body.get('action')=='archive-full':
    if set(body)!={'action','member','identity'}:raise Refused('archive full alert schema')
-   with self.store() as store:return store.archive_full(body['member'],body['identity'])
+   with self.store() as store:return store.archive_full(body['member'],body['identity'],int(time.time()))
   if path=='/submit' and type(body)is dict and body.get('action')=='repaired-complete':
    if set(body)!={'action','due','run'}:raise Refused('fixed repaired observer request')
    valid_due(body['due']);valid_run(body['run'])

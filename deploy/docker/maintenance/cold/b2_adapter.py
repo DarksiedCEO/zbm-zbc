@@ -5,6 +5,7 @@ module never treats remote objects as local paths or grants cleanup authority.
 """
 import fcntl,hashlib,json,os,re,stat
 from pathlib import Path
+from leftover import publish
 from bounded_process import Budget,run_fixed
 from member_limits import limits
 from capacity_policy import spool_bytes,output_bytes
@@ -113,12 +114,7 @@ class Adapter:
   raw=canonical({'schema':'b2-transfer-state-v1','set_id':self.run,'member':self.member,'seal_sha256':digest(self.seal),'phase':phase,**fields})
   if len(raw)>8192:raise Refused('STATE_BOUND')
   tmp=self.root/'transfer.tmp'
-  fd=os.open(tmp,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
-  try:
-   with os.fdopen(fd,'wb') as f:f.write(raw);f.flush();os.fsync(f.fileno())
-   os.replace(tmp,self.root/'transfer.json');d=os.open(self.root,os.O_RDONLY)
-   try:os.fsync(d)
-   finally:os.close(d)
+  try:publish(self.root/'transfer.json',raw,tmp=tmp,keep=False)
   except BaseException:raise Refused('STATE_UNCERTAIN') from None
  def command(self,*args):
   operational_command(self.remote,args)

@@ -3,6 +3,7 @@ import errno
 import fcntl
 import os
 import signal
+import time
 import unittest
 import warnings
 from types import SimpleNamespace as NS
@@ -71,11 +72,18 @@ class TheEnd(Person):
                 self.assertNotIn("last_success", w.c.doc)  # and not counted as good
                 self.healthy(w, stage)
 
+    def asked(self, w, **body):
+        """The submit, and what the status says when that work is over."""
+        w.c.catalog_status("/repair", {"command": "end-backup", "run": w.c.doc["run"], "shown": None, **body})
+        if w.c.repair_worker:
+            w.c.repair_worker.join(60)
+        return w.c.catalog_status("/repair-status", {"command": "end-backup"})
+
     def test_the_day_counts_as_not_backed_up(self):
         w = self.failed()
         self.command(w, "end-backup", w.c.doc["run"])
         with w.observer.store() as s:
-            self.assertEqual((s.current()["phase"], [e["body"]["event"]["error"] for e in s.pending()]), ("GIVEN_UP", ["BACKUP_FAILED"]))
+            self.assertEqual((s.current()["phase"], [x["error"] for x in s.troubles(int(time.time()))]), ("GIVEN_UP", ["BACKUP_FAILED"]))
 
     def test_while_something_may_still_be_going_on(self):
         w = self.failed()
@@ -83,9 +91,9 @@ class TheEnd(Person):
         for m in MEMBERS:
             real = w.c.clients[m]
             w.c.clients[m] = NS(call=lambda p, b, real=real: {**real.call(p, b), "busy": True})
-            self.assertEqual(self.command(w, "end-backup", run), "owner active")
+            self.assertEqual(self.command(w, "end-backup", run), "OWNER_ACTIVE")
             w.c.clients[m] = NS(call=lambda p, b, real=real: (_ for _ in ()).throw(Refused("control outcome unavailable")))
-            self.assertEqual(self.command(w, "end-backup", run), "control outcome unavailable")
+            self.assertEqual(self.command(w, "end-backup", run), "CONTROL_OUTCOME_UNAVAILABLE")
             w.c.clients[m] = real
         for busy in ({"normal_active": True}, {"scheduled_worker": NS(is_alive=lambda: True)}, {"repair_worker": NS(is_alive=lambda: True)}):
             with patch.multiple(w.c, create=True, **busy):
@@ -106,13 +114,15 @@ class TheEnd(Person):
     def test_twice_and_after_it_no_other_command_for_that_run(self):
         w = self.failed()
         run = w.c.doc["run"]
-        shown = w.c.catalog_status("/repair-status", {"command": "end-backup", "show": True})
-        body = {"command": "end-backup", "run": run, "shown": given_up.digest(shown)}
-        with self.assertRaisesRegex(Refused, "what was shown has changed"):
-            w.c.catalog_status("/repair", {**body, "shown": "0" * 64})
+        first = self.asked(w)
+        self.assertEqual((first["ended"], first["error"], given_up.records(w.c.root)), (None, None, []))  # shown, nothing written
+        self.assertEqual(self.asked(w, shown="0" * 64)["error"], {"reason": "WHAT_WAS_SHOWN_HAS_CHANGED", "member": None})
         with self.assertRaisesRegex(Refused, "fixed end-backup command"):
-            w.c.catalog_status("/repair", {**body, "run": "cold-" + "9" * 32})
-        self.assertEqual(w.c.catalog_status("/repair", body), w.c.catalog_status("/repair", body))
+            self.asked(w, run="cold-" + "9" * 32)
+        self.assertEqual((given_up.records(w.c.root), w.c.doc.get("ended")), ([], None))
+        digest = given_up.digest(first["shown"])
+        done = self.asked(w, shown=digest)
+        self.assertEqual((done["ended"]["run"], self.asked(w, shown=digest)["ended"]), (run, done["ended"]))
         self.assertEqual(self.command(w, "end-backup", run), "DONE")
         with self.assertRaisesRegex(Refused, "this backup was ended"):
             w.c.command("finance", "upload")
@@ -123,6 +133,9 @@ class TheEnd(Person):
         w = self.failed()
         j = w.owners["ledger"].journal
         j.doc = {**j.doc, "operations": {k: v for k, v in j.doc["operations"].items() if v["action"] != "upload"}}
+        op = w.c.doc["run"] + ":ledger:upload:1"
+        self.assertEqual(self.asked(w)["shown"]["in_doubt"], ["finance:upload"])  # the coordinator has its receipt
+        w.c.doc["receipts"][op] = {"phase": "PENDING", "body": w.c.doc["receipts"][op]["body"]}
         self.command(w, "end-backup", w.c.doc["run"])
         self.assertEqual(given_up.records(w.c.root)[0]["in_doubt"], ["finance:upload", "ledger:upload"])
 
@@ -211,7 +224,7 @@ class AReopeningThatBreaks(Person):
         self.assertEqual(sum(o.front.opened for o in w.owners.values()), 0)  # declared: all five are shut until the cause is repaired
         self_open.SelfOpen(w.c).look()
         with w.observer.store() as s:
-            self.assertEqual([(e["body"]["event"]["member"], e["body"]["event"]["word"]) for e in s.pending()], [("legal", "NATIVE_CHILD_NOT_READY")])
+            self.assertIn("SHUT:NATIVE_CHILD_NOT_READY:legal", [x["key"] for x in s.troubles(int(time.time()))])
         self.assertEqual(self.command(w), "OPENED")
         self.assertTrue(w.all_open())
 

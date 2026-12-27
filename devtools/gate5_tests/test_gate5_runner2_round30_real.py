@@ -68,7 +68,10 @@ class RealPrograms(unittest.TestCase):
     def test_restarts_heal(self):
         self.assertEqual(self.of("after control-activation"), {
             "coordinator deployed once more": ["FOUND_OPEN", 200], **{"seo deployed once more, " + turn: [1, True] for turn in ("once", "twice", "three times")},
-            "seo deployed once more, four times": [[1, False], 503, [0, True, "OPENED"]], "ledger killed": [[1, False], "EARLIER_RUN", [0, True, "OPENED"]]})
+            "seo deployed once more, four times": [[1, False], 503, [0, True, "OPENED"]], "ledger killed": [[1, False], "EARLIER_RUN", [0, True, "OPENED"]],
+            "the runner: coordinator deployed once more": ["open", "FOUND_OPEN", "PUBLISH"], "the runner: opened by itself": ["open", "OPENED", "EARLIER_RUN_LEFT_IN_ORDER", "PUBLISH"],
+            "the runner: too often": ["COORDINATOR_NOT_OPEN", "STAYS_SHUT_TOO_OFTEN"], "the runner: ledger killed": ["COORDINATOR_NOT_OPEN", "STAYS_SHUT_OWNER_WAS_NOT_LEFT_IN_ORDER"],
+            "the runner: opened by a person": ["open", "OPENED", "EARLIER_RUN", "EARLIER_RUN_LEFT_IN_ORDER", "PUBLISH"]})
 
     def test_the_trigger_and_a_backup_as_far_as_it_goes_without_b2(self):
         self.assertEqual((self.seen["crash-notification", "backup-trigger"], self.seen["schedule-activation", "backup-trigger"]), (2, 0))
@@ -80,7 +83,7 @@ class RealPrograms(unittest.TestCase):
     def test_one_command_opens_after_everything_that_shuts(self):
         self.assertEqual(self.of("after a failed backup"), {
             "seo killed": [1, False], "reopen names what comes first": [2, True, 4], "end-backup": [[0, "BACKUP_ENDED_COPY_IN_DOUBT"], 4], "then reopen": [0, True, "OPENED"],
-            "ledger killed": [1, False], "the due comes": [None, None], "reopened": [0, True, "OPENED"], "seo has printed more than the old limit, and its logs are bounded": 0})
+            "ledger killed": [1, False], "the observer tells": True, "the due comes": [None, None], "reopened": [0, True, "OPENED"], "seo has printed more than the old limit, and its logs are bounded": 0})
 
 
 class TheGuardRace(unittest.TestCase):

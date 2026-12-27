@@ -149,7 +149,7 @@ class TheNote(Folder):
 
 class AnOwnerInARearm(Folder):
     def permit(self, by="ITSELF", **more):
-        return {"schema": "reopen-v1", "by": by, "identity": "7" * 64, "phase": "LOCKED", "run": RUN, "old_boots": dict.fromkeys(MEMBERS, BOOT), "original_sha256": "b" * 64, "known_successes": [None], "ended": False, "next_run": "cold-" + "6" * 32, "boots": {**dict.fromkeys(MEMBERS, BOOT), "seo": NEXT}, "last_success": None, **more}
+        return {"schema": "reopen-v1", "by": by, "identity": "7" * 64, "phase": "LOCKED", "run": RUN, "old_boots": dict.fromkeys(MEMBERS, BOOT), "original_sha256": "b" * 64, "bases": ["b" * 64], "known_successes": [None], "ended": False, "next_run": "cold-" + "6" * 32, "boots": {**dict.fromkeys(MEMBERS, BOOT), "seo": NEXT}, "last_success": None, **more}
 
     def test_itself_needs_the_note_a_person_does_not(self):
         def ask(o, by):
@@ -299,7 +299,7 @@ class TheStop(Folder):
 class WhoMayBeTaken(unittest.TestCase):
     def take(self, doc, by, boots=(BOOT,), success=None, base="b" * 64, ended=False):
         try:
-            idle_rearm.eligible_open(doc, "seo", set(boots), success, by, base, None, ended)
+            idle_rearm.eligible_open(doc, "seo", set(boots), success, by, [base], None, ended)
             return True
         except Refused:
             return False
@@ -355,7 +355,7 @@ class TheCoordinator(Folder):
         c.front.open, c.front.close = lambda: setattr(c.front, "opened", True), lambda: setattr(c.front, "opened", False)
         c.doc = doc or WhoMayBeTaken().run_doc()
         c.update = lambda **kw: c.doc.update(kw)
-        c.save, c.catalog, c.completion = lambda doc: None, NS(proof=1), NS(published=1)
+        c.save, c.catalog, c.completion = lambda doc: setattr(c, "doc", doc), NS(proof=1), NS(published=1)
         c.tell = lambda reason, member=None, **more: c.said.append(reason)
         c.observer = NS(call=lambda *a: {"monitoring": {"state": "ARMED", "expected_due": 200}, "current": None})
         c.states = {m: {"member": m, "boot": BOOT, "run": RUN, "last_success": c.doc.get("last_success"), "phase": "OPEN", "in_doubt": False, "left_in_order": False, "fenced": False, "child_pid": 7} for m in MEMBERS}

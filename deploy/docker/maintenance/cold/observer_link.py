@@ -6,6 +6,7 @@ reconcile reads the authenticated observer's current record without sending.
 import os,stat,copy
 from pathlib import Path
 from owner_wire import Refused,canonical,decode
+from leftover import publish
 from schedule_state import valid_due,valid_run
 import b2_adapter as b
 
@@ -17,7 +18,6 @@ class Link:
   if client.member!='observer':raise Refused('fixed observer role')
   self.client=client;self.due=due;self.run=run;self.path=self.root/'notification.json'
  def read(self):
-  if self.path.with_suffix('.tmp').exists():raise Refused('notification publication interrupted')
   if not self.path.exists():return {'due':self.due,'run':self.run,'records':{}}
   fd=os.open(self.path,os.O_RDONLY|os.O_NOFOLLOW)
   try:
@@ -30,11 +30,7 @@ class Link:
  def save(self,v):
   raw=canonical(v)
   if len(raw)>8192:raise Refused('notification bound')
-  tmp=self.path.with_suffix('.tmp');fd=os.open(tmp,os.O_CREAT|os.O_EXCL|os.O_WRONLY|os.O_NOFOLLOW,0o600)
-  with os.fdopen(fd,'wb') as f:f.write(raw);f.flush();os.fsync(f.fileno())
-  os.replace(tmp,self.path);fd=os.open(self.root,os.O_RDONLY)
-  try:os.fsync(fd)
-  finally:os.close(fd)
+  publish(self.path,raw)
  def proof(self,action,proof):
   if action not in ('started','complete','failed'):raise Refused('fixed notification')
   if action!='complete':

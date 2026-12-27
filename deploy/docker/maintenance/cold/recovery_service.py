@@ -1,9 +1,10 @@
 """Persistent recovery role; fixed nonsecret selection, no restart adoption."""
 import os,stat,fcntl,hashlib,json,threading,time,signal
 from pathlib import Path
-from owner_wire import canonical,decode,Refused,Server,keycheck
+from owner_wire import canonical,decode,Client,Refused,Server,keycheck
+from standing import Standing
 from recovery_gateway import Inbox
-from leftover import aside,mark,sweep
+from leftover import publish,mark,sweep
 import recovery_controller as controller
 
 def construct_coordinator(root,cfg):
@@ -30,11 +31,7 @@ def read(path):
 def immutable(path,value):
  raw=canonical(value)
  if len(raw)>4096 or path.exists() or path.is_symlink():raise Refused('recovery record already exists')
- tmp=path.with_suffix('.tmp');aside(tmp);fd=os.open(tmp,os.O_CREAT|os.O_EXCL|os.O_WRONLY|os.O_NOFOLLOW,0o600)
- with os.fdopen(fd,'wb') as f:f.write(raw);f.flush();os.fsync(f.fileno())
- os.replace(tmp,path);fd=os.open(path.parent,os.O_RDONLY)
- try:os.fsync(fd)
- finally:os.close(fd)
+ publish(path,raw)
 
 class Service:
  def __init__(self,root,cfg):
@@ -43,7 +40,7 @@ class Service:
   self.fd=os.open(self.root/'recovery-service.lock',os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600)
   try:fcntl.flock(self.fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
   except BaseException:os.close(self.fd);raise Refused('recovery service already active') from None
-  sweep(self.root,lambda:mark(self.root))
+  sweep(self.root,lambda found:mark(self.root,found))
   self.cfg=cfg;self.gateway_auth=cfg['gateway_auth'];self.lock=threading.RLock();self.inbox=Inbox();self.co=None;self.worker=None;self.stopped=False;self.value=None;self.identity=None;self.state='WAIT'
   p=self.root/'recovery-selection.json'
   if p.exists() or p.is_symlink():
@@ -113,6 +110,10 @@ class Service:
     self.state='OPEN'
   except BaseException:self.fail()
   finally:timer.cancel()
+ def stands(self):
+  """As self_open says it for the coordinator."""
+  with self.lock:state=self.state;co=self.co
+  return {'run':co.doc['run'] if co is not None and co.doc else 'cold-'+'0'*32,'kind':{'OPEN':'fine','LOCKED':'shut'}.get(state,'way'),'word':'RECOVERY_'+state,'member':None,'command':'see the runbook, recovery' if state=='LOCKED' else None,'open':state=='OPEN','opened':None}
  def close(self):
   self.fail()
   if self.worker and self.worker.is_alive():self.worker.join(3)
@@ -131,7 +132,8 @@ def run(cfg):
  for sig in (signal.SIGTERM,signal.SIGINT):signal.signal(sig,lambda *_:stop.set())
  try:
   if service.state=='LOCKED':service.fail()
-  stop.wait()
+  standing=Standing(Client('observer','observer.railway.internal',27003,cfg['token']))
+  while not stop.wait(5):standing.say(service.stands(),time.time())
  finally:
   service.close()
   for s in (control,gateway):s.shutdown();s.server_close()

@@ -66,6 +66,9 @@ WHY_NOT = {  # table -> (how many of its entries no case notices, why)
     "sitting_runner.OWNER_HEALTH_KEYS": (2, "the old form that only the frozen test_sitting_runner still gives (r30/TEXTS-B.md, part 3); no close takes it: test_gate5_runner2_round30_activation"),
     "sitting_runner.STAGED_EXTRA": (2, "each owner's activation: test_gate5_runner2_round30_activation.OneOwner.test_no_close_takes_the_old_form"),
     "sitting_runner.CANNOT_RUN": (7, "the same table by hand, and every step walked with it: test_gate5_runner2_round30_one_rule"),
+    "sitting_runner.COORDINATOR_OPEN_WORDS": (1, "FOUND_OPEN: the walk's coordinator says OPENED; both, and every other word: test_gate5_runner2_round31_words.EveryWord"),
+    "sitting_runner.OBSERVER_LAST_WORDS": (1, "ALERTS_GO_ON: the walk's observer had no trouble; test_gate5_runner2_round31_words.EveryPart"),
+    "sitting_runner.OWNER_OPEN_WORDS": (2, "the two words of an owner that was opened again: the walk opens once; test_gate5_runner2_round31_words.EveryWord, and the real programs in test_gate5_runner2_round30_real"),
     "sitting_runner.EVIDENCE_KINDS": (15, "captured_at of five exports (round 30: that of a close too), of writer_export, of commission_export, and of the exports inside the staged and the capacity file: export_for checks the same instant itself; code and ids "
                                           "of decisions, writer_state and attest: empty or unused, these kinds have no instant and no id"),
 }

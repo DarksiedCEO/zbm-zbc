@@ -20,7 +20,9 @@ def first(o,permit,action):
  original=current_journal(o,permit)
  if permit.get('by')=='ITSELF' and (o.left_in_order()is None if o.journal.recovered else o.phase!='OPEN' or o.child is None):raise Refused('owner was not left in order')
  for record in o.repairs.records.values() if permit.get('by')!='PERSON' else ():
-  record.check();r=record.read()
+  r=record.read()
+  if permit.get('by')=='ITSELF' and r['identity']['run']!=o.journal.doc['run']:continue # of a backup that was ended
+  record.check()
   if r.get('repair') and r['repair']['phase']!='RESOLVED':raise Refused('unresolved repair remains')
  from incident_archive import checked_capacity,control_capacity
  if permit.get('by')is None:checked_capacity(o.root,o.member,Client('observer','observer.railway.internal',27003,o.token))
@@ -35,7 +37,8 @@ def check(o,permit):
  first(o,permit,'close');require_quiescent()
  if o.child is None and o.guard is None:
   try:fd=os.open(o.source/LOCK[o.member],os.O_RDWR|os.O_NOFOLLOW)
-  except OSError:raise Refused('original store missing; restore required') from None
+  except FileNotFoundError:raise Refused('original store missing; restore required') from None
+  except OSError:raise Refused('the store could not be looked at; try again') from None # no descriptor, no right, a disk error: nothing is known to be missing
   try:fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
   except BlockingIOError:raise Refused('original process group remains') from None
   finally:os.close(fd)

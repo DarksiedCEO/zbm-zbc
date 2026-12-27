@@ -17,7 +17,7 @@ class Catalog:
   obj=RemoteCatalog(root,seals,uploads,password=self.password,**self.credentials)
   value={'run':run,'uploads':uploads,'seals':seals}
   if len(b.canonical(value))>32768:raise Refused('catalog context bound')
-  save(context.parent,context.name,value)
+  save(context.parent,context.name,value,keep=True)
   loc=obj.publish();proof={'catalog':obj.catalog,'locator':loc,'catalog_snapshot':loc['snapshot'],'catalog_sha256':loc['catalog_sha256']}
   return proof
  def publish(self,proof):self.proof=proof
@@ -27,7 +27,7 @@ class Catalog:
   root,context=self.paths(run)
   from catalog_resolution import path,validate
   resolved=path(self,run)
-  if resolved.exists() or resolved.is_symlink() or resolved.with_name(resolved.name+'.tmp').exists():return validate(self,run)['proof']
+  if resolved.exists() or resolved.is_symlink():return validate(self,run)['proof']
   if context.is_symlink() or not context.is_file() or context.stat().st_size>32768:raise Refused('catalog context unavailable')
   value=b.decode(context.read_bytes())
   if set(value)!={'run','uploads','seals'} or value['run']!=run:raise Refused('catalog context')

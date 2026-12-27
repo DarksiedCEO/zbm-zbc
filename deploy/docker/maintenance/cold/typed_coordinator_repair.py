@@ -1,6 +1,7 @@
 """One same-boot upload repair followed by normal typed full-set verification."""
 import copy,os,stat
 from pathlib import Path
+from leftover import publish
 from owner_wire import Refused,MEMBERS,canonical,decode
 from distributed_transfer import preflight_catalog,require_member
 from repair_state import digest
@@ -9,7 +10,7 @@ def preflight(c):
  if c.doc.get('phase')!='FAILED' or c.doc.get('alert',{}).get('stage')!='upload' or c.doc.get('repair_intent') is not None:raise Refused('typed retry upload-stage only')
  if c.doc.get('catalog_proof') is not None or c.doc.get('cleaned'):raise Refused('catalog or cleanup ambiguity unsupported')
  root,context=c.catalog.paths(c.doc['run'])
- if any(p.exists() or p.is_symlink() for p in (root,context,context.with_name(context.name+'.tmp'))):raise Refused('catalog intent ambiguity unsupported')
+ if any(p.exists() or p.is_symlink() for p in (root,context)):raise Refused('catalog intent ambiguity unsupported')
  preflight_catalog(c.doc['seals'],c.doc['run'])
  for m in MEMBERS:
   v=c.status(m)
@@ -20,15 +21,11 @@ def preserve(c,request):
  preflight(c)
  original=canonical(c.doc)
  if digest(c.doc)!=request['incident_sha256'] or len(original)>262144:raise Refused('original coordinator binding')
- path=c.root/'typed-repair-original.json';tmp=path.with_suffix('.tmp')
- if path.exists() or tmp.exists():raise Refused('existing typed repair custody unresolved')
+ path=c.root/'typed-repair-original.json'
+ if path.exists():raise Refused('existing typed repair custody unresolved')
  fs=os.statvfs(c.root)
  if fs.f_bavail*fs.f_frsize<524288 or fs.f_favail<2:raise Refused('repair custody capacity')
- fd=os.open(tmp,os.O_CREAT|os.O_EXCL|os.O_WRONLY|os.O_NOFOLLOW,0o600)
- with os.fdopen(fd,'wb') as f:f.write(original);f.flush();os.fsync(f.fileno())
- os.replace(tmp,path);fd=os.open(c.root,os.O_RDONLY)
- try:os.fsync(fd)
- finally:os.close(fd)
+ publish(path,original)
 
 def retry_upload(c):
  from repair_cli import owner_resolution

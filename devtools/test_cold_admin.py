@@ -46,7 +46,7 @@ class Config(unittest.TestCase):
   import admin_entrypoint
   from owner_wire import Refused as Told
   env={'BACKUP_LAUNCH_ENABLED':'1','BACKUP_COORD_TOKEN':'a'*64};status={'observer':{'monitoring':{'expected_due':1}}}
-  for answers,times,ends in (([status,{}],0,0),([status,Told('no'),status,Told('no'),status,{}],2,0),([Told('no')]*99,41,None)):
+  for answers,times,ends in (([status,{'accepted':True}],0,0),([status,Told('no'),status,Told('no'),status,{'active':True}],2,0),([status,{'completed':True}],0,0),([status,{'accepted':False,'recovery_required':True}],0,3),([Told('no')]*99,41,None)):
    client=Mock();client.call.side_effect=answers;clock=[0.0];slept=[]
    def sleep(s,clock=clock,slept=slept):clock[0]+=s;slept.append(s)
    with patch('owner_wire.Client',return_value=client),patch.object(admin_entrypoint,'time',Mock(time=lambda:100,monotonic=lambda clock=clock:clock[0],sleep=sleep)):
