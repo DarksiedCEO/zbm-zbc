@@ -17,6 +17,7 @@ from unittest.mock import patch
 import _runtime_path  # noqa: F401
 import child_log
 import leftover
+import given_up
 import repair_cli
 import self_open
 from five_owners import RUN, InAWorld, wire
@@ -131,7 +132,8 @@ HAPPENINGS = (killed, cleanly_stopped, coordinator_restarts, everything_restarts
 class Everything(InAWorld):
     def setUp(self):
         super().setUp()
-        self.enterContext(patch.object(repair_cli, "time", NS(monotonic=time.monotonic, sleep=lambda s: time.sleep(s / 50))))
+        for module in (repair_cli, given_up):
+            self.enterContext(patch.object(module, "time", NS(time=time.time, monotonic=time.monotonic, sleep=lambda s: time.sleep(s / 50))))
 
     def begin(self):
         """Its next backup is due since a moment."""
@@ -177,7 +179,7 @@ class Everything(InAWorld):
         with w.observer.store() as s:
             due = s.monitoring()["expected_due"]
         w.b2 = {}
-        with patch("scheduled_trigger.time", NS(time=lambda: due + 1)):
+        with self.on(due):
             self.assertEqual(w.due(), "ACCEPTED", what)
         good = w.c.doc["last_success"]
         self.assertEqual((w.c.doc["phase"], w.all_open(), w.c.doc.get("schedule"), {run for run, _ in w.b2}), ("OPEN", True, None, {good["run"]}), what)  # the whole backup, and only of its own run

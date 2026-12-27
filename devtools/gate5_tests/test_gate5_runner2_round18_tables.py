@@ -5,10 +5,12 @@
    the place is on a short list with its reason."""
 import ast
 import collections
+import datetime as dt
 import importlib
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 TESTS = Path(__file__).resolve().parent
 GATE5 = TESTS.parents[1] / "deploy/gate5"
@@ -39,12 +41,36 @@ def pin_holds(module, name, value):
     return repr(got) == repr(oracle_tables.TABLES[module][name])
 
 
+# What runner2_support.py changes for the tests, by hand: in one process with it (the command of ci.yml) the module does not hold what its file says. These three are read from the file; every other name is asked of the module itself, so
+# a further change of the support shows here.
+CHANGED_FOR_TESTS = {"sitting_runner": ("IMAGE_SOURCE_COUNT", "IMAGE_SOURCE_DIGEST", "TRIGGER_HAS_ENDED")}
+
+
+def value_of(module, name):
+    """The constant as the program has it when no test has touched it."""
+    if name not in CHANGED_FOR_TESTS.get(module, ()):
+        return getattr(MODULES[module], name)
+    [written] = [n.value for n in TREES[module].body if isinstance(n, ast.Assign) and any(isinstance(x, ast.Name) and x.id == name for t in n.targets for x in ast.walk(t))]
+    if isinstance(written, ast.Call) and ast.unparse(written.func) == "dt.timedelta" and not written.args:
+        return dt.timedelta(**{k.arg: ast.literal_eval(k.value) for k in written.keywords})
+    return ast.literal_eval(written)
+
+
 class Pinned(unittest.TestCase):
+    def test_with_what_the_support_changes(self):
+        import runner2_support as rs
+        self.assertEqual((value_of("sitting_runner", "IMAGE_SOURCE_COUNT"), value_of("sitting_runner", "IMAGE_SOURCE_DIGEST")), rs.REAL_IMAGE_PIN)
+        self.assertEqual(value_of("sitting_runner", "TRIGGER_HAS_ENDED"), rs.TRIGGER_HAS_ENDED)
+        self.assertEqual(sr.TRIGGER_HAS_ENDED, dt.timedelta(0))
+        self.test_every_constant_is_its_literal()  # also now
+        with patch.object(sr, "CAPTURE_WINDOW", dt.timedelta(minutes=31)):
+            self.assertFalse(pin_holds("sitting_runner", "CAPTURE_WINDOW", value_of("sitting_runner", "CAPTURE_WINDOW")))
+
     def test_every_constant_is_its_literal(self):
         for module, table in oracle_tables.TABLES.items():
             for name in table:
                 with self.subTest(module + "." + name):
-                    self.assertTrue(pin_holds(module, name, getattr(MODULES[module], name)))
+                    self.assertTrue(pin_holds(module, name, value_of(module, name)))
 
     def test_every_module_level_name_is_pinned_or_excluded_with_a_reason(self):
         known = {m + "." + n for m, t in oracle_tables.TABLES.items() for n in t} | set(X.EXCLUDED)
@@ -81,7 +107,7 @@ class EveryEntryCounts(unittest.TestCase):
         deleted, survivors, per = 0, [], collections.Counter()
         for module, table in oracle_tables.TABLES.items():
             for name, pinned in table.items():
-                value = getattr(MODULES[module], name)
+                value = value_of(module, name)
                 for path, kind, i in P.parts(pinned):
                     deleted += 1
                     per[module + "." + name] += 1
@@ -131,7 +157,8 @@ class TestsDoNotAskTheCode(unittest.TestCase):
         "searches or prepares what the code wrote or listed; the expectation is a literal": """
             test_the_way_out_of_a_shut_business begin_with close_export facts_of rest test_the_rollback_of_routing_is_deployed test_it_promises_what_is_true said test_what_the_writer_staged_is_never_discarded
             test_a_deploy_that_was_pressed_too_early_is_looked_for_first test_the_time_a_refused_trigger_needs test_the_time_of_a_deployment_that_only_the_export_shows_is_no_commit
-            test_an_export_before_it_would_have_ended test_the_form_of_a_row test_the_observer test_whose_lines_they_are test_every_subject_is_in_the_checklist opened_by test_what_only_the_freeze_has_seen_is_not_explained
+            test_an_export_before_it_would_have_ended test_a_log_that_was_read_before_a_refused_trigger_has_ended test_the_form_of_a_row test_a_reason_that_is_no_text test_every_line_that_can_be_written_has_a_known_set_of_keys test_a_sitting_by_night test_the_observer test_whose_lines_they_are test_every_subject_is_in_the_checklist test_the_last_line test_a_no_names_what_no_step_explains_and_only_then
+            test_a_finding_rules_the_screen_only_while_the_run_goes_on opened_by test_what_only_the_freeze_has_seen_is_not_explained
             beside_records lay refusal times test_a_deployment_of_before_the_commit test_one_look_without_an_answer test_the_older_keychain_is_named
             phases stop_record markers test_stop_between_decisions_unknown_and_its_pass_inside_begin
             test_stop_works_whatever_the_registry_state test_expectations_come_from_the_topology_plan

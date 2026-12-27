@@ -152,7 +152,7 @@ class TheEnd(Person):
         with w.observer.store() as s:
             due = s.monitoring()["expected_due"]
         w.b2 = None
-        with patch("scheduled_trigger.time", NS(time=lambda: due + 1)):
+        with self.on(due):
             w.due()
         w.deploy("seo")
         self.assertTrue(self.operator(w))
@@ -187,15 +187,15 @@ class ARefusal(Person):
         w.deploy("seo", clean=True)
 
         def strange():
-            raise Refused("unexpected process in recovery namespace")
+            raise Refused("another process in its container; end the open ssh session or deploy it again")
         with patch.object(owner_rearm, "require_fresh_namespace", strange):
-            self.refused(w, "UNEXPECTED_PROCESS_IN_RECOVERY_NAMESPACE")
+            self.refused(w, "ANOTHER_PROCESS_IN_ITS_CONTAINER_END_THE_OPEN_SSH_SESSION_OR_DEPLOY_IT_AGAIN")
         self.assertFalse((w.c.root / "idle-rearm.json").exists())
         self.assertEqual(w.reopen("ITSELF"), "OPENED")
         record = (w.c.root / "idle-rearm.json").read_bytes()
         w.deploy("seo", clean=True)
         with patch.object(owner_rearm, "require_fresh_namespace", strange):
-            self.refused(w, "UNEXPECTED_PROCESS_IN_RECOVERY_NAMESPACE")
+            self.refused(w, "ANOTHER_PROCESS_IN_ITS_CONTAINER_END_THE_OPEN_SSH_SESSION_OR_DEPLOY_IT_AGAIN")
         self.assertEqual((w.c.root / "idle-rearm.json").read_bytes(), record)
         self.assertEqual(w.reopen("ITSELF"), "OPENED")
 

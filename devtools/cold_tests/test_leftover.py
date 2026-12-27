@@ -160,7 +160,7 @@ class ManyThatBreakOff(InAWorld):
 
                 def strange(w=w):
                     if w.owners["ledger"].breaks == "strange":
-                        raise Refused("unexpected process in recovery namespace")
+                        raise Refused("another process in its container; end the open ssh session or deploy it again")
                 with patch.object(owner_rearm, "require_fresh_namespace", strange):
                     self.assertNotEqual(w.reopen(), "OPENED")
             w.deploy()
@@ -175,7 +175,7 @@ class ManyThatBreakOff(InAWorld):
         w.owners["seo"].journal.close()
         (w.owners["seo"].root / "owner-state.json").write_bytes(old)
         w.owners["seo"] = Owner(w, "seo")
-        self.assertEqual((w.reopen(), w.reopen("ITSELF")), ("owner not idle retired",) * 2)
+        self.assertEqual((w.reopen(), w.reopen("ITSELF")), ("the volumes do not fit together; contact the coordinator of this project first",) * 2)
 
 
 class AnOldCommand(InAWorld):

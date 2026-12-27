@@ -644,6 +644,57 @@ class Sitting:
         if self.through() != 200:
             self.differs(step, "a restart leaves the business shut for good")
 
+    def application(self, name):
+        """The process of the application itself, below its supervisor."""
+        todo = [self.r.running[name].pid]
+        while todo:
+            pid = todo.pop()
+            if b"native_entrypoint.py" in Path("/proc/%d/cmdline" % pid).read_bytes():
+                return pid
+            todo += [int(x) for x in Path("/proc/{0}/task/{0}/children".format(pid)).read_text().split()]
+
+    def over_the_limit(self):
+        """Red team 32: a store over its backup limit, and an application that hangs, while another service is deployed."""
+        r, step = self.r, "a full store and a hanging application"
+        r.stop("coordinator")
+        self.control_file("coordinator", "self-open.json").unlink(missing_ok=True)  # the restarts before this one are not its matter
+        r.deploy("coordinator")
+        time.sleep(3)
+        end, answers, wrong = time.monotonic() + 40, [], []
+
+        def caller(name):
+            while time.monotonic() < end:
+                began = time.monotonic()
+                answers.append((r.serves(name), time.monotonic() - began))
+        threads = [threading.Thread(target=caller, args=(n,)) for n in ("finance", "legal", "compliance", "seo")]
+        for t in threads:
+            t.start()
+        while time.monotonic() < end:
+            wrong += [n for n in OWNERS if (r.control(n, {"member": n, "boot": "discover"}).get("application") or {"bad": False, "silent": 0}) not in [{"bad": False, "silent": k} for k in range(40)]]
+            time.sleep(1)
+        for t in threads:
+            t.join()
+        self.seen[step, "forty seconds of callers: many answers, all good, and no application is called damaged or silent"] = [len(answers) > 400, {a for a, _ in answers} == {200}, wrong]
+        print("answers under load", len(answers), "slowest", round(max(s for _, s in answers), 3), file=sys.stderr)
+        full = r.volume("finance") / "finance/padding.jsonl"
+        full.write_bytes(b"x" * 524289)
+        os.chown(full, 10001, 10001)
+        self.seen[step, "finance over its limit, legal deployed once more"] = self.itself("legal", "OPENED")
+        r.deploy("coordinator")  # it asks for the sizes at its first look
+        end = time.monotonic() + 40
+        while '"STORAGE:finance"' not in r.said("observer") and time.monotonic() < end:
+            time.sleep(0.5)
+        self.seen[step, "the observer tells"] = '"STORAGE:finance"' in r.said("observer")
+        self.seen[step, "finance itself deployed once more"] = self.itself("finance", "OPENED")
+        full.unlink()
+        pid = self.application("finance")
+        os.kill(pid, signal.SIGSTOP)
+        time.sleep(65)
+        self.seen[step, "finance hangs"] = [r.control("finance", {"member": "finance", "boot": "discover"})["application"]["silent"] >= 45, sum(r.serves(n) == 200 for n in OWNERS)]
+        self.seen[step, "it hangs, and legal is deployed once more"] = [self.itself("legal", "WAITS_FOR_AN_APPLICATION")[0], sum(r.serves(n) == 200 for n in OWNERS)]
+        os.kill(pid, signal.SIGCONT)
+        self.seen[step, "it answers again"] = [self.opened(60), self.word("coordinator")]
+
     def schedule(self):
         """The trigger before the due, then a backup at a due that has come, as far as it goes without B2."""
         r = self.r
@@ -714,7 +765,7 @@ def walk(names):
         r = Railway(base)
         s = Sitting(r, names)
         try:
-            for part in (s.until_the_activations, s.activations, s.control, s.restarts, s.schedule, s.after_a_failed_backup):
+            for part in (s.until_the_activations, s.activations, s.control, s.restarts, s.over_the_limit, s.schedule, s.after_a_failed_backup):
                 part()
         finally:
             r.close()

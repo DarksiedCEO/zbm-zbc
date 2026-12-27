@@ -9,15 +9,22 @@ import copy,hashlib,re,sqlite3
 from pathlib import Path
 from owner_wire import canonical,decode,Refused
 from telling import when
-MAX_TESTS=8;QUIET=900;WAY=900;WAY_SHUT=1800;WAY_OPEN=10800
+MAX_TESTS=8;QUIET=900;AHEAD=900;WAY=900;WAY_SHUT=1800;WAY_OPEN=10800
 OVER=('COMPLETE','REPAIRED_COMPLETE','GIVEN_UP') # the next due counts
 MEMBERS=('ledger','finance','legal','compliance','seo')
-NOBODY={'trouble':None,'way':None,'epoch':0,'heard':0,'command':None,'opened':None,'open':None,'start':0,'count':0}
+NOBODY={'trouble':None,'way':None,'epoch':0,'heard':0,'command':None,'opened':None,'open':None,'start':0,'count':0,'notices':{},'refusal':None}
+NOTICES=('STORAGE_HALF','STORAGE_URGENT','STORAGE_NOT_MEASURED','APPLICATION_SAYS_ITS_STORE_IS_DAMAGED','APPLICATION_DOES_NOT_ANSWER','BACKUP_LIMITS_DIFFER')
+STAGES={'before':'before it began','notify_started':'when it was announced to the observer','capture':'in the look before it, or while the five were shut','retire':'at its end','notify_complete':'when its end was announced','advance':'when the next one was prepared'}
 
 def check(ok):
  if not ok:raise Refused('schedule/outbox evidence refused')
 def valid_due(due):check(type(due)is int and 0<=due<=253402300799)
 def valid_run(run):check(type(run)is str and re.fullmatch('cold-[0-9a-f]{32}',run)is not None)
+def natural(v):return type(v)is int and 0<=v<2**60
+def notices(rows):
+ check(type(rows)is list and len(rows)<=32)
+ for n in rows:check(type(n)is dict and set(n)=={'word','member','what','used','limit'} and n['word']in NOTICES and n['member']in MEMBERS and (n['what']is None or type(n['what'])is str and re.fullmatch('[a-z ]{1,32}',n['what'])is not None) and natural(n['used']) and natural(n['limit']))
+def refusal(r):check(r is None or type(r)is dict and set(r)=={'due','stage','member','word'} and natural(r['due']) and type(r['stage'])is str and re.fullmatch('[a-z_]{1,32}',r['stage'])is not None and (r['member']is None or r['member']in MEMBERS) and type(r['word'])is str and re.fullmatch('[A-Z0-9_]{1,96}',r['word'])is not None)
 def digest(v):return hashlib.sha256(canonical(v)).hexdigest()
 class Schedule:
  def __init__(self,path,*,check_same_thread=True):
@@ -62,6 +69,8 @@ class Schedule:
    check(current['due']>=due and (current['due']-due)%config['cadence']==0)
    due=current['due']+(config['cadence'] if current['phase'] in OVER else 0)
   # A due that nobody began is over when the next one comes. This follows the clock and is never written down: a clock that was wrong leaves nothing behind.
+  # A due that lies in the future although its backup is over was the word of a wrong clock: the clock of now decides which one is next.
+  if current is not None and current['phase'] in OVER and self.awake is not None and current['due']>self.awake+AHEAD:due=config['first_due']
   if (current is None or current['phase'] in OVER) and self.awake is not None and self.awake>due:due+=(self.awake-due)//config['cadence']*config['cadence']
   valid_due(due);valid_due(due+config['grace'])
   return {'state':'ARMED','expected_due':due}
@@ -71,13 +80,20 @@ class Schedule:
   row=self.db.execute('SELECT body FROM current WHERE id=1').fetchone()
   if row is None:return None
   check(len(row[0])<=8192);v=decode(row[0].encode())
+  if type(v)is dict and v.get('phase')=='MISSED':return None # written by an early draft: nobody began it
   check(set(v)=={'due','trigger_id','run','phase','completion'});valid_due(v['due']);valid_run(v['run'])
   check(v['trigger_id']=='scheduled-'+str(v['due']) and v['phase'] in ('BOUND','DISPATCHED','FAILED',*OVER))
   return v
  def save(self,v):
   raw=canonical(v);check(len(raw)<=8192)
   self.db.execute('INSERT OR REPLACE INTO current(id,body) VALUES(1,?)',(raw.decode(),))
-  if v['phase']in ('COMPLETE','REPAIRED_COMPLETE'):self.remember('completed',max(v['due'],self.meta('completed',0)))
+  if v['phase']in ('COMPLETE','REPAIRED_COMPLETE'):
+   sane=[d for d in self.completed() if self.awake is None or d<=self.awake+AHEAD];self.remember('completed',sorted({*sane,v['due']})[-8:])
+ def completed(self):
+  v=self.meta('completed',[]);return v if type(v)is list else [v]
+ def done(self,now):
+  """The last due with a complete backup. One in the future proves nothing for the days until then."""
+  return max((d for d in self.completed() if d<=now+AHEAD),default=0)
  def bind(self,due,run):
   valid_due(due);valid_run(run);self.transaction()
   try:
@@ -86,7 +102,7 @@ class Schedule:
    old=self.current()
    if old and old['phase'] not in OVER:
     check(old['due']==due and old['run']==run);self.db.commit();return old
-   if old:check(due>old['due'] and (run!=old['run'] or old['phase']=='GIVEN_UP'))
+   if old:check((due>old['due'] or self.awake is not None and old['due']>self.awake+AHEAD) and (run!=old['run'] or old['phase']=='GIVEN_UP'))
    value={'due':due,'trigger_id':'scheduled-'+str(due),'run':run,'phase':'BOUND','completion':None};self.save(value);self.db.commit();return value
   except BaseException:self.db.rollback();raise
  def dispatched(self,due,run):
@@ -111,6 +127,16 @@ class Schedule:
   """The clock goes on."""
   valid_due(now);self.transaction()
   try:
+   v=self.current();early=v is not None and v['phase']in OVER and v['due']>now+AHEAD
+   if early or any(d>now+AHEAD for d in self.completed()):
+    since=self.meta('ahead',0)
+    if not since or since>now:self.remember('ahead',now)
+    elif now-since>=1800: # nor for the day that will bear that date: it takes the date of the last due of now
+     self.remember('completed',[d for d in self.completed() if d<=now+AHEAD]);config=self.configuration()
+     if early and config:
+      if now<config['first_due']:self.db.execute('DELETE FROM current')
+      else:due=config['first_due']+(now-config['first_due'])//config['cadence']*config['cadence'];self.db.execute('UPDATE current SET body=? WHERE id=1',(canonical(dict(v,due=due,trigger_id='scheduled-'+str(due))).decode(),))
+   elif self.meta('ahead',0):self.remember('ahead',0)
    self.quiet+=0 if self.awake is None else min(max(0,now-self.awake),600);self.awake=now # only while somebody listened
    if self.quiet-self.meta('quiet',0)>=60:self.remember('quiet',self.quiet)
    self.db.commit()
@@ -124,6 +150,7 @@ class Schedule:
   """What the coordinator says of itself. It clears no due and opens nothing. A word on the way (busy, settling, waiting) ends no trouble, and is none unless it lasts."""
   check(b['kind']in ('fine','shut','way') and type(b['open'])is bool and type(b['word'])is str and re.fullmatch('[A-Z0-9_]{1,96}',b['word'])is not None)
   check(b['member']is None or type(b['member'])is str and set(b['member'].split(','))<=set(MEMBERS));check(b['command']is None or type(b['command'])is str and re.fullmatch('[A-Za-z0-9 ,.-]{1,200}',b['command'])is not None)
+  notices(b['notices']);refusal(b['refusal'])
   valid_run(b['run']);valid_due(now);o=b['opened'];check(o is None or type(o)is dict and set(o)=={'day','times'} and all(type(o[k])is int and 0<o[k]<10**6 for k in o));check(type(b['start'])is int and type(b['count'])is int)
   self.transaction()
   try:
@@ -132,18 +159,24 @@ class Schedule:
    if b['kind']=='fine':new=dict(s,epoch=s['epoch']+bool(t or w),trouble=None,way=None)
    elif b['kind']=='shut':new=dict(s,way=None,trouble=t if t and (t['word'],t['member'])==(b['word'],b['member']) else {'word':b['word'],'member':b['member'],'since':now})
    else:new=dict(s,way=dict(w or {'since':now},word=b['word'],open=b['open']))
+   told=s.get('notices',{});new['notices']={k:dict(n,since=told.get(k,{}).get('since',now)) for k,n in ((n['word']+':'+n['member'],n) for n in b['notices'])};new['refusal']=b['refusal']
    self.remember('state',dict(new,heard=now,**{k:b[k] for k in ('run','command','open','opened','count')}))
    if self.quiet:self.quiet=0;self.remember('quiet',0)
    if b['kind']=='fine' and 'RECOVERY_LOCKED'in self.meta('notes',{}):self.remember('notes',{k:n for k,n in self.meta('notes').items() if k!='RECOVERY_LOCKED'})
    self.db.commit()
   except BaseException:self.db.rollback();raise
   return {'heard':True}
+ def refused(self,r):
+  """Why a backup was refused. A word for the mail, no more."""
+  refusal(r);self.transaction()
+  try:self.remember('state',dict(self.meta('state',NOBODY),refusal=r));self.db.commit();return {'heard':True}
+  except BaseException:self.db.rollback();raise
  def noted(self,key,identity,now):
   """Something that another program says once: the archive of incidents is full, a recovery is locked."""
   check(type(identity)is str and re.fullmatch('[0-9a-f]{64}',identity)is not None);self.transaction()
   try:
    notes=self.meta('notes',{})
-   if notes.get(key,{}).get('identity')!=identity or notes[key]['at']<=self.meta('completed',0):self.remember('notes',dict(notes,**{key:{'identity':identity,'at':now}}))
+   if notes.get(key,{}).get('identity')!=identity or notes[key]['at']<=self.done(now):self.remember('notes',dict(notes,**{key:{'identity':identity,'at':now}}))
    self.db.commit()
   except BaseException:self.db.rollback();raise
   return {'event_id':digest({'key':key,'identity':identity}),'retained':True}
@@ -171,21 +204,44 @@ class Schedule:
   except BaseException:self.db.rollback();raise
  def day_without(self,now):
   """The last due that has no complete backup, and what became of it: (due, FAILED | OVERDUE | MISSING, current), or None."""
-  config=self.configuration();v=self.current();done=self.meta('completed',0)
+  config=self.configuration();v=self.current();done=self.done(now)
   if config is None:return None
   first,step,grace=config['first_due'],config['cadence'],config['grace'];due=first+(now-grace-first)//step*step if now>=first+grace else None
-  if v is not None and v['phase']in ('FAILED','GIVEN_UP') and (due is None or v['due']>due):due=v['due'] # at once
+  if v is not None and v['phase']in ('FAILED','GIVEN_UP') and (due is None or v['due']>due) and (v['phase']=='FAILED' or v['due']<=now+AHEAD):due=v['due'] # at once
   if due is None or due<=done:return None
+  if v is not None and v['phase']in OVER and v['due']>now+AHEAD:v=None # says nothing of today
   over=v is None or v['phase']in ('COMPLETE','REPAIRED_COMPLETE') or v['phase']=='GIVEN_UP' and v['due']!=due
   return due,'MISSING' if over else 'FAILED' if v['phase']in ('FAILED','GIVEN_UP') else 'OVERDUE',v
+ @staticmethod
+ def reason(r,due,command):
+  """Why, and what to do. It never says that nothing is to be done: no cause is known here to pass by itself."""
+  if r is None or r['due']!=due:return ['why: not known to the observer; the coordinator did not say it',command or 'what to do: look at the logs of backup-trigger and of the coordinator at that time. If the cause stays, the next one is refused as well']
+  who=r['member'] or 'coordinator';why='why: %s, at %s, %s'%(r['word'],who,STAGES.get(r['stage'],'at the step '+r['stage']))
+  more={'STORE_OVER_ITS_BACKUP_LIMIT':'no more clients until the storage release is in; call the coordinator. Until then every backup is refused, of all five',
+   'NO_ROOM_FOR_A_BACKUP':'call the coordinator: the volume of %s has no room for a backup. Until then every backup is refused, of all five'%who,
+   'OWNER_CAPACITY_POLICY_MISMATCH':'give %s the same BACKUP_CAPACITY_POLICY as the coordinator and deploy it again. Until then every backup is refused, of all five'%who}.get(r['word'])
+  return [why,*([command] if command else []),*(['what to do: '+more] if more else [] if command else ['what to do: look at the line BACKUP_REFUSED in the log of the coordinator. If the cause stays, the next one is refused as well'])]
+ @staticmethod
+ def notice(add,key,n):
+  """What is not right although the business is open."""
+  w,m,since=n['word'],n['member'],'since: '+when(n['since'])
+  if w in ('STORAGE_HALF','STORAGE_URGENT'):
+   full=n['used']>n['limit']
+   add('STORAGE:'+m,w+(':FULL' if full else ''),'STORAGE' if w=='STORAGE_HALF' else 'URGENT STORAGE','what: %s has used %d %% of what a backup allows: %s, %d of %d.'%(m,100*n['used']//max(1,n['limit']),n['what'],n['used'],n['limit']),
+    'No backup of any service is possible now. The services stay open.' if full else 'At the limit no backup of any service is possible any more. The services stay open.',since,
+    'what to do: no more clients until the storage release is in; call the coordinator')
+  elif w=='STORAGE_NOT_MEASURED':add(key,n['since'],'STORAGE','what: nobody has been able to measure the storage of %s for more than a day'%m,since,'what to do: look at the log of %s, and deploy it again'%m)
+  elif w=='APPLICATION_SAYS_ITS_STORE_IS_DAMAGED':add(key,n['since'],'DAMAGED','what: the application of %s says that its own store is damaged or that a write to it failed'%m,since,'what to do: deploy %s again, then repair reopen. It is checked in full when it starts. If it stays shut then: runbook, recovery'%m)
+  elif w=='APPLICATION_DOES_NOT_ANSWER':add(key,n['since'],'NO_ANSWER','what: the application of %s runs, but does not answer'%m,since,'what to do: deploy %s again. If it does not open by itself within a minute: repair reopen'%m)
+  else:add(key,n['since'],'LIMITS','what: %s has another BACKUP_CAPACITY_POLICY than the coordinator. No backup is begun.'%m,since,'what to do: give all five and the coordinator the same value and deploy %s again'%m)
  def troubles(self,now):
   """Everything that is not right at this moment. key: what; epoch: which occurrence of it."""
-  s=self.meta('state',NOBODY);out=[];done=self.meta('completed',0);good='last complete backup: '+('the one due '+when(done) if done else 'none yet')
+  s=self.meta('state',NOBODY);out=[];done=self.done(now);good='last complete backup: '+('the one due '+when(done) if done else 'none yet')
   def add(key,epoch,error,*lines,once=False,bad=True):out.append({'key':key,'epoch':epoch,'error':error,'lines':[*lines,*([good] if bad and lines else [])],'once':once,'bad':bad})
   t=s['trouble'];w=s['way'];command='what to do: '+(s['command'] or 'repair reopen');gate='The common entrance is '+('open; only that service is shut.' if s['open'] else 'shut: none of the five services can be reached.')
   if t:
    who=t['member'] or 'the business'
-   if t['word']=='GOOD_LOCATOR_NOT_KNOWN':add('SHUT:%s:all'%t['word'],s['epoch'],'LOCATOR','what: the exact place of the last good backup in B2 is not known on this volume. The business is open.','what to do: nothing if the next backup is good; keep the volume of the coordinator','since: '+when(t['since']))
+   if t['word']=='GOOD_LOCATOR_NOT_KNOWN':add('SHUT:%s:all'%t['word'],s['epoch'],'LOCATOR','what: the exact place of the last good backup in B2 is not known on this volume. The business is open.','what to do: keep the volume of the coordinator, and look whether the next backup is good: that ends this','since: '+when(t['since']))
    else:add('SHUT:%s:%s'%(t['word'],t['member'] or 'all'),s['epoch'],'LOCKED','what: %s stays shut: %s'%(who,t['word']),gate,'since: '+when(t['since']),command)
   if w and not 0<=now-w['since']<=(WAY if w['word']!='BUSY' else WAY_OPEN if w['open'] else WAY_SHUT):add('NOT_SETTLED:'+w['word'],s['epoch'],'NOT_SETTLED','what: the coordinator does not come to an end: '+w['word'],gate,'since: '+when(w['since']),'what to do: look at its log; deploy it again')
   if self.quiet>=QUIET:add('NOT_HEARD',s['heard'],'NOT_HEARD','what: the coordinator does not report. Nobody knows whether the business is open.','last heard: '+(when(s['heard']) if s['heard'] else 'never'),'what to do: look at the coordinator in Railway and deploy it again')
@@ -193,9 +249,10 @@ class Schedule:
   if x:
    due,what,v=x;blocks=v is not None and v['phase']not in OVER
    add('NO_BACKUP:%d:%s'%(due,what),0,{'FAILED':'BACKUP_FAILED','OVERDUE':'OVERDUE','MISSING':'MISSING_TRIGGER'}[what],'what: no complete backup for the due of '+when(due),
-    {'FAILED':'It failed'+(', and no other backup is begun until a person has ended it.' if blocks else '.'),'OVERDUE':'It was begun and has not ended.','MISSING':'None was begun: backup-trigger did not come, or it found the business shut.'}[what],
+    {'FAILED':'It failed'+(', and no other backup is begun until a person has ended it.' if blocks else '.'),'OVERDUE':'It was begun and has not ended.','MISSING':'None was begun.' if (s.get('refusal')or{}).get('due')==due else 'None was begun: backup-trigger did not come, or the coordinator did not hear it.'}[what],
     *(['The one that has to be ended first is that of '+when(v['due'])] if blocks and v['due']!=due else []),
-    command if blocks or s['command'] or t else 'what to do: nothing now, the next due counts. The reason stands in the log of the coordinator or of backup-trigger at that time.',once=True)
+    *self.reason(s.get('refusal'),due,command if blocks or s['command'] or t else None),once=True)
+  for key,n in sorted(s.get('notices',{}).items()):self.notice(add,key,n)
   for key,n in sorted(self.meta('notes',{}).items()):
    if key!='RECOVERY_LOCKED':
     if n['at']>done:add(key,n['identity'],'ARCHIVE_FULL','what: the four incident slots of %s are full; no backup until they are looked at'%key.split(':')[1],'since: '+when(n['at']),'what to do: see the runbook, finite incidents')

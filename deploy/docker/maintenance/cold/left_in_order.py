@@ -20,6 +20,7 @@ def leave(o,seconds):
  with o.mutex:
   o.view() # a child that ended, or a call in doubt, fences here
   busy=o.worker and o.worker.is_alive() or o.repairs.worker and o.repairs.worker.is_alive()
+  if (o.application.says()or{}).get('bad'):raise Refused('application says its store is damaged; deploy it again first') # nothing opens by itself over it
   if o.fenced or o.journal.recovered or o.phase!='OPEN' or o.child is None or busy or not idle(o.journal.doc):raise Refused('not left in order')
   o.leaving=True # nothing is begun any more
  o.front.close(min(10,seconds));o.relay_mode='DRAIN'

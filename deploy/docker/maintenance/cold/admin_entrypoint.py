@@ -29,9 +29,11 @@ def configuration(env,argv):
  if role in ('coordinator','recover'):
   from capacity_policy import parse
   policy=parse(env.get('BACKUP_CAPACITY_POLICY'))
-  if role=='recover':
-   from capacity_policy import require_application_recovery
-   require_application_recovery(policy)
+  from capacity_policy import require_application_recovery
+  try:require_application_recovery(policy)
+  except ValueError:
+   if role=='recover':raise
+   raise Refused('a backup limit is higher than recover can open') from None # said now, not in an emergency
   pw=env.get('BACKUP_RESTIC_PASSWORD','');kid=env.get('BACKUP_B2_KEY_ID','');key=env.get('BACKUP_B2_APPLICATION_KEY','')
   if any(not 1<=len(v)<=4096 or any(ord(c)<33 or ord(c)>126 for c in v) for v in (pw,kid,key)) or len({token,pw,kid,key})!=4:raise Refused('distinct supervisor credentials required')
   result.update(password=pw,credentials={'key_id':kid,'key':key})
@@ -105,9 +107,11 @@ def main(env=None,argv=None):
    try:
     status=client.call('/status',{'kind':'scheduled_backup'});due=status['observer']['monitoring']['expected_due']
     if type(due)is not int:raise Refused('armed schedule unavailable')
+    if due>int(time.time())+86400+900:print('BACKUP_TRIGGER_DUE_IS_BLOCKED',file=sys.stderr);return 3 # further ahead than a day: some clock is or was wrong
     if due>int(time.time()):return 0
     answer=client.call('/submit',{'kind':'scheduled_backup','due':due})
     if answer.get('accepted') or answer.get('completed') or answer.get('active'):return 0
+    if status.get('failure')is None and time.monotonic()<=end:time.sleep(15);continue # booked, and the coordinator was cut off: it takes that back by itself
     print('BACKUP_TRIGGER_DUE_IS_BLOCKED',file=sys.stderr);return 3 # an earlier backup failed or broke off; the observer tells every day which command ends it
    except RuntimeError:
     if time.monotonic()>end:raise

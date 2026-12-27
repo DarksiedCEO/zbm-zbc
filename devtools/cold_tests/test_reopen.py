@@ -21,6 +21,7 @@ import owner
 import owner_rearm
 import owner_wire
 import repair_cli
+from application_watch import Nobody
 from child_log import ChildLog
 from dependency_relay import Authority
 from owner_wire import MEMBERS, Refused
@@ -46,7 +47,7 @@ class Folder(unittest.TestCase):
 
     def owner(self, doc=None, recovered=False, **more):
         o = NS(root=self.d, member="seo", boot=BOOT, token="c" * 64, mutex=threading.RLock(), worker=None, repairs=NS(worker=None, records={}), scheduler_control=None, fenced=False, phase="OPEN", child=NS(pid=7),
-               guard=None, relay=Authority("c" * 64, "seo", BOOT, lambda: True, None), relay_mode="NORMAL", stopped_inventory={"x": 1}, said=[], why="", source=self.d / "seo", layout=NS(backup=self.d / "backup"))
+               guard=None, relay=Authority("c" * 64, "seo", BOOT, lambda: True, None), relay_mode="NORMAL", stopped_inventory={"x": 1}, application=Nobody(), headers=lambda: {}, said=[], why="", source=self.d / "seo", layout=NS(backup=self.d / "backup"))
         o.journal = NS(doc=doc or opened(), recovered=recovered, path=self.d / "owner-state.json", temp=self.d / "owner-state.tmp")
         o.journal.persist = lambda new: o.journal.path.write_bytes(owner_wire.canonical(new))
         o.journal.persist(o.journal.doc)
@@ -272,7 +273,7 @@ class TheStop(Folder):
         self.addCleanup(o.child.stdout.close)
         o.child.stdout.readline()
         during(o)
-        with patch.object(owner, "python_receipt", lambda *a: {}), patch.object(owner, "source_inventory", lambda *a: {}):
+        with patch.object(owner, "python_receipt", lambda *a: {}), patch.object(owner, "stored", lambda *a: {}):
             try:
                 o.stop(seconds)
             except Refused as exc:
@@ -351,7 +352,7 @@ class WhoMayBeTaken(unittest.TestCase):
 
 class TheCoordinator(Folder):
     def make(self, doc=None, **states):
-        c = NS(root=self.d, front=NS(opened=True), counts={"x": 1}, said=[], control_lock=threading.RLock(), normal_active=False, repair_worker=None)
+        c = NS(last_word=None, root=self.d, front=NS(opened=True), counts={"x": 1}, said=[], control_lock=threading.RLock(), normal_active=False, repair_worker=None)
         c.front.open, c.front.close = lambda: setattr(c.front, "opened", True), lambda: setattr(c.front, "opened", False)
         c.doc = doc or WhoMayBeTaken().run_doc()
         c.update = lambda **kw: c.doc.update(kw)

@@ -193,7 +193,7 @@ class NoAnswerIsSupplied(unittest.TestCase):
 
 ALLOWED_NAMES = {
     "OWNER_ORDER": "which services have a supervisor that writes a log of an owner",
-    "TRIGGER_HAS_ENDED": "how long the operator waits before the export: the rehearsal's clock goes on by it", "canonical_instant": "reads that clock", "instant": "reads that clock",
+    "canonical_instant": "reads that clock", "instant": "reads that clock",
     "BY_NAME": "a step's row", "COMMITTED_STEPS": "the steps whose file also holds the operator's clock",
     "PRODUCTION_COMMIT_FULL": "what the four services run: Railway shows it, no plan operation makes it (the branch is pinned to it)",
     "SEED_SHA256": "the commissioning program's output",

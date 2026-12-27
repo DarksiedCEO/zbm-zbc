@@ -1418,6 +1418,9 @@ def with_converge_evidence(argv, frozen_path, write):
         try:
             ev = sr.strict_json(_data(argv[argv.index("--evidence") + 1]), "EVIDENCE")[1]
             argv = [*argv, "--production-export", write(close_export(_json.loads(_text(frozen_path)), argv[argv.index("--run") + 1], argv[1], ev))]
+            if "coordinator" in (ev.get("supervisor_logs") or {}):  # read after the export (round 32)
+                ev["supervisor_logs"]["coordinator"]["captured_at"] = captured_at()
+                argv[argv.index("--evidence") + 1] = write(ev)
         except Exception:  # noqa: BLE001 - a file or a run the test broke: the runner says so itself
             return argv
     return argv
@@ -1439,7 +1442,8 @@ def activation_logs(owner=None, due=None, receipt="receipt-synthetic-0001"):
     out = {}
     for n in names:
         i = deployment_id()
-        lines = words.get(n) or [{"boot": sr.sha((n + i).encode())[:32], "fenced": False, "member": n, "phase": "CLOSED" if owner else "OPEN", "reason": "NEW" if owner else "PUBLISH", "who": "owner"}]
+        shut = {"boot": sr.sha((n + i).encode())[:32], "fenced": False, "member": n, "phase": "CLOSED", "reason": "NEW", "who": "owner"}
+        lines = words.get(n) or [shut, *([] if owner else [{**shut, "phase": "OPEN", "reason": "PUBLISH"}])]
         out[n] = {"deployment_id": i, "deployment_created_at": at, "captured_at": captured_at(), "lines": ["ZBM_BACKUP " + json.dumps(x, sort_keys=True) for x in lines]}
     if "coordinator" in out:  # the last one that is read
         out["coordinator"]["captured_at"] = captured_at()

@@ -6,7 +6,7 @@ is not backup completion or a restore from remote data.
 import fcntl,hashlib,os,shutil
 from pathlib import Path
 from owner_wire import Refused,canonical
-from cold_capture import source_inventory
+from cold_capture import stored
 from backend_quiescence import require_quiescent,require_fresh_namespace
 LOCK={'ledger':'ledger.jsonl.lock','finance':'fin.lock','legal':'legal.lock','compliance':'compliance.lock','seo':'seo.lock'}
 def quiesce(o):
@@ -25,14 +25,14 @@ def quiesce(o):
   try:fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
   except BaseException:os.close(fd);raise
   o.guard=fd
- guard=o.guard_identity();inventory=source_inventory(o.source,o.member)
+ guard=o.guard_identity();inventory=stored(o.source,o.member)
  if not inventory:raise Refused('original store missing; restore required')
  o.repair_source=inventory;o.phase='REPAIR_LOCKED'
  return {'member':o.member,'boot':o.boot,'run':o.journal.doc['run'],'guard':guard,'source_sha256':hashlib.sha256(canonical(inventory)).hexdigest(),'public':'CLOSED','native_stop_claim':False}
 def resume(o):
  if o.phase!='REPAIR_LOCKED' or not hasattr(o,'repair_source'):raise Refused('no current original lock proof')
  o.guard_identity()
- if source_inventory(o.source,o.member)!=o.repair_source:raise Refused('original changed under guard')
+ if stored(o.source,o.member)!=o.repair_source:raise Refused('original changed under guard')
  o.release_guard()
  o.start(initial=False) # No seed initializer, actual existing-store constructor.
  proof=o.effect('verify',o.journal.doc['run'])
@@ -41,7 +41,7 @@ def resume(o):
  stage=o.layout.backup/o.journal.doc['run']/'stage'
  if stage.exists():
   if stage.is_symlink() or not stage.is_dir():raise Refused('staging alias refused')
-  source_inventory(stage,o.member);shutil.rmtree(stage)
+  stored(stage,o.member);shutil.rmtree(stage)
  o.phase='REPAIR_VERIFIED_CLOSED'
  return {'member':o.member,'boot':o.boot,'run':o.journal.doc['run'],'integrity':proof,'public':'CLOSED','plaintext_stage_absent':not stage.exists()}
 def publish(o):

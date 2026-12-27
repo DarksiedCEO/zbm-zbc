@@ -3,6 +3,7 @@ The observer is the real one, without its port and its mails.
 Stand-ins: the network, the gates, the application and the look at the process space. A new Owner on the same folder is a new deployment of that service."""
 import contextlib
 import copy
+import fcntl
 import io
 import os
 import secrets
@@ -16,6 +17,7 @@ from types import SimpleNamespace as NS
 from unittest.mock import patch
 
 import _runtime_path  # noqa: F401
+import application_watch
 import b2_adapter
 import b2_catalog
 import cold_capture
@@ -34,10 +36,6 @@ from observer_control import Control
 from owner_wire import MEMBERS, Refused, canonical
 
 TOKEN, RUN = "c" * 64, "cold-" + "a" * 32
-
-
-def store(source, member=None):
-    return {"store": Path(source, "store").read_text()}
 
 
 def digest(value):
@@ -69,12 +67,6 @@ def wire(dispatch, path, body):
     return owner_wire.decode(out)
 
 
-def quiesce(o):
-    o.front.opened, o.child, o.guard, o.relay_mode, o.phase = False, None, 1, "CLOSED", "REPAIR_LOCKED"
-    o.repair_source = store(o.source)
-    return {"member": o.member, "source_sha256": note.digest(o.repair_source)}
-
-
 class Front:
     """The gate without its five listeners: only whether it is open."""
 
@@ -102,6 +94,7 @@ class Owner:
         self.fenced, self.why, self.leaving, self.child, self.guard, self.breaks = False, "", False, None, None, None
         self.journal = owner_state.Journal(self.root / "owner-state.json", member, self.boot)
         self.phase = "RECOVERY_REQUIRED" if self.journal.recovered else "CLOSED"
+        self.env, self.application = {"SEO_CALLER_TOKENS": '{"dashboard":"d"}', **{p + "_SERVICE_TOKEN": "t" for p in owner.PREFIX.values()}}, application_watch.Watch(self)
         self.relay, self.relay_mode = Authority(TOKEN, member, self.boot, lambda: True, None), "CLOSED"
         self.front = Front()
 
@@ -111,19 +104,24 @@ class Owner:
     def left_in_order(self):
         return note.found(self)
 
-    def guard_identity(self):
-        return {}
+    guard_identity = owner.Owner.guard_identity
+    release_guard = owner.Owner.release_guard
+    headers = owner.Owner.headers
 
-    def release_guard(self):
-        self.guard = None
+    def req(self, path, headers=None):
+        """The application's own port. says: what it answers, or None if it hangs."""
+        if self.says is None:
+            raise TimeoutError
+        return self.says if self.says != "well" else (200, {"valid": True, "status": "ok"})
 
-    def view(self):
+    def view(self, operation=None):
         d = self.journal.doc
         return {"member": self.member, "boot": self.boot, "phase": self.phase, "run": d["run"], "child_pid": 7 if self.child else None, "fenced": self.fenced or self.journal.recovered, "in_doubt": self.fenced, "rearm_base": d.get("rearm_base"), "busy": False,
-                "left_in_order": self.left_in_order() is not None, "last_success": d.get("last_success"), "operations": copy.deepcopy(owner.Owner.visible_operations(self))}
+                "left_in_order": self.left_in_order() is not None, "application": self.application.says(), "last_success": d.get("last_success"), "operations": copy.deepcopy(owner.Owner.visible_operations(self))}
 
     def start(self, initial=False):
         note.used(self)
+        self.says = "well"  # whatever it was, this one is new
         if self.breaks == "start":
             raise Refused("native child not ready")
         self.child, self.phase = NS(pid=7, poll=lambda: None), "READY_CLOSED"
@@ -142,8 +140,8 @@ class Owner:
             self.phase, self.front.opened, self.relay_mode = "CLOSED", False, "DRAIN"
         elif action == "stop":
             self.stop()
-            self.guard = 1
         elif action == "seal":
+            cold_capture.source_inventory(self.source, self.member)
             copy_ = self.layout.backup / run / "sealed"
             copy_.mkdir(parents=True)
             (copy_ / "data").write_text("x")
@@ -206,10 +204,16 @@ class Owner:
         return self.view()
 
     def stop(self, seconds=40):
-        self.child, self.phase, self.relay_mode, self.stopped_inventory = None, "STOPPED_LOCKED", "CLOSED", store(self.source)
+        self.child = None
+        self.guard = os.open(self.source / original_repair.LOCK[self.member], os.O_RDWR)
+        fcntl.flock(self.guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        self.phase, self.relay_mode, self.stopped_inventory = "STOPPED_LOCKED", "CLOSED", cold_capture.stored(self.source)
 
     def call(self, path, body):
         with self.mutex:
+            if path == "/status" and body.get("inspect"):
+                self.layout.backup.mkdir(exist_ok=True)
+                return owner.Owner.dispatch(self, path, body)
             if path == "/status":
                 return self.view()
             if path == "/submit" and body["action"] == "metadata-retire":
@@ -269,6 +273,7 @@ class World:
             if clean:
                 note.leave(self.owners[m], 5)
             self.owners[m].journal.close()
+            self.owners[m].release_guard()  # its process has ended
             self.owners[m] = Owner(self, m)
 
     def reopen(self, by="PERSON"):
@@ -298,10 +303,18 @@ class World:
 
 class InAWorld(unittest.TestCase):
     def setUp(self):
-        for thing, name, value in ((os, "fsync", lambda fd: None), (cold_capture, "source_inventory", store), (coordinator, "Front", Front), (b2_catalog.Catalog, "publish", publish_catalog), (original_repair, "quiesce", quiesce), (owner_rearm, "require_quiescent", lambda: None), (rearm, "time", NS(monotonic=time.monotonic, sleep=lambda s: time.sleep(s / 50))), (owner_rearm, "require_fresh_namespace", lambda: None),
+        for thing, name, value in ((os, "fsync", lambda fd: None), (coordinator, "Front", Front), (b2_catalog.Catalog, "publish", publish_catalog), (original_repair, "require_quiescent", lambda: None), (original_repair, "require_fresh_namespace", lambda: None), (owner_rearm, "require_quiescent", lambda: None), (rearm, "time", NS(monotonic=time.monotonic, sleep=lambda s: time.sleep(s / 50))), (owner_rearm, "require_fresh_namespace", lambda: None),
                                    (owner_rearm, "permission", lambda o, i: rearm.permit(o.world.c, {"kind": "idle-rearm-permit", "member": o.member, "boot": o.boot, "identity": i}))):
             self.enterContext(patch.object(thing, name, value))
         self.enterContext(contextlib.redirect_stdout(io.StringIO()))
+        self.shift, clock = 0, NS(time=lambda: time.time() + self.shift, monotonic=time.monotonic, sleep=time.sleep)
+        for module in ("observer_control", "scheduled_trigger"):
+            self.enterContext(patch(module + ".time", clock))
+
+    def on(self, due):
+        """It is that due now, for the trigger and the observer, and the days go on from there."""
+        self.shift = max(self.shift, due + 1 - time.time())  # never back
+        return contextlib.nullcontext()
 
     def world(self, **more):
         w = World(self.enterContext(tempfile.TemporaryDirectory()), **more)

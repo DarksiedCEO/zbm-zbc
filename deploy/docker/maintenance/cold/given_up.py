@@ -44,7 +44,12 @@ def ended(d):return type(d.get('ended'))is dict and d['ended'].get('run')==d['ru
 def to_end(d):return copied(d) and not ended(d)
 def command(d):return 'repair end-backup '+d['run']
 def records(root):
- path=Path(root)/NAME;return decode(read(path)) if path.exists() else []
+ path=Path(root)/NAME
+ try:
+  v=decode(read(path)) if path.exists() else []
+  if type(v)is list and all(type(r)is dict and {'run','in_doubt'}<=set(r) for r in v):return v
+ except (Refused,ValueError):pass
+ aside(path,Path(root));return [] # evidence, no authority: kept beside
 def preview(c):
  """What end-backup would write down now. It asks all five and changes nothing."""
  d=c.doc;run=d['run'];members={}

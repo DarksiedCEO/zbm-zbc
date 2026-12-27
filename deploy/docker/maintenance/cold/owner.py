@@ -6,7 +6,8 @@ from owner_state import Journal
 from capacity_policy import capture_bytes,fingerprint
 from clean_receipt import python_receipt,ledger_receipt
 from cold_front import Front
-from cold_capture import source_inventory
+from cold_capture import source_inventory,stored
+from application_watch import Watch,Nobody
 from supervisor_log import say,word
 from child_log import ChildLog,prune
 import gate3_restic as engine
@@ -28,7 +29,7 @@ def validate_config(config):
  if not isinstance(config['transport_credentials'],dict) or set(config['transport_credentials'])!={'key_id','key'} or any(not isinstance(x,str) or not 1<=len(x)<=4096 or '\x00' in x for x in config['transport_credentials'].values()):raise Refused('transport credential shape')
  return config
 class Owner:
- _phase=None;_fenced=False;why='UNEXPECTED';leaving=False
+ _phase=None;_fenced=False;why='UNEXPECTED';leaving=False;application=Nobody()
  @property
  def phase(self):return self._phase
  @phase.setter
@@ -66,6 +67,7 @@ class Owner:
   self.runtime=Path('/run/cold');self.runtime.mkdir(mode=0o777,exist_ok=True);self.runtime.chmod(0o777)
   if config['runtime_inputs']:raise Refused('packaged owner requires pre-materialized application secrets')
   self.scheduler_control=None
+  self.application=Watch(self)
   self._phase='RECOVERY_REQUIRED' if self.journal.recovered else 'CLOSED'
   self.front=Front({self.member:27000},bind='::',port=27001,alive=b'{"supervisor":"alive","open":false}')
   from owner_repair import OwnerRepairs
@@ -85,6 +87,16 @@ class Owner:
   c=http.client.HTTPConnection('127.0.0.1',27000,timeout=3)
   try:c.request('GET',path,headers=headers or {});r=c.getresponse();data=r.read(1048577);assert len(data)<=1048576;return r.status,decode(data)
   finally:c.close()
+ def headers(self):
+  """What the own questions to the application need. A lack is known before anything is shut."""
+  prefix=PREFIX[self.member]
+  if not self.env.get(prefix+'_SERVICE_TOKEN'):raise Refused('member service token missing')
+  h={'Authorization':'Bearer '+self.env[prefix+'_SERVICE_TOKEN']}
+  if self.member in ('finance','legal','seo'):h['X-Andre-Approval-Token']=self.env.get(prefix+'_ANDRE_APPROVAL_TOKEN','')
+  if self.member=='seo':
+   try:h['X-SEO-Caller-Token']=json.loads(self.env['SEO_CALLER_TOKENS'])['dashboard']
+   except (KeyError,ValueError,TypeError):raise Refused('member service token missing') from None
+  return h
  def ready(self):
   end=time.monotonic()+35
   while self.child.poll()is None and time.monotonic()<end:
@@ -138,10 +150,11 @@ class Owner:
   self.ready()
   from native_privilege import owned_status
   privileges=owned_status(self.child)
+  self.application.start()
   self.phase='READY_CLOSED';return {'pid':self.child.pid,'instance':self.child_nonce,'ready':True,'public':'CLOSED','privileges':privileges}
  def stop(self,seconds=40):
   if self.phase!='CLOSED' or self.child is None:raise Refused('stop requires closed owned child')
-  end=time.monotonic()+seconds;child=self.child;pid=child.pid
+  end=time.monotonic()+seconds;self.application.quiet();child=self.child;pid=child.pid
   if type(pid)is not int or pid<=0 or child.poll()is not None or os.getpgid(pid)!=pid:raise Refused('owned live process group required')
   os.killpg(pid,signal.SIGTERM);code=child.wait(seconds)
   if not absent(self.child.pid):raise Refused('owned process group survives')
@@ -163,7 +176,7 @@ class Owner:
   while not self.relay.settled():
    if self.relay.unknown or time.monotonic()>=end:raise Refused('dependency outcome unresolved')
    time.sleep(.05)
-  self.phase='STOPPED_LOCKED';self.clean=proof;self.stopped_inventory=source_inventory(self.source,self.member)
+  self.phase='STOPPED_LOCKED';self.clean=proof;self.stopped_inventory=stored(self.source,self.member)
   return {'pid':pid,'native':proof,'source_sha256':hashlib.sha256(canonical(self.stopped_inventory)).hexdigest(),'guard':self.guard_identity()}
  def release_guard(self):
   """Closed and forgotten in one step for everybody who asks: view() holds the same lock. Without it a status question in between was refused, and the coordinator left all five shut."""
@@ -236,13 +249,10 @@ class Owner:
    if engine.inventory(self.backup/'sealed')!=self.sealed['repository_files'] or (self.backup/'stage').exists():raise Refused('sealed state changed')
    self.release_guard();return self.start()
   if action=='verify':
-   if not self.env.get(PREFIX[self.member]+'_SERVICE_TOKEN'):raise Refused('member service token missing')
-   self.ready();h={'Authorization':'Bearer '+self.env[PREFIX[self.member]+'_SERVICE_TOKEN']}
+   h=self.headers();self.ready()
    if self.member=='ledger':code,v=self.req('/ledger/verify',h);ok=code==200 and v.get('valid')is True
    elif self.member=='compliance':v=self.current_readiness();ok=v['integrity_ok']is True and v['ledger_valid']is True
    else:
-    h['X-Andre-Approval-Token']=self.env.get(PREFIX[self.member]+'_ANDRE_APPROVAL_TOKEN','')
-    if self.member=='seo':h['X-SEO-Caller-Token']=json.loads(self.env['SEO_CALLER_TOKENS'])['dashboard']
     code,v=self.req({'finance':'/fin/v1/integrity','legal':'/legal/v1/integrity','seo':'/seo/v1/audit/integrity'}[self.member],h)
     ok=code==200 and (v.get('status')=='green' if self.member!='seo' else v['integrity']['ok']is True and v['ledger_valid']is True)
    if not ok:raise Refused('actual integrity refusal')
@@ -256,7 +266,7 @@ class Owner:
    with self.front.cv:self.front.opened=False
   if self.guard is not None:self.guard_identity()
   resources={n:(Path('/sys/fs/cgroup')/n).read_text() for n in ('memory.current','memory.peak','memory.events','memory.swap.current','pids.current','pids.events') if (Path('/sys/fs/cgroup')/n).exists()}
-  return {'capacity_policy_sha256':fingerprint(),'relay':{'mode':self.relay_mode,'active':self.relay.active,'unknown':self.relay.unknown,'counts':dict(self.relay.counts)},'backup_failure':getattr(self,'backup_failure',None),'last_success':self.journal.doc.get('last_success'),'failure':getattr(self,'failure',None),'resources':resources,'member':self.member,'boot':self.boot,'phase':self.phase,'run':self.journal.doc['run'],'child_pid':child.pid if child else None,'fenced':self.fenced or self.journal.recovered,'in_doubt':self.fenced,'rearm_base':self.journal.doc.get('rearm_base'),'busy':bool(self.worker and self.worker.is_alive() or self.repairs.worker and self.repairs.worker.is_alive()),'left_in_order':self.left_in_order()is not None,'operations':{k:{kk:vv for kk,vv in v.items() if kk!='receipt' or k==operation} for k,v in self.visible_operations().items()}}
+  return {'capacity_policy_sha256':fingerprint(),'relay':{'mode':self.relay_mode,'active':self.relay.active,'unknown':self.relay.unknown,'counts':dict(self.relay.counts)},'backup_failure':getattr(self,'backup_failure',None),'last_success':self.journal.doc.get('last_success'),'failure':getattr(self,'failure',None),'resources':resources,'member':self.member,'boot':self.boot,'phase':self.phase,'run':self.journal.doc['run'],'child_pid':child.pid if child else None,'fenced':self.fenced or self.journal.recovered,'in_doubt':self.fenced,'rearm_base':self.journal.doc.get('rearm_base'),'busy':bool(self.worker and self.worker.is_alive() or self.repairs.worker and self.repairs.worker.is_alive()),'left_in_order':self.left_in_order()is not None,'application':self.application.says(),'operations':{k:{kk:vv for kk,vv in v.items() if kk!='receipt' or k==operation} for k,v in self.visible_operations().items()}}
  def visible_operations(self):
   ops=dict(self.journal.doc['operations']);old=self.journal.doc.get('last_retirement')
   if old:ops[old['operation']]=old['record']
@@ -312,9 +322,13 @@ class Owner:
      if not hasattr(self,'backup'):raise Refused('no retained capture')
      return {'member':self.member,'boot':self.boot,'run':self.journal.doc['run'],'files':engine.inventory(self.backup/'sealed')}
     if body.get('boot')not in ('discover',self.boot):raise Refused('boot binding')
+    if body.get('inspect')=='size': # answered over every limit too
+     from backup_room import room
+     return {'member':self.member,'boot':self.boot,'size':room(self)}
     if body.get('inspect')=='capacity':
      from incident_archive import checked_capacity
-     checked_capacity(self.root,self.member,Client('observer','observer.railway.internal',27003,self.token))
+     from backup_room import require
+     require(self);checked_capacity(self.root,self.member,Client('observer','observer.railway.internal',27003,self.token))
      inventory=source_inventory(self.source,self.member);fs=os.statvfs(self.layout.backup)
      from quota_capture import preflight
      preflight(self.layout.backup,{'member':self.member,'set_id':'cold-'+'0'*32,'files':inventory})

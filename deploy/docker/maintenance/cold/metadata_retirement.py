@@ -100,6 +100,8 @@ def _retire_owner(owner,permit):
   if root.exists() or root.is_symlink():raise Refused('retired metadata reappeared')
  else:
   remove_exact(root,value['inventory']);value=dict(value,phase='DONE');save(path,value)
+ following='cold-'+sha(canonical(proof))[:32] # as schedule_advance.prepare names it: a late command of any older run begins nothing here
+ if j.get('next_run')!=following:owner.journal.persist(dict(j,next_run=following))
  return {'run':run,'member':owner.member,'boot':owner.boot,'advance_sha256':permit['advance_sha256'],'metadata_retired':True}
 
 

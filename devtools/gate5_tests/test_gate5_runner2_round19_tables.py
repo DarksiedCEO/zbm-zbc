@@ -61,7 +61,7 @@ WHY_NOT = {  # table -> (how many of its entries no case notices, why)
     "sitting_runner._CORE": (8, "names on a screen: the row of backup-proof in MUST_RUN_FIRST"),
     "sitting_runner.STOP_EXIT": (2, "the exit status of the real `stop`: test_gate5_runner2_round22_state.StopAlwaysWorks"),
     "sitting_runner.DEPLOY_AGAIN": (9, "which refusals name every service at once: test_gate5_runner2_round22_time.OneCommitPerService, test_gate5_runner2_round23b_all"),
-    "sitting_runner.LOG_FIELDS": (17, "the keys of each kind of line; without one of them an honest line is refused: test_gate5_runner2_round30_activation, and the lines of the real programs in test_gate5_runner2_round30_real"),
+    "sitting_runner.LOG_FIELDS": (26, "the keys of each kind of line; without one of them an honest line is refused: test_gate5_runner2_round30_activation, and the lines of the real programs in test_gate5_runner2_round30_real"),
     "sitting_runner.LOG_REFUSED": (4, "the line of a program that did not start, whole: test_gate5_runner2_round30_activation.OneOwner"),
     "sitting_runner.OWNER_HEALTH_KEYS": (2, "the old form that only the frozen test_sitting_runner still gives (r30/TEXTS-B.md, part 3); no close takes it: test_gate5_runner2_round30_activation"),
     "sitting_runner.STAGED_EXTRA": (2, "each owner's activation: test_gate5_runner2_round30_activation.OneOwner.test_no_close_takes_the_old_form"),
@@ -69,7 +69,7 @@ WHY_NOT = {  # table -> (how many of its entries no case notices, why)
     "sitting_runner.COORDINATOR_OPEN_WORDS": (1, "FOUND_OPEN: the walk's coordinator says OPENED; both, and every other word: test_gate5_runner2_round31_words.EveryWord"),
     "sitting_runner.OBSERVER_LAST_WORDS": (1, "ALERTS_GO_ON: the walk's observer had no trouble; test_gate5_runner2_round31_words.EveryPart"),
     "sitting_runner.OWNER_OPEN_WORDS": (2, "the two words of an owner that was opened again: the walk opens once; test_gate5_runner2_round31_words.EveryWord, and the real programs in test_gate5_runner2_round30_real"),
-    "sitting_runner.EVIDENCE_KINDS": (15, "captured_at of five exports (round 30: that of a close too), of writer_export, of commission_export, and of the exports inside the staged and the capacity file: export_for checks the same instant itself; code and ids "
+    "sitting_runner.EVIDENCE_KINDS": (16, "the readback of schedule-activation (its logs are read later, and are judged too: test_gate5_runner2_round22_time asks each instant alone); captured_at of five exports (round 30: that of a close too), of writer_export, of commission_export, and of the exports inside the staged and the capacity file: export_for checks the same instant itself; code and ids "
                                           "of decisions, writer_state and attest: empty or unused, these kinds have no instant and no id"),
 }
 

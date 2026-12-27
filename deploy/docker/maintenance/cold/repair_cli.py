@@ -163,6 +163,7 @@ def operator_rearm(client):
   try:value=client.call('/repair-status',body)
   except Refused:
    time.sleep(.2);continue # bounded read-only polling; never another submit
+  if value=={'shut':True}:raise Refused('it stays shut')
   if type(value)is not dict or value.get('schema')!='idle-rearm-v1':raise Refused('rearm evidence unavailable; restore fallback')
   base={k:value.get(k) for k in ('schema','run','old_boots','boots','last_success','original_sha256')}
   if value.get('identity')!=hashlib.sha256(canonical(base)).hexdigest():raise Refused('rearm evidence identity')

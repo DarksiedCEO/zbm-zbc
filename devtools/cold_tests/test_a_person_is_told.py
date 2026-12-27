@@ -26,7 +26,7 @@ from owner_wire import Refused
 from resend_receipts import ResendTransportProfile
 
 DAY, STEP = 86400, 900
-FINE = {"action": "state", "run": RUN, "kind": "fine", "word": "FINE", "member": None, "command": None, "open": True, "opened": None}
+FINE = {"action": "state", "run": RUN, "kind": "fine", "word": "FINE", "member": None, "command": None, "open": True, "opened": None, "notices": [], "refusal": None}
 
 
 class Sitting(walk.Everything):
@@ -375,7 +375,7 @@ class TheMail(Sitting):
                     self.go(DAY, trigger=True)  # one good backup
                     right, due = self.now, self.due()
                     self.now += days * DAY + 3000
-                    self.go(3 * STEP)
+                    self.go(3 * STEP if days > 0 else STEP)  # too far back for longer: test_too_far_back_is_loud
                     self.now = right
                     self.assertEqual(self.due(), due)
                     self.mails.clear()
@@ -386,6 +386,19 @@ class TheMail(Sitting):
                         runs.append(self.w.observer.schedule.current()["run"] != before)
                     self.assertEqual(runs, [comes] * 3)
                     self.assertEqual(len(self.taken("no complete backup for the due of")), 0 if comes else 3)
+
+    def test_too_far_back_is_loud(self):
+        """Half an hour or more: nobody can tell it from a clock that was ahead before. One mail too many, never a day too few."""
+        self.begin()
+        self.go(DAY, trigger=True)
+        right = self.now
+        self.now -= 3 * DAY
+        self.go(4 * STEP)
+        self.now = right
+        self.mails.clear()
+        self.go(3 * DAY, trigger=True)
+        self.assertEqual(len(self.w.b2), 20)
+        self.assertLessEqual(len(self.taken("no complete backup for the due of")), 1)
 
     def test_over_is_over(self):
         self.begin(due_in=30 * DAY)

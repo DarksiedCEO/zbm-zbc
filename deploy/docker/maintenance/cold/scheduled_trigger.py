@@ -1,8 +1,12 @@
 """Authenticated trigger-only entry; existing coordinator owns every backup effect."""
 import threading,time
 from owner_wire import Refused,MEMBERS
-from schedule_state import valid_due
+from schedule_state import valid_due,refusal as shape
+from leftover import aside
 from observer_link import Link
+from metadata_retirement import read,save
+from owner_wire import decode
+from supervisor_log import word
 
 def alive(c):
  worker=getattr(c,'scheduled_worker',None)
@@ -17,6 +21,20 @@ def observed(c):
  if not isinstance(m,dict) or set(m)!={'state','expected_due'} or m['state']!='ARMED':raise Refused('observer unarmed')
  valid_due(m['expected_due']);return v
 
+def refusal(c):
+ path=c.root/'last-refusal.json'
+ if not path.exists():return None
+ try:v=decode(read(path,4096));shape(v);return v
+ except (Refused,ValueError):aside(path,c.root);return None
+def refused(c,due,stage,exc,member=None,said=None):
+ """Why the last due has no backup: a word, the step and the service, in the log and for the daily mail. It decides nothing."""
+ value={'due':due,'stage':stage,'member':member if member in MEMBERS else None,'word':said or getattr(exc,'owner_says',None)or word(exc)}
+ if refusal(c)==value:return
+ c.tell('BACKUP_REFUSED_'+value['word'],value['member'],stage=stage,due=due)
+ try:save(c.root/'last-refusal.json',value)
+ except (Refused,OSError):pass
+ try:c.observer.call('/submit',{'action':'refused','refusal':value}) # before the failure is announced: the first mail already says why
+ except Refused:pass # the next report says it
 def all_open(c):
  if not c.front.opened:raise Refused('coordinator not ready')
  for m in MEMBERS:
@@ -34,13 +52,16 @@ def control(c,path,body):
    if c.doc['schedule']['due']!=due:raise Refused('scheduled incident pending')
    return {'accepted':False,'completed':False,'due':due,'run':c.doc['run'],'active':alive(c),'recovery_required':not alive(c)}
   if due!=view['monitoring']['expected_due'] or due>int(time.time()):raise Refused('not expected due')
-  if c.doc['phase']!='OPEN' or c.normal_active or alive(c) or c.repair_worker and c.repair_worker.is_alive():raise Refused('coordinator not ready')
-  from schedule_advance import require_no_pending
-  require_no_pending(c)
-  all_open(c) # asked first, booked last: a booking on a shut business would keep it shut
+  c.about=None
+  try:
+   if c.doc['phase']!='OPEN' or c.normal_active or alive(c) or c.repair_worker and c.repair_worker.is_alive():raise Refused('coordinator not ready')
+   from schedule_advance import require_no_pending
+   require_no_pending(c)
+   all_open(c) # asked first, booked last: a booking on a shut business would keep it shut
+  except Refused as exc:refused(c,due,'before',exc,c.about);raise
   run=c.doc['run'];c.bind_schedule(due) # durable reservation before thread/effect
   def execute():
-   link=None;stage='notify_started'
+   link=None;stage='notify_started';c.about=None;c.refused=None
    try:
     link=Link(c.root/'notifications',c.observer,due,run)
     link.send('started');stage='capture'
@@ -51,6 +72,7 @@ def control(c,path,body):
     stage='advance';c.next_run()
    except BaseException as exc:
     # Existing owners decide admission. An upload/notification failure never closes it.
+    said=getattr(c,'refused',None)or{};refused(c,due,said.get('stage',stage),exc,said['member'] if said else c.about if stage in ('capture','retire') else None,said.get('word'))
     failure={'due':due,'run':run,'stage':stage,'type':type(exc).__name__,'alert_confirmed':False}
     try:
      if link is not None and stage not in ('notify_complete','advance'):link.send('failed');failure['alert_confirmed']=True

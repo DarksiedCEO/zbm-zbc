@@ -5,9 +5,10 @@ from metadata_retirement import read,save,sync
 from idle_rearm import intent,intent_open
 from incident_archive import Archive
 from supervisor_log import word
-from leftover import marked,settled
+from leftover import aside,mark,marked,settled
 from given_up import successes,put_aside,to_end,FIRST,command as end_command
 from scheduled_trigger import alive
+from condition import SILENT
 
 def load(c):return decode(read(c.root/'idle-rearm.json'))
 def permit(c,b):
@@ -38,12 +39,21 @@ def call(c,m,action,v):
 def before(c):
  """The rearm of last time, or None: one file, written over by the next one."""
  path=c.root/'idle-rearm.json'
- return load(c) if path.exists() else None
+ if not path.exists():return None
+ try:
+  v=load(c)
+  if type(v)is dict and type(v.get('phase'))is str and type(v.get('number',0))is int:return v
+ except (Refused,ValueError):pass
+ mark(c.root);aside(path,c.root);return None # nobody can read it: kept beside, and a doubt that only a person's reopen ends
 
 def acceptable(c,m,state,by):
  """What an owner says before anything is touched. in_doubt is what its supervisor knows itself: then it has to be deployed again first, and a person looks."""
- if state.get('member')!=m or state.get('run')not in (None,c.doc['run']) or state.get('last_success')not in (successes(c.doc)[0] if by=='PERSON' else [c.doc.get('last_success')]):raise Refused('owner not idle retired')
+ if state.get('member')!=m:raise Refused('owner not idle retired')
+ if state.get('run')not in (None,c.doc['run']) or state.get('last_success')not in (successes(c.doc)[0] if by=='PERSON' else [c.doc.get('last_success')]):raise Refused('the volumes do not fit together; contact the coordinator of this project first')
  if state.get('in_doubt',True):raise Refused('owner fenced; deploy it again first')
+ says=state.get('application')or{}
+ if says.get('bad'):raise Refused('application says its store is damaged; deploy it again first')
+ if says.get('silent',0)>=SILENT:raise Refused('application does not answer; deploy it again first')
  same=state['boot']==c.doc['boots'].get(m);phase=state.get('phase')
  if by=='ITSELF' and not (same and phase=='OPEN' and type(state.get('child_pid'))is int or not same and phase=='RECOVERY_REQUIRED' and state.get('left_in_order')is True):raise Refused('owner was not left in order')
 
@@ -61,7 +71,7 @@ def observer_binding(c,by=None):
   last=before(c)
   if last and last['phase']=='DONE' and last.get('by')in ('PERSON','ITSELF') and last['observer'].get('current')is None:return observed
  good=c.doc.get('last_success',{})
- if type(current)is not dict or current.get('phase') not in ('COMPLETE','REPAIRED_COMPLETE') or current.get('run')!=good.get('run') or monitor['expected_due']<=current.get('due',monitor['expected_due']):raise Refused('observer next due not established')
+ if type(current)is not dict or current.get('phase') not in ('COMPLETE','REPAIRED_COMPLETE') or current.get('run')!=good.get('run') or monitor['expected_due']==current.get('due',monitor['expected_due']):raise Refused('observer next due not established')
  proof=current.get('completion',{})
  if any(proof.get(k)!=good.get(k) for k in ('run','catalog_sha256','catalog_snapshot')):raise Refused('observer last good mismatch')
  return observed
@@ -173,7 +183,7 @@ def begin(c,by):
  c.repair_worker=threading.Thread(target=work,daemon=True);c.repair_worker.start()
 def control(c,path,b):
  if b!={'command':'rearm-idle'}:raise Refused('fixed rearm command')
- if path=='/repair-status':return load(c)
+ if path=='/repair-status':return load(c) if c.front.opened or c.normal_active or load(c)['phase']!='DONE' else {'shut':True} # an old success says nothing of now
  if path!='/repair':raise Refused('rearm route')
  with c.control_lock:
   if c.normal_active or alive(c) or c.repair_worker and c.repair_worker.is_alive():raise Refused('coordinator busy')

@@ -86,7 +86,7 @@ class ItOpens(Base):
 class ItStaysShut(Base):
     def test_in_every_doubt_with_one_mail(self):
         for change, word in (({"seo": {"left_in_order": False}}, "OWNER_WAS_NOT_LEFT_IN_ORDER"), ({"legal": {"in_doubt": True, "fenced": True}}, "OWNER_FENCED_DEPLOY_IT_AGAIN_FIRST"), ({"legal": {"phase": "CLOSED"}}, "OWNER_WAS_NOT_LEFT_IN_ORDER"),
-                             ({"legal": {"run": "cold-" + "9" * 32}}, "OWNER_NOT_IDLE_RETIRED")):
+                             ({"legal": {"run": "cold-" + "9" * 32}}, "THE_VOLUMES_DO_NOT_FIT_TOGETHER_CONTACT_THE_COORDINATOR_OF_THIS_PROJECT_FIRST")):
             with self.subTest(word=word, change=change):
                 (self.d / "self-open.json").unlink(missing_ok=True)
                 c = self.make(**change)

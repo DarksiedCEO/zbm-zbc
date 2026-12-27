@@ -51,7 +51,7 @@ PERMITTED = {
                "is empty and staged, press Deploy for it", "a Redeploy would run it again", "Press Deploy for the change of the start command",  # D11 as Andre approved it on 2026-12-25
                "commit, deploy observer", "deploy that service once more, wait until it runs", "Redeploy on ITS row, no new build", "Set that variable on seo, deploy", "deploy Compliance once more", "accept-deploy beyond",
                "deploy commit 569b029", "redeploy each service's recorded pre-repoint deployment", "redeploy its recorded pre-repoint deployment", "still deploy DarksiedCEO/zbm-zbc production", "redeploy the recorded post-repoint deployment",
-               "redeploy recorded rollback deployments", "redeploy its CURRENT deployment only if", "Redeploy CURRENT deployments of orchestrator",
+               "redeploy recorded rollback deployments", "redeploy its CURRENT deployment only if", "Then redeploy CURRENT deployments of orchestrator",
                "by Redeploy on its row, as the first line says", "the button Deploy would bring them to life before this step is begun", "press Redeploy on the row of the newest deployment of that service", "a Redeploy leaves out what is only staged",
                "deploy each after this begin", "deploy the coordinator, look at it", "commit and deploy the observer with its alerts",
                "deploy it once more", "Deploy after the commit, not before it", "deploy the services after this begin", "changes with every deploy",
@@ -220,8 +220,8 @@ FIRST_WORD = re.compile(r"[^A-Za-z]*(?:(?:but|then|and|so|first|now|also) )*([A-
 # Round 30 (rt-counterfeit, logged since round 28 as CF-4): the reader above knows ten kinds of orders. An order in a word that it does not know ("Erase", "Reset") is seen here: by its first word.
 # What a clause may order, and how many clauses do so in all sources. A count that changes: read the new clause ("change", "exchange" and "touch" are always "nothing").
 ACTIONS = """
-    activate:2 add:4 adopt:1 apply:2 approve:5 begin:17 change:52 close:22 commit:12 confirm:1 connect:1 correct:14 create:2 delete:6 deploy:19 discard:6 enable:1 enter:1 exchange:3 freeze:2 init:2
-    install:2 launch:2 merge:2 move:3 open:29 press:23 publish:1 put:18 redeploy:10 remove:2 replace:1 restart:1 restore:1 reuse:1 revert:1 run:4 set:4 squash:1 stage:16 start:2 stop:13 take:21 touch:2
+    activate:2 add:4 adopt:1 apply:2 approve:5 begin:17 change:53 close:22 commit:12 confirm:1 connect:1 correct:14 create:2 delete:6 deploy:19 discard:6 enable:1 enter:1 exchange:3 freeze:2 init:2
+    install:2 launch:2 merge:2 move:3 open:29 press:23 publish:1 put:18 redeploy:10 remove:2 replace:1 restart:1 restore:1 reuse:1 revert:1 run:4 set:4 squash:1 stage:16 start:2 stop:13 take:22 touch:2
     turn:1 type:11 unlock:2 use:2 write:6
 """
 # Every other first word of a clause: no order that changes anything on Railway, on this Mac or in the record.

@@ -30,7 +30,7 @@ class Days(walk.Everything):
         """The next due comes; the phase of the run after it."""
         with w.observer.store() as s:
             due = s.monitoring()["expected_due"]
-        with patch("scheduled_trigger.time", NS(time=lambda: due + 1)):
+        with self.on(due):
             said = w.due()
         return w.c.doc["phase"] if said == "ACCEPTED" else said
 
@@ -256,7 +256,7 @@ class AVolumeThatWasPutBack(Days):
         w.c = None
         w.deploy()
         w.coordinate()
-        self.assertEqual(self.command(w), "OWNER_NOT_IDLE_RETIRED")
+        self.assertEqual(self.command(w), "THE_VOLUMES_DO_NOT_FIT_TOGETHER_CONTACT_THE_COORDINATOR_OF_THIS_PROJECT_FIRST")
 
 
 class ABookingThatBeganNothing(Days):

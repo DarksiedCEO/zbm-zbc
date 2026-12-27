@@ -1,5 +1,5 @@
 """Durable run-level cold sequence over authenticated owner APIs only."""
-import os,time,secrets,copy,threading,fcntl
+import os,re,time,secrets,copy,threading,fcntl
 from pathlib import Path
 from owner_wire import Server,Client,canonical,decode,Refused,MEMBERS
 from cold_front import Front
@@ -26,7 +26,7 @@ class Coordinator:
    retained=decode(self.path.read_bytes())
    if not isinstance(retained,dict) or retained.get('schema')!=1:raise Refused('retained coordinator schema')
   self.clients={m:Client(m,m+'.railway.internal',27002,token) for m in MEMBERS}
-  self.starting_over=False;self.about=None;self.doc=None
+  self.starting_over=False;self.about=None;self.doc=None;self.last_word=None
   if retained is None:self.new_run(run_id)
   else:self.doc=retained;find(self.root,retained)
   from catalog import Catalog
@@ -53,7 +53,7 @@ class Coordinator:
    run,m,action,i=op.rsplit(':',3)
    if run==self.doc['run']:counts[(m,action)]=max(counts.get((m,action),0),int(i))
   return counts
- def tell(self,reason,member=None,**more):say('coordinator',phase=self.doc['phase'],open=self.front.opened,run=self.doc['run'],member=member,reason=reason,**more)
+ def tell(self,reason,member=None,**more):self.last_word=reason;say('coordinator',phase=self.doc['phase'],open=self.front.opened,run=self.doc['run'],member=member,reason=reason,**more)
  def save(self,value):
   raw=canonical(value)
   if len(raw)>262144:raise Refused('coordinator journal bound')
@@ -71,12 +71,14 @@ class Coordinator:
  def status(self,m,op=None,patience=5):
   self.about=m;v=self.ask(m,op,patience)
   if configured() and v.get('capacity_policy_sha256')!=fingerprint():raise Refused('owner capacity policy mismatch')
-  if v.get('member')!=m or v.get('fenced')is not False:raise self.uncertain('owner '+m+' uncertain: '+str(v.get('failure','unavailable'))[:80])
+  if v.get('member')!=m or v.get('fenced')is not False:raise self.uncertain('owner '+m+' uncertain: '+str(v.get('failure','unavailable'))[:80],word(Refused(str(v['failure'].get('reason')))) if type(v.get('failure'))is dict else None)
   if m in self.doc['boots'] and v.get('boot')!=self.doc['boots'][m]:raise Refused('owner boot changed')
   return v
  @staticmethod
- def uncertain(text):
-  exc=Refused(text);exc.code='owner uncertain';return exc
+ def uncertain(text,why=None):
+  exc=Refused(text);exc.code='owner uncertain'
+  if why:exc.owner_says=why
+  return exc
  def command(self,m,action):
   from schedule_advance import require_no_pending
   require_no_pending(self)
@@ -95,7 +97,8 @@ class Coordinator:
   end=time.monotonic()+(110 if action in ('seal','upload','verify_remote','cleanup') else 50)
   while time.monotonic()<end:
    v=self.status(m,op);record=v['operations'].get(op)
-   if record and record.get('phase')=='FAILED':raise Refused('backup operation failed; retained')
+   if record and record.get('phase')=='FAILED':
+    exc=Refused('backup operation failed; retained');exc.owner_says=re.sub('[^A-Z0-9]+','_',str((v.get('backup_failure')or{}).get('refusal_code')or 'UNCLASSIFIED_REFUSAL').upper())[:80];raise exc
    if record and record.get('phase')=='DONE':
     receipt=record.get('receipt')
     if not isinstance(receipt,dict) or any(receipt.get(k)!=body[k] for k in ('member','boot','run','action')):raise Refused('owner completion context')
@@ -141,12 +144,13 @@ class Coordinator:
   if d['phase']!='OPEN':return 'PHASE_'+d['phase'] if d['phase'].replace('_','').isalpha() else 'PHASE'
   if set(d)-{'schema','run','phase','boots','receipts','barrier','seals','last_success','rearm_identity','schedule'} or d.get('schedule')is not None or d['barrier']is not None or d['seals']!={} or set(d['boots'])!=set(MEMBERS):return 'RUN_NOT_IDLE'
   if any(v.get('phase')!='DONE' for v in d['receipts'].values()):return 'OPERATION_NOT_DONE'
+  from coordinator_rearm import before
+  last=before(self)
   if marked(self.root):return 'INTERRUPTED_WRITE'
+  if last and last['phase']!='DONE':return 'REARM_NOT_DONE'
   from schedule_advance import require_no_pending,settle
-  try:
-   settle(self);require_no_pending(self);rearm=self.root/'idle-rearm.json'
-   if rearm.exists() and decode(rearm.read_bytes()).get('phase')!='DONE':return 'REARM_NOT_DONE'
-  except Refused:return 'ADVANCE_NOT_DONE'
+  try:settle(self);require_no_pending(self)
+  except (Refused,KeyError,TypeError,AttributeError):return 'ADVANCE_NOT_DONE'
   for m in MEMBERS:
    try:v=self.status(m,patience=30)
    except Refused as exc:return 'OWNER_'+m.upper()+'_'+word(exc)
@@ -181,7 +185,7 @@ class Coordinator:
   from schedule_advance import require_no_pending
   require_no_pending(self)
   for m in MEMBERS:
-   v=self.clients[m].call('/status',{'member':m,'boot':self.doc['boots'][m],'inspect':'capacity'})
+   self.about=m;v=self.clients[m].call('/status',{'member':m,'boot':self.doc['boots'][m],'inspect':'capacity'})
    if v.get('phase')!='OPEN' or v.get('fenced') is not False or v.get('boot')!=self.doc['boots'][m]:raise Refused('preflight owner binding')
   self.update(phase='CLOSING');started=time.monotonic();self.front.close()
   for m in MEMBERS:self.command(m,'close')
@@ -228,6 +232,19 @@ class Coordinator:
    if current is not None and (current['due'],current['run'])==(s['due'],s['run']):self.observer.call('/submit',{'action':'given-up','due':s['due'],'run':s['run']}) # else it never heard of it
   settle(self);put_aside(self.root,('notifications/notification.json',))
   value={k:v for k,v in self.doc.items() if k not in ('schedule','trigger_failure')};self.save(value)
+ def hand_over(self):
+  """Only the observer's last answer was lost: the backup is complete, and nobody prepared the next run. Under control_lock, with nothing else under way."""
+  from observer_link import Link
+  s=self.doc.get('schedule')
+  if self.doc['phase']!='RETIRED' or not s or self.completion.published is None:return False
+  if 'trigger_failure' in self.doc:self.save({k:v for k,v in self.doc.items() if k!='trigger_failure'}) # the proof names the document as it was
+  link=Link(self.root/'notifications',self.observer,s['due'],s['run']);record=link.read()['records'].get('complete')
+  if record is None:link.send('complete',self.completion.read(s['due'],s['run']))
+  elif record['phase']!='DONE':
+   current=self.observer.call('/status',{'kind':'monitor_status'})['current']
+   if current and current['phase']=='DISPATCHED' and current['run']==s['run']:self.observer.call('/submit',{'action':'complete','due':s['due'],'run':s['run']})
+   link.reconcile('complete')
+  self.next_run();return True
  def finish_recovery_bootstrap(self):
   from recovery_bootstrap import advance
   return advance(self)
@@ -309,6 +326,7 @@ class Coordinator:
    allowed={'coordinator terminal reservation','coordinator journal bound','fixed run action bound','backup operation failed; retained','operation completion unknown','fresh remote mismatch','control outcome unavailable','operation pending or exhausted','catalog durable binding'}
    code=str(exc) if str(exc) in allowed else 'UNCLASSIFIED_REFUSAL'
    alert={'stage':stage,'member':stage_member,'refusal_code':code,'coordinator_bytes':len(canonical(self.doc)),'run':self.doc['run'],'event':'backup_transfer_failed','primary':'andre@zbestmedia.com','copy':'hello@zbestmedia.com','independent_fallback':False,'delivery':'PENDING_NOT_SENT','error_type':type(exc).__name__}
+   self.refused={'stage':stage,'member':stage_member,'word':getattr(exc,'owner_says',None)or word(exc)}
    self.update(phase='FAILED',alert=alert,completed_uploads=list(uploads),cleaned=cleaned)
    # No front/owner publication operation here: business stays open.
    return {'phase':'FAILED','run':self.doc['run'],'completed_uploads':list(uploads),'retained_required':True,'alert':alert}

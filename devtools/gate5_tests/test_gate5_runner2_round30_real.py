@@ -37,6 +37,7 @@ class RealPrograms(unittest.TestCase):
         assert why is None, why
         done = subprocess.run([*rp.as_root(), "unshare", "--net", "--mount", sys.executable, "-B", str(TESTS / "real_programs.py"), "walk", json.dumps(TODAY)], capture_output=True, text=True, timeout=1200)
         assert done.returncode == 0, done.stderr[-3000:]
+        print(*[x for x in done.stderr.splitlines() if x.startswith("answers under load")], file=sys.stderr)
         cls.said = json.loads(done.stdout.splitlines()[-1])
         cls.seen = {(a, b): v for a, b, v in cls.said["seen"]}
 
@@ -72,6 +73,11 @@ class RealPrograms(unittest.TestCase):
             "the runner: coordinator deployed once more": ["open", "FOUND_OPEN", "PUBLISH"], "the runner: opened by itself": ["open", "OPENED", "EARLIER_RUN_LEFT_IN_ORDER", "PUBLISH"],
             "the runner: too often": ["COORDINATOR_NOT_OPEN", "STAYS_SHUT_TOO_OFTEN"], "the runner: ledger killed": ["COORDINATOR_NOT_OPEN", "STAYS_SHUT_OWNER_WAS_NOT_LEFT_IN_ORDER"],
             "the runner: opened by a person": ["open", "OPENED", "EARLIER_RUN", "EARLIER_RUN_LEFT_IN_ORDER", "PUBLISH"]})
+
+    def test_a_full_store_and_a_hanging_application(self):
+        self.assertEqual(self.of("a full store and a hanging application"), {
+            "forty seconds of callers: many answers, all good, and no application is called damaged or silent": [True, True, []], "finance over its limit, legal deployed once more": [1, True], "the observer tells": True, "finance itself deployed once more": [1, True],
+            "finance hangs": [True, 4], "it hangs, and legal is deployed once more": [1, 3], "it answers again": [True, "OPENED"]})
 
     def test_the_trigger_and_a_backup_as_far_as_it_goes_without_b2(self):
         self.assertEqual((self.seen["crash-notification", "backup-trigger"], self.seen["schedule-activation", "backup-trigger"]), (2, 0))

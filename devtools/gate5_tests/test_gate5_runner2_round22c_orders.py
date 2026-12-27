@@ -35,6 +35,7 @@ class Orders(o22.Sitting):
             with patch.object(r, "redeploy", one_by_one):
                 ev = r.close_evidence(step)
         ev["committed_at"] = self.commits if way == EACH else at_most(self.commits)
+        self.read_then = self.log_read(ev)  # as close_file: the log of the coordinator is read after the export
         return ev
 
     def sitting(self, ways, backwards=False):

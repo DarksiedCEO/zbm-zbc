@@ -92,7 +92,7 @@ class OneOwner(Base):
                 ("a row for another service", {**ev, "supervisor_logs": {others: ev["supervisor_logs"][owner]}}, "SUPERVISOR_LOG_SERVICES"),
                 ("the log of an older deployment", {**ev, "supervisor_logs": {owner: {**ev["supervisor_logs"][owner], "deployment_id": "00000000-0000-4000-8000-00000000abcd"}}}, "THE_EXPORT_SHOWS_ANOTHER_DEPLOYMENT:" + owner),
             ])
-            self.assertIsNone(self.close(step, only(ev, owner, [interrupted(line), "2026-12-28T10:00:00.1Z  " + line + " "])))  # as Railway's page shows it, with its time before it
+            self.assertIsNone(self.close(step, only(ev, owner, [interrupted(line), ev["supervisor_logs"][owner]["deployment_created_at"] + "  " + line + " "])))  # as Railway's page shows it, with its time before it
             record = self.chain()[-1]
             boot = json.loads(line.split(" ", 1)[1])["boot"]
             self.assertEqual(record["facts"]["boots"], {owner: boot})
@@ -128,7 +128,7 @@ class AllOpen(Base):
             *[(o + " is shut", said(ev, o, phase="CLOSED", reason="NEW"), "OWNER_NOT_OPEN:" + o) for o in OWNERS],
             ("open and fenced", said(ev, "finance", fenced=True), "OWNER_NOT_OPEN:finance"),
             ("no log of an owner", {**ev, "supervisor_logs": {k: v for k, v in ev["supervisor_logs"].items() if k != "seo"}}, "SUPERVISOR_LOG_SERVICES"),
-            ("the observer is not armed", only(ev, "observer", ev["supervisor_logs"]["observer"]["lines"][1:]), "OBSERVER_NOT_ARMED"),
+            ("the observer is not armed", only(ev, "observer", ev["supervisor_logs"]["observer"]["lines"][1:]), "SUPERVISOR_LOG_ORDER:observer"),
             ("armed for the next day", said(ev, "observer", 0, expected_due=due + 86400), "OBSERVER_ARMED_FOR_ANOTHER_DUE"),
             ("no test alert", only(ev, "observer", ev["supervisor_logs"]["observer"]["lines"][:1]), "TEST_ALERT_NOT_ACCEPTED"),
             ("one of the two mails", said(ev, "observer", secondary="UNKNOWN"), "TEST_ALERT_NOT_ACCEPTED"),
@@ -189,7 +189,7 @@ class TheScreens(unittest.TestCase):
         for step in (*["owner-activation:" + o for o in OWNERS], CONTROL):
             text = " ".join(sr.BY_NAME[step]["actions"])
             self.assertNotRegex(text, "native.health|control authentication|control_health")
-            self.assertIn("every line with ZBM_BACKUP in the log of that deployment, from its start on, each copied whole", text)
+            self.assertIn("every line with ZBM_BACKUP in the log of that deployment, from its start on, the oldest first, each copied whole", text)
         for o, words in (("ledger", "It serves again"), ("legal", "until routing and ledger-switch"), ("compliance", "until routing and ledger-switch"), ("finance", "until routing and ledger-switch"), ("seo", "It serves again")):
             self.assertIn(words, sr.BY_NAME["owner-activation:" + o]["rollback"])
 

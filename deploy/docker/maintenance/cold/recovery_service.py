@@ -113,7 +113,7 @@ class Service:
  def stands(self):
   """As self_open says it for the coordinator."""
   with self.lock:state=self.state;co=self.co
-  return {'run':co.doc['run'] if co is not None and co.doc else 'cold-'+'0'*32,'kind':{'OPEN':'fine','LOCKED':'shut'}.get(state,'way'),'word':'RECOVERY_'+state,'member':None,'command':'see the runbook, recovery' if state=='LOCKED' else None,'open':state=='OPEN','opened':None}
+  return {'run':co.doc['run'] if co is not None and co.doc else 'cold-'+'0'*32,'kind':{'OPEN':'fine','LOCKED':'shut'}.get(state,'way'),'word':'RECOVERY_'+state,'member':None,'command':'see the runbook, recovery' if state=='LOCKED' else None,'open':state=='OPEN','opened':None,'notices':[],'refusal':None}
  def close(self):
   self.fail()
   if self.worker and self.worker.is_alive():self.worker.join(3)
@@ -133,7 +133,16 @@ def run(cfg):
  try:
   if service.state=='LOCKED':service.fail()
   standing=Standing(Client('observer','observer.railway.internal',27003,cfg['token']))
-  while not stop.wait(5):standing.say(service.stands(),time.time())
+  watch=None
+  while not stop.wait(5):
+   if service.is_open(): # it stands where the coordinator stood: the same look and the same words, but a person opens
+    if watch is None:
+     from self_open import SelfOpen
+     watch=SelfOpen(service.co,opens=False)
+    watch.look()
+   else:
+    if watch is not None:watch=None;standing=Standing(standing.observer)
+    standing.say(service.stands(),time.time())
  finally:
   service.close()
   for s in (control,gateway):s.shutdown();s.server_close()

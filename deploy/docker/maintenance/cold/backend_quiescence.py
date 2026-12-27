@@ -20,4 +20,4 @@ def require_quiescent():
 def require_fresh_namespace():
  if os.getpid()!=1:raise Refused('fresh isolated owner PID namespace required')
  from pathlib import Path
- if {int(p.name) for p in Path('/proc').iterdir() if p.name.isdigit()}!={1}:raise Refused('unexpected process in recovery namespace')
+ if {int(p.name) for p in Path('/proc').iterdir() if p.name.isdigit()}!={1}:raise Refused('another process in its container; end the open ssh session or deploy it again')

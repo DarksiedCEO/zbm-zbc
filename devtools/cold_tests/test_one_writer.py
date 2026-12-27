@@ -93,7 +93,7 @@ class World(walk.Everything):
     def day(self, w):
         with w.observer.store() as s:
             due = s.monitoring()["expected_due"]
-        with patch("scheduled_trigger.time", NS(time=lambda: due + 1)):
+        with self.on(due):
             said = w.due()
         return w.c.doc["phase"] if said == "ACCEPTED" else said
 

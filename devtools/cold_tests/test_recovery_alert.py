@@ -9,7 +9,7 @@ from observer_control import Control
 from owner_wire import Refused
 
 BODY = {"action": "recovery-locked", "run": "cold-" + "b" * 32, "identity": "c" * 64}
-FINE = {"action": "state", "run": BODY["run"], "kind": "fine", "word": "FINE", "member": None, "command": None, "open": True, "opened": None}
+FINE = {"action": "state", "run": BODY["run"], "kind": "fine", "word": "FINE", "member": None, "command": None, "open": True, "opened": None, "notices": [], "refusal": None}
 
 
 class RecoveryAlert(unittest.TestCase):

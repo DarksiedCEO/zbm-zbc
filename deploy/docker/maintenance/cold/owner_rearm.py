@@ -32,9 +32,10 @@ def first(o,permit,action):
 def check(o,permit):
  """The same question before anybody is closed, and what the lock would find: a store that is there and that nobody else holds."""
  import fcntl
- from cold_capture import source_inventory
+ from cold_capture import stored,entries,sizes
  from original_repair import LOCK
- first(o,permit,'close');require_quiescent()
+ first(o,permit,'close');require_quiescent();o.headers()
+ if not entries(o.source):raise Refused('original store missing; restore required')
  if o.child is None and o.guard is None:
   try:fd=os.open(o.source/LOCK[o.member],os.O_RDWR|os.O_NOFOLLOW)
   except FileNotFoundError:raise Refused('original store missing; restore required') from None
@@ -42,7 +43,7 @@ def check(o,permit):
   try:fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
   except BlockingIOError:raise Refused('original process group remains') from None
   finally:os.close(fd)
-  if not source_inventory(o.source,o.member):raise Refused('original store missing; restore required')
+  if sizes(o.source)[0]<=8388608:stored(o.source,o.member) # every byte can be read; a larger store would need longer than this answer may take
  return {'member':o.member,'boot':o.boot,'ready':True}
 def dispatch(o,path,body):
  if set(body)!={'member','boot','identity','action'} or body['boot']!=o.boot or body['action']not in ACTIONS:raise Refused('rearm context')
@@ -112,8 +113,8 @@ def effect(o,action,p,v):
   if o.relay_mode!='CLOSED' or not o.relay.settled():raise Refused('relay not quiescent')
   if p.get('phase')!='LOCKED' or set(p.get('locks',{}))!=set(p['boots']):raise Refused('all-owner durable lock barrier required')
   if p['locks'][o.member]!=load(o)['actions']['lock']['result']:raise Refused('own lock barrier changed')
-  from cold_capture import source_inventory
-  if source_inventory(o.source,o.member)!=o.repair_source:raise Refused('locked source changed')
+  from cold_capture import stored
+  if stored(o.source,o.member)!=o.repair_source:raise Refused('locked source changed')
   if p.get('by')is None:archive=Archive(o.root).append({'identity':p['identity'],'phase':'RESOLVED','evidence':{'kind':'retired-journal-before-rearm','journal':o.journal.doc,'permission':p}})
   else:save(o.root/'journal-before-rearm.json',o.journal.doc);archive='journal-before-rearm.json' # one of them, written over
   new=copy.deepcopy(o.journal.doc);new['boot']=o.boot;new['rearm_identity']=p['identity']
@@ -128,8 +129,8 @@ def effect(o,action,p,v):
   return {'archive':archive,'boot':o.boot,'public':'CLOSED'}
  if action=='start':
   o.guard_identity()
-  from cold_capture import source_inventory
-  if source_inventory(o.source,o.member)!=o.repair_source:raise Refused('original source changed')
+  from cold_capture import stored
+  if stored(o.source,o.member)!=o.repair_source:raise Refused('original source changed')
   o.release_guard();return o.start(initial=False)
  if action=='verify':
   proof=o.effect('verify',p['run'])

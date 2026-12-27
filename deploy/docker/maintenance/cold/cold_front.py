@@ -2,6 +2,7 @@
 import http.client,json,socket,threading,time
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from dual_stack import DualStackMixin
+BODY=15;CLOSING=5 # seconds for a whole body; and what a body still gets once the gate closes, which waits longer than both
 class Server(DualStackMixin,ThreadingHTTPServer):
  daemon_threads=True
  block_on_close=False
@@ -20,18 +21,24 @@ class Server(DualStackMixin,ThreadingHTTPServer):
 class Front:
  def __init__(self,targets,*,bind="127.0.0.1",port=0,alive=None):
   # alive: what GET /health answers while this front is closed (200: the supervisor lives, it does not serve); None: 503 like every path.
-  self.alive=alive;self.targets=dict(targets);self.ports={};self.servers=[];self.threads=[];self.cv=threading.Condition();self.opened=False;self.active=0;self.dispatched=0;self.slots=threading.BoundedSemaphore(8)
+  self.alive=alive;self.targets=dict(targets);self.ports={};self.servers=[];self.threads=[];self.cv=threading.Condition();self.opened=False;self.active=0;self.dispatched=0;self.reading=set();self.slots=threading.BoundedSemaphore(8)
   for member,target in self.targets.items():
    handler=self.handler(target);s=Server((bind,port),handler);s.daemon_threads=True;s.block_on_close=False
    t=threading.Thread(target=s.serve_forever,daemon=True);t.start();self.servers.append(s);self.threads.append(t);self.ports[member]=s.server_port
  def close(self,timeout=20):
-  end=time.monotonic()+timeout
+  now=time.monotonic();end=now+timeout;cut=now+min(CLOSING,timeout/2)
   with self.cv:
    self.opened=False
    while self.active:
-    left=end-time.monotonic()
-    if left<=0:raise TimeoutError('intake drain incomplete')
-    self.cv.wait(left)
+    now=time.monotonic()
+    if now>=end:raise TimeoutError('intake drain incomplete')
+    if now>=cut:
+     # Its body never arrived whole, so nothing of it was sent on: the caller hears 503, or has long gone.
+     for s in self.reading:
+      try:s.shutdown(socket.SHUT_RD)
+      except OSError:pass
+     cut=end
+    self.cv.wait(min(cut,end)-now if min(cut,end)>now else .05)
  def open(self):
   with self.cv:
    if self.active:raise RuntimeError('cannot open with retained front request')
@@ -40,6 +47,20 @@ class Front:
   self.close()
   for s in self.servers:s.shutdown();s.server_close()
   for t in self.threads:t.join(2)
+ def body(self,handler,n,end):
+  """The whole body or a refusal, in one time limit, however slowly the pieces come."""
+  out=bytearray();s=handler.connection
+  with self.cv:self.reading.add(s)
+  try:
+   while len(out)<n:
+    left=end-time.monotonic()
+    if left<=0:raise TimeoutError('request deadline')
+    s.settimeout(left);part=handler.rfile.read1(min(65536,n-len(out)))
+    if not part:raise ValueError('short request')
+    out.extend(part)
+   return bytes(out)
+  finally:
+   with self.cv:self.reading.discard(s)
  def handler(self,target):
   owner=self
   class Handler(BaseHTTPRequestHandler):
@@ -47,7 +68,7 @@ class Front:
    def log_message(self,*a):pass
    def setup(self):super().setup();self.connection.settimeout(20)
    def respond(self,status,body,extra=None):
-    self.close_connection=True;self.send_response(status);self.send_header('Content-Length',str(len(body)));self.send_header('Content-Type','application/json');self.send_header('Connection','close')
+    self.close_connection=True;self.connection.settimeout(5);self.send_response(status);self.send_header('Content-Length',str(len(body)));self.send_header('Content-Type','application/json');self.send_header('Connection','close')
     for k,v in (extra or {}).items():self.send_header(k,v)
     self.end_headers()
     try:self.wfile.write(body)
@@ -69,8 +90,7 @@ class Front:
      if self.headers.get('Transfer-Encoding') or len(lengths)>1 or sum(len(k)+len(v) for k,v in self.headers.items())>16384:raise ValueError('framing')
      n=int(lengths[0]) if lengths else 0
      if n<0 or n>1048576 or not self.path.startswith('/') or self.path.startswith('//'):raise ValueError('request bounds')
-     data=self.rfile.read(n)
-     if len(data)!=n:raise ValueError('short request')
+     data=owner.body(self,n,deadline-20+BODY)
      headers={k:v for k,v in self.headers.items() if k.lower() not in ('host','connection','content-length','transfer-encoding','expect','upgrade','proxy-authorization')};headers['Content-Length']=str(n);headers['Connection']='close'
      host,port=target if isinstance(target,tuple) else ('127.0.0.1',target)
      conn=http.client.HTTPConnection(host,port,timeout=max(.001,deadline-time.monotonic()));conn.connect();sock=conn.sock

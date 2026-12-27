@@ -527,15 +527,17 @@ HOW=(
   'become healthy, call the coordinator','OWNER_NOT_HEALTHY'),
  ('the lines of the log are not copied as they stand there. Take for each service every line with ZBM_BACKUP of its newest deployment, whole, from the start of that log on, and the id and the creation time of that deployment, and captured_at, when you read it. Then give the same command '
   'with the right file','SUPERVISOR_LOG_ROW SUPERVISOR_LOG_LINE SUPERVISOR_LOG_SERVICES'),
+ ('the lines are not in the order in which they were written, or the first ones are missing. Copy the log of the service named here anew, from the start of its newest deployment on and the oldest line first, with the time that stands before each. Then give the '
+  'same command with the right file','SUPERVISOR_LOG_ORDER'),
  ('these lines are the log of another service. Open the log of the service named here and copy its own lines, then give the same command with the right file','SUPERVISOR_LOG_OF_ANOTHER'),
  ('these lines are not the log of the deployment named beside them: an earlier step recorded others for it, or recorded these for the deployment before. Open the newest deployment of the service named here, its own log and not that of an older one, and '
   'copy its id, its creation time and every line with ZBM_BACKUP from the start on anew. Then give the same command with the right file. The same again after that: change nothing and contact the coordinator','SUPERVISOR_LOG_OF_ANOTHER_DEPLOYMENT'),
- ('the log of the coordinator has to be the last one that you read: an owner that was lost after its own log was read is told only there. Open the log of the coordinator once more now, copy its lines and captured_at, and give the same '
+ ('the log of the coordinator has to be the last thing that you read, after the other logs and after the export: an owner that was lost meanwhile is told only there. Open it once more now, copy its lines and captured_at (with the seconds), and give the same '
   'command with that file','COORDINATOR_LOG_NOT_READ_LAST'),
  ('whether the business is open is not in the file, and a trigger that ends well does not show it. Open the log of the coordinator, copy every line with ZBM_BACKUP of its newest deployment, and give it as supervisor_logs, as the step says','COORDINATOR_LOG_NOT_SHOWN'),
- ('the export was taken before a trigger that nobody answers would have ended with an error, so it shows nothing yet. Change nothing on Railway. Wait until export_not_before, then take the export and the log of the coordinator anew and give the same '
+ ('the export was taken, or the log of the coordinator read, before a trigger that nobody answers would have ended with an error, so it shows nothing yet. Change nothing on Railway. Wait until the time named here, then take the export anew, after it the log of the coordinator, and give the same '
   'command','THE_TRIGGER_MAY_STILL_ASK'),
- ('the program refused to start and ended; its_reason says why. Put that cause right, press Deploy for the change (Redeploy if nothing had to be changed), then make both files new. If you do not know what the reason means: change nothing and '
+ ('the program refused to start and ended; its_reason says why. Put that cause right, press Deploy for the change (Redeploy if nothing had to be changed), then make both files new. A later good start does not take that line away, only a new deployment does. If you do not know what the reason means: change nothing and '
   'contact the coordinator','SUPERVISOR_DID_NOT_START'),
  ('the supervisor of this owner runs, but it is not shut, new and unfenced, as it must be here. Do not deploy it again and activate no other owner: contact the coordinator with its_last_line','OWNER_NOT_CLOSED_AND_NEW'),
  ('the coordinator does not say that the business is open. A log that still grows: wait until it stands still, then make both files new. Any other last reason than the two good ones that the step names, also beside open true: give the '
@@ -545,7 +547,7 @@ HOW=(
  ('the log of the observer must hold the line with ARMED: it says that the observer waits for the first backup. Copy its log again from the start. If that line is not there, contact the coordinator','OBSERVER_NOT_ARMED'),
  ('the observer waits for another first backup than the one this run recorded, and that cannot be changed by another deployment. Change nothing on Railway and contact the coordinator','OBSERVER_ARMED_FOR_ANOTHER_DUE'),
  ('the observer could not send its alerts, and its log does not say that it can again. Wait a minute and copy its log anew. The same again: change nothing on Railway and contact the coordinator with its_reason','OBSERVER_CANNOT_TELL'),
- ('the last alert in this log is not a test alert that both addresses accepted. Give the command of the test alert: the same number once more if it did not say ACCEPTED yet, the next number if another alert came after it. When it says ACCEPTED, copy the log of the observer again','TEST_ALERT_NOT_ACCEPTED'),
+ ('the last alert in this log is not a test alert that both addresses accepted. Give the command of the test alert: the same number once more if it did not say ACCEPTED yet, the next number if another alert came after it or the observer was deployed again since (an accepted number writes no second line). When it says ACCEPTED, copy the log of the observer again','TEST_ALERT_NOT_ACCEPTED'),
  ('the receipt must be one of the provider_message_ids that stand in the last line of the accepted test alert. Copy it from there and give the same command with the right file','ALERT_RECEIPT_NOT_OF_THE_TEST_ALERT'),
  ('the request through the coordinator must have answered 200. Give that request again from the container of seo. 503: it is not open yet, look at its log. 401 or 403: the tokens do not fit, contact the coordinator','COORDINATOR_DOES_NOT_ANSWER'),
  ('the receipt must be the one of the alert that arrived in the inbox for this step. Copy it again from that message and give the same command again','ALERT_RECEIPT_INVALID ALERT_RECEIPT_REUSED'),
@@ -561,6 +563,8 @@ HOW=(
   'SCHEDULE_READBACK'),
  ('the first due time in the file is not the one this sitting recorded when closed-configuration was closed. `status` shows the deadline that follows from it, one hour earlier. Read the variable of '
   'observer on Railway again. If the file is wrong, correct it and give the same command again; if observer really has another value, call the coordinator','FIRST_DUE_INVALID'),
+ ('the first backup is due in more than a day, and until it is less than a day the trigger takes that for a wrong clock and ends with an error. That comes of a sitting by night. Change nothing on Railway, wait until begin_not_before, then give the same '
+  'begin again','FIRST_DUE_MORE_THAN_A_DAY_AHEAD'),
  ('too little time is left before the first backup is due (at least 60 minutes are needed). Do not activate anything. Call the coordinator: this is on the list "How a run can still be lost"',
   'FIRST_DUE_IN_PAST FIRST_DUE_TOO_SOON'),
  # --- git and the merge
