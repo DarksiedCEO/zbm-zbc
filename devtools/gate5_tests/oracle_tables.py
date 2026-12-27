@@ -1947,6 +1947,8 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                            {'tuple': ['ARCHIVE_FULL', 'contact the coordinator of this project']}],
                                           ['RECOVERY_LOCKED',
                                            {'tuple': ['LOCKED', 'contact the coordinator of this project']}]]},
+                    'OWN_VOLUME': {'dict': [['coordinator', 'nothing can be written there: no backup, and no reopening'],
+                                            ['observer', 'nobody can be mailed']]},
                     'FILLS_UP': {'tuple': ['STORAGE', 'START']},
                     'STAGED_EXTRA': {'dict': [['closed-configuration',
                                                {'set': ['backup_first_due_utc_seconds', 'converged_export',

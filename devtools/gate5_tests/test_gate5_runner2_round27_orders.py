@@ -73,6 +73,7 @@ SAYS = {
     ("(module)", "NOT_SETTLED"): "look at the log of the coordinator, and deploy it again", ("(module)", "NOT_HEARD"): "look at the log of the coordinator, and deploy it again",
     ("(module)", "BLOCKED"): "NO_BACKUP_POSSIBLE|it names the reason and one command. The business is open, only the next backup cannot begin",
     ("(module)", "NO_BACKUP"): "BACKUP_FAILED|contact the coordinator of this project", ("(module)", "ARCHIVE_FULL"): "contact the coordinator of this project", ("(module)", "RECOVERY_LOCKED"): "LOCKED|contact the coordinator of this project",
+    ("(module)", "coordinator"): "nothing can be written there: no backup, and no reopening",
     ("line_times", "why"): "it is a time without a zone|it is no time that can be read|other lines of this log have a time",
     ("nothing_by_hand", "the_step_was"): "only that the runner had not begun it|tell the coordinator", ("(module)", "initialised"): "do not give init again|Nothing is begun in it",
     ("(module)", "secret-commit"): "by Redeploy on its row",

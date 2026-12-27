@@ -62,6 +62,7 @@ WHY_NOT = {  # table -> (how many of its entries no case notices, why)
     "sitting_runner.STOP_EXIT": (2, "the exit status of the real `stop`: test_gate5_runner2_round22_state.StopAlwaysWorks"),
     "sitting_runner.DEPLOY_AGAIN": (9, "which refusals name every service at once: test_gate5_runner2_round22_time.OneCommitPerService, test_gate5_runner2_round23b_all"),
     "sitting_runner.LOG_FIELDS": (35, "the keys of each kind of line; without one of them an honest line is refused: test_gate5_runner2_round30_activation, and the lines of the real programs in test_gate5_runner2_round30_real"),
+    "sitting_runner.OWN_VOLUME": (2, "the words of the two mails: test_gate5_runner2_round31_words.TheTroubles.test_the_own_volumes_of_the_two"),
     "sitting_runner.FILLS_UP": (2, "a store and a start that are half full: test_gate5_runner2_round31_words.TheTroubles"),
     "sitting_runner.TROUBLES": (36, "the word and the advice of each trouble by hand: test_gate5_runner2_round31_words.TheTroubles, and the words of the mails: round27_orders"),
     "sitting_runner.LOG_REFUSED": (4, "the line of a program that did not start, whole: test_gate5_runner2_round30_activation.OneOwner"),

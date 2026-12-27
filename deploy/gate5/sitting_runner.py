@@ -3738,6 +3738,7 @@ TROUBLES = {
     'BLOCKED': ('NO_BACKUP_POSSIBLE', 'what the mail says: it names the reason and one command. The business is open, only the next backup cannot begin'),
     'NO_BACKUP': ('BACKUP_FAILED', 'contact the coordinator of this project'), 'ARCHIVE_FULL': ('ARCHIVE_FULL', 'contact the coordinator of this project'),
     'RECOVERY_LOCKED': ('LOCKED', 'contact the coordinator of this project')}
+OWN_VOLUME = {'coordinator': 'nothing can be written there: no backup, and no reopening', 'observer': 'nobody can be mailed'}
 FILLS_UP = ('STORAGE', 'START')  # their level is HALF, URGENT or FULL; at HALF the step may close, and the note names it
 
 def what_it_asks(key):
@@ -3745,15 +3746,17 @@ def what_it_asks(key):
     head, _, rest = key.partition(':')
     if rest.startswith('GOOD_LOCATOR_NOT_KNOWN'):
         return 'LOCATOR', 'keep the volume of the coordinator; contact the coordinator of this project'
+    if head == 'STORAGE' and rest in OWN_VOLUME:  # not a store of a client: round 35 (rt-counterfeit R35-CF4)
+        return 'STORAGE', 'contact the coordinator of this project: the own volume of that service fills up. When it is full, ' + OWN_VOLUME[rest]
     word, advice = TROUBLES.get(head, ('UNKNOWN', 'nobody has judged this word: contact the coordinator of this project'))
     return {'OVERDUE': 'OVERDUE', 'MISSING': 'MISSING_TRIGGER'}.get(rest.rpartition(':')[2], word) if head == 'NO_BACKUP' else word, advice
 
-def observer_troubles(lines):
-    """[what the observer told beside its tests and what may stand], for the note. A trouble whose last word since the last ARMED is not OVER is a refusal with the word and the advice of its mail."""
+def what_stands(lines):
+    """({key: (its line, its level)}, [what was told for information]) since the last ARMED: a trouble stands until its line OVER."""
     stands, noted = {}, []
     for n, x in list(enumerate(lines, 1))[armed_at(lines) + 1:]:
         key, why = x.get('event'), x['reason']
-        if key is None or why == 'ALERT' and type(key) is str and TEST_EVENT.fullmatch(key) is not None:
+        if key is None or why == 'ALERT' and is_a_test(key):
             continue
         key = key if type(key) is str else repr(key)
         if why == 'ALERT' and key.startswith('OPENED_BY_ITSELF:'):  # for information: it has neither line
@@ -3762,6 +3765,14 @@ def observer_troubles(lines):
             stands.pop(key, None)
         elif why == 'TROUBLE' or key not in stands:  # a mail about something of which no line says that it began: it stands
             stands[key] = (n, x.get('level'))
+    return stands, noted
+
+def is_a_test(key):
+    return type(key) is str and TEST_EVENT.fullmatch(key) is not None
+
+def observer_troubles(lines):
+    """[what the observer told beside its tests and what may stand], for the note. A trouble that stands is a refusal with the word and the advice of its mail."""
+    stands, noted = what_stands(lines)
     half = [k for k, (_, level) in stands.items() if level == 'HALF' and k.partition(':')[0] in FILLS_UP]
     bad = [{'line': n, 'it_told': credential_plan.outside(k), 'subject_of_its_mail': what_it_asks(k)[0], 'what_to_do': what_it_asks(k)[1]} for k, (n, _) in stands.items() if k not in half]
     if bad:
@@ -3780,21 +3791,28 @@ def observer_is_armed(lines, due):
     need(for_due == due, 'OBSERVER_ARMED_FOR_ANOTHER_DUE', lambda: [{'armed_for': for_due if is_int(for_due) else None, 'recorded': due}])
 
 def observer_has_told(lines, receipt):
-    """Since the last ARMED a test alert was accepted for both addresses, and so was the last mail of all."""
-    since = lines[armed_at(lines) + 1:]
-    mails = [x for x in since if 'primary' in x]
-    tests = [x for x in mails if type(x['event']) is str and TEST_EVENT.fullmatch(x['event']) is not None]
-    need(tests, 'TEST_ALERT_NOT_ACCEPTED')
-    for alert in (tests[-1], mails[-1]):
-        need((alert['primary'], alert['secondary']) == ('ACCEPTED', 'ACCEPTED'), 'TEST_ALERT_NOT_ACCEPTED',
-             lambda alert=alert: [{'its_last_alert': {k: credential_plan.outside(alert[k]) for k in ('event', 'primary', 'secondary')}}])
+    """Since the last ARMED a test alert was accepted for both addresses, and the observer can still send."""
+    tests = [x for x in lines[armed_at(lines) + 1:] if 'primary' in x and is_a_test(x['event'])]
+    need(tests and taken(tests[-1]), 'TEST_ALERT_NOT_ACCEPTED', lambda: [its_mail(x) for x in tests[-1:]])
     need(type(tests[-1]['provider_message_ids']) is list and receipt in tests[-1]['provider_message_ids'], 'ALERT_RECEIPT_NOT_OF_THE_TEST_ALERT')
     observer_can_tell(lines)
 
+def taken(mail):
+    return (mail['primary'], mail['secondary']) == ('ACCEPTED', 'ACCEPTED')
+
+def its_mail(mail):
+    return {'its_last_alert': {k: credential_plan.outside(mail[k]) for k in ('event', 'primary', 'secondary')}}
+
 def observer_can_tell(lines):
-    """Since the last ARMED its last word on its own mails is a good one, or there was none to say."""
-    last = [x for x in lines[armed_at(lines) + 1:] if 'primary' in x or 'event' not in x][-1:]
+    """Since the last ARMED its last word on its own mails is a good one, or there was none to say. Round 35 (rt-counterfeit R35-CF1): and the provider took its last mail of all for both addresses; of a trouble that stands
+    its own mail was taken since, or a test alert (a new start does not send again what was told within a day)."""
+    since = list(enumerate(lines, 1))[armed_at(lines) + 1:]
+    last = [x for _, x in since if 'primary' in x or 'event' not in x][-1:]
     need(not last or last[0]['reason'] in OBSERVER_LAST_WORDS, 'OBSERVER_CANNOT_TELL', lambda: [{'its_reason': credential_plan.outside(last[0]['reason'])}])
+    mails = [(n, x) for n, x in since if 'primary' in x]
+    need(not mails or taken(mails[-1][1]), 'THE_LAST_MAIL_DID_NOT_REACH_YOU', lambda: [its_mail(mails[-1][1])])
+    waits = [(k, n) for k, (n, _) in what_stands(lines)[0].items() if not any([m >= n and taken(x) and (x['event'] == k or is_a_test(x['event'])) for m, x in mails])]
+    need(not waits, 'THE_LAST_MAIL_DID_NOT_REACH_YOU', lambda: [{'line': n, 'no_mail_was_taken_since_for': credential_plan.outside(k)} for k, n in waits])
 
 def observer_watches(lines, due):
     """Round 34 (rt-counterfeit R34-CF2): at schedule-activation, where no test alert is asked for: armed for the recorded first due, able to send, and no trouble stands. What it told and may stand, for the note."""

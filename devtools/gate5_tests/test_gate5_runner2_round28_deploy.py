@@ -97,11 +97,11 @@ class TheTrigger(Judged):
     def test_the_honest_file_passes_and_the_deployment_is_recorded(self):
         no, (note, facts), _ = self.row(lambda row, ev, run: None)
         ev = self.at(SCHEDULE, "schedule")[0]
-        row, log = ev["trigger_runs"], ev["supervisor_logs"]["coordinator"]
+        row, logs = ev["trigger_runs"], ev["supervisor_logs"]
         self.assertIsNone(no)
         self.assertIn("deployed after that readback", note)
         self.assertEqual(facts["ids"], {"deployment": {"backup-trigger": [row["deployment_id"], row["deployment_created_at"]],
-                                                         "coordinator": [log["deployment_id"], log["deployment_created_at"]]}})
+                                                         **{n: [logs[n]["deployment_id"], logs[n]["deployment_created_at"]] for n in ("coordinator", "observer")}}})  # both logs since round 34
 
     def test_the_crashed_one_or_one_of_before_the_readback(self):
         def crashed(row, ev, run):

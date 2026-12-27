@@ -48,6 +48,15 @@ def observer(reason):
     return "ZBM_BACKUP " + json.dumps({"reason": reason, "who": "observer"}, sort_keys=True)
 
 
+def told(event):
+    """A mail that the provider took for both addresses."""
+    return "ZBM_BACKUP " + json.dumps({"event": event, "primary": "ACCEPTED", "provider_message_ids": ["a", "b"], "reason": "ALERT", "secondary": "ACCEPTED", "who": "observer"}, sort_keys=True)
+
+
+def over(event):
+    return "ZBM_BACKUP " + json.dumps({"event": event, "reason": "OVER", "who": "observer"}, sort_keys=True)
+
+
 class Base(seven.Base):
     def opened(self, step):
         self.up_to(step)

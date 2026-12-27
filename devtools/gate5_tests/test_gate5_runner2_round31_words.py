@@ -221,12 +221,15 @@ class EveryPart(unittest.TestCase):
             self.assertEqual(self.refused(armed_and_told, lines, 5, receipt), code, lines)
         trouble, second = {**alert, "event": "STORAGE:legal", "provider_message_ids": ["x"]}, {**alert, "event": "test-0002", "provider_message_ids": ["y"]}
         for lines, code in (  # another mail may follow the test, if it was accepted; the last test counts, not the first
-                ([armed, alert, trouble], None), ([armed, alert, {**trouble, "primary": "FAILED"}], FAILED), ([armed, {**alert, "primary": "FAILED"}, trouble], FAILED), ([armed, trouble], FAILED),
+                ([armed, alert, trouble], None), *[([armed, alert, {**trouble, side: word}], "THE_LAST_MAIL_DID_NOT_REACH_YOU") for side in ("primary", "secondary") for word in ("FAILED", "UNKNOWN", "PENDING", None)], ([armed, alert, {**trouble, "primary": "FAILED"}, second], "ALERT_RECEIPT_NOT_OF_THE_TEST_ALERT"), ([armed, {**trouble, "primary": "FAILED"}, alert], None), ([armed, {**alert, "primary": "FAILED"}, trouble], FAILED), ([armed, trouble], FAILED),
                 ([armed, second, alert], None), ([armed, alert, {**alert, "provider_message_ids": receipt}], "ALERT_RECEIPT_NOT_OF_THE_TEST_ALERT"), ([armed, alert, second], "ALERT_RECEIPT_NOT_OF_THE_TEST_ALERT"), ([armed, second, alert, told("ALERTS_REFUSED_UNEXPECTED"), {"event": "NOT_HEARD", "reason": "OVER", "who": "observer"}], "OBSERVER_CANNOT_TELL")):
             if code is None:
                 self.assertIsNone(armed_and_told(lines, 5, receipt), lines)
             else:
                 self.assertEqual(self.refused(armed_and_told, lines, 5, receipt), code, lines)
+        with self.assertRaises(sr.Refused) as e:
+            armed_and_told([armed, alert, {**trouble, "primary": "FAILED"}], 5, receipt)
+        self.assertEqual(e.exception.more, [{"its_last_alert": {"event": '"STORAGE:legal":NOT_OUR_WORDS', "primary": '"FAILED":NOT_OUR_WORDS', "secondary": '"ACCEPTED":NOT_OUR_WORDS'}}])  # that one, not the first
         for reason in ("SENDS_AGAIN", "ALERTS_REFUSED_UNEXPECTED"):
             with self.assertRaises(sr.Refused) as e:
                 armed_and_told([armed, alert, told(reason)], 5, receipt)
@@ -495,6 +498,12 @@ def say():
             told["a store is damaged, and the observer was deployed again"] = [[], self.the_observer(lambda: w.observer.dispatch("/submit", {"action": "test-alert", "number": 14})), None]
             told["the damage is repaired"] = [[], self.the_observer(lambda: self.repaired(w)), None]
             told["levels"] = [[], self.levels(), None]
+            self.answer = "failed"  # rt-counterfeit R35-CF1: the coordinator's own volume is more than half full
+            (w.c.root / "leftovers").mkdir(exist_ok=True)
+            (w.c.root / "leftovers" / "x").write_bytes(b"x" * 4400000)
+            told["half full, and the provider refuses"] = [[], self.the_observer(lambda: (setattr(self, "now", self.now + 3700), self.look.look())), None]
+            self.answer = "accepted"
+            (w.c.root / "leftovers" / "x").unlink()
             w.b2 = None
             told["no backup"] = [[], self.told(lambda: self.go(5 * 86400 + 3600)), None]
     for one in (Coordinator, Observer):
@@ -606,7 +615,10 @@ class TheTroubles(act.Base):
         self.assertEqual([x["subject_of_its_mail"] for x in self.more], ["STORAGE", "START AT RISK"])  # every one is named
         self.assertEqual([x["line"] for x in self.more], [4, 5])
         ev = self.opened(CONTROL)
-        self.assertIsNone(self.close(CONTROL, act.more_lines(ev, "observer", *real_lines()["levels"][1][:1])))
+        half, mail = real_lines()["levels"][1][:1], act.told("STORAGE:finance")
+        self.each(CONTROL, [("no mail about it yet", act.more_lines(ev, "observer", *half), "THE_LAST_MAIL_DID_NOT_REACH_YOU")])
+        self.assertEqual(self.told, [{"line": 3, "no_mail_was_taken_since_for": '"STORAGE:finance":NOT_OUR_WORDS'}])
+        self.assertIsNone(self.close(CONTROL, act.more_lines(ev, "observer", *half, mail)))
         self.assertIn("LOOK, the observer also told: STORAGE:finance (half full). What each asks of you stands in its mail", self.chain()[-1]["note"])
 
     def test_the_note_says_when_no_line_had_a_time(self):
@@ -632,8 +644,12 @@ class TheTroubles(act.Base):
                 ("a store is damaged", "DAMAGED"), ("a store is damaged, and the observer was deployed again", "DAMAGED"), ("nobody reports", "NOT_HEARD"), ("a service was killed", "LOCKED"))] + [
             ("armed for another due", act.only(ev, "observer", [armed.replace('"expected_due": ', '"expected_due": 1')]), "OBSERVER_ARMED_FOR_ANOTHER_DUE"),
             ("it cannot send", act.more_lines(ev, "observer", act.observer("ALERTS_REFUSED_UNEXPECTED")), "OBSERVER_CANNOT_TELL"),
-            ("not its log", act.more_lines(ev, "observer", act.observer("SENDS_AGAIN")), "OBSERVER_CANNOT_TELL")])
-        good = act.more_lines(ev, "observer", *told["mail accepted"][1], *told["a store is damaged"][1], *told["the damage is repaired"][1], *told["levels"][1][:1])
+            ("not its log", act.more_lines(ev, "observer", act.observer("SENDS_AGAIN")), "OBSERVER_CANNOT_TELL"),
+            *[(how, act.more_lines(ev, "observer", *told[how][1]), "THE_LAST_MAIL_DID_NOT_REACH_YOU") for how in ("mail failed", "mail unknown", "half full, and the provider refuses")],
+            ("half full, and no mail yet", act.more_lines(ev, "observer", *told["levels"][1][:1]), "THE_LAST_MAIL_DID_NOT_REACH_YOU"),
+            ("half full, and only another mail", act.more_lines(ev, "observer", *told["levels"][1][:1], act.told("NOT_HEARD:x"), act.over("NOT_HEARD:x")), "THE_LAST_MAIL_DID_NOT_REACH_YOU")])
+        self.assertEqual([json.loads(x.split(" ", 1)[1]).get("primary") for x in told["half full, and the provider refuses"][1]], [None, "FAILED"])
+        good = act.more_lines(ev, "observer", *told["mail accepted"][1], *told["a store is damaged"][1], *told["the damage is repaired"][1], *told["levels"][1][:1], act.told("test-0015"))  # a test alert shows as well that the mails go out
         self.assertIsNone(self.close(SCHEDULE, good))
         note = self.chain()[-1]["note"]
         self.assertIn("that of the observer tells no trouble that stands", note)
@@ -647,6 +663,16 @@ class TheTroubles(act.Base):
             self.assertIsNotNone(sr.credential_plan.how_of(str(e)))
             self.more = e.more
             return str(e)
+
+    def test_the_own_volumes_of_the_two(self):
+        """Round 35 (rt-counterfeit R35-CF4): no store of a client; the words of their mail."""
+        program = (COLD / "schedule_state.py").read_text()
+        for name, words in (("coordinator", "nothing can be written there: no backup, and no reopening"), ("observer", "nobody can be mailed")):
+            self.assertIn("When it is full " + words, program)
+            self.assertEqual(self.judged({"event": "STORAGE:" + name, "level": "URGENT", "reason": "TROUBLE"}), "THE_OBSERVER_TOLD_A_TROUBLE:STORAGE")
+            self.assertEqual(self.more[0]["what_to_do"], "contact the coordinator of this project: the own volume of that service fills up. When it is full, " + words)
+        self.judged({"event": "STORAGE:legal", "level": "URGENT", "reason": "TROUBLE"})
+        self.assertIn("no client before the storage release", self.more[0]["what_to_do"])
 
     def test_the_same_word_twice_and_a_long_one(self):
         day = {"event": "OPENED_BY_ITSELF:20815", "reason": "ALERT"}
@@ -667,7 +693,7 @@ class TheTroubles(act.Base):
                 ("APPLICATION_SAYS_ITS_STORE_IS_DAMAGED:ledger", "DAMAGED"), ("APPLICATION_DOES_NOT_ANSWER:seo", "NO_ANSWER"), ("STORAGE_NOT_MEASURED:legal", "STORAGE"), ("STORAGE:finance", "STORAGE"), ("STORAGE:coordinator", "STORAGE"), ("STORAGE:observer", "STORAGE"), ("START:ledger", "START_AT_RISK"),
                 ("SHUT:OWNER_WAS_NOT_LEFT_IN_ORDER:legal", "LOCKED"), ("SHUT:GOOD_LOCATOR_NOT_KNOWN:all", "LOCATOR"), ("NOT_SETTLED:WAITS_FOR_AN_OWNER", "NOT_SETTLED"), ("NOT_HEARD", "NOT_HEARD"), ("BLOCKED", "NO_BACKUP_POSSIBLE"),
                 ("NO_BACKUP:1798542000:MISSING", "MISSING_TRIGGER"), ("NO_BACKUP:1798542000:OVERDUE", "OVERDUE"), ("NO_BACKUP:1798542000:FAILED", "BACKUP_FAILED"), ("ARCHIVE_FULL:legal", "ARCHIVE_FULL"), ("RECOVERY_LOCKED", "LOCKED"),
-                ("A_WORD_OF_TOMORROW:legal", "UNKNOWN"), ("A_WORD_OF_TOMORROW:MISSING", "UNKNOWN"), ("", "UNKNOWN"), (7, "UNKNOWN"), ("test-0001", "UNKNOWN")):
+                ("A_WORD_OF_TOMORROW:legal", "UNKNOWN"), ("A_WORD_OF_TOMORROW:MISSING", "UNKNOWN"), ("A_WORD_OF_TOMORROW:observer", "UNKNOWN"), ("", "UNKNOWN"), (7, "UNKNOWN"), ("test-0001", "UNKNOWN")):
             begins, ends, mail = {"event": key, "level": None, "reason": "TROUBLE"}, {"event": key, "reason": "OVER"}, {"event": key, "primary": "ACCEPTED", "reason": "ALERT"}
             other = {"event": "ANOTHER:legal", "reason": "OVER"}
             for lines in ([begins], [begins, mail], [begins, ends, begins], [begins, other], *([[mail]] if key != "test-0001" else [])):
