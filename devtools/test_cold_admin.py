@@ -45,7 +45,7 @@ class Config(unittest.TestCase):
   """Before a first backup the due may be any day; afterwards a due more than a day ahead means that a clock is or was wrong."""
   from unittest.mock import patch,Mock
   import admin_entrypoint
-  for due,current,blocked,ends in ((100+10*86400,None,None,0),(100+10*86400,{'due':1},None,3),(100+86400,{'due':1},None,0),(100+3600,{'due':1},'A_BACKUP_FAILED_AND_BLOCKS_ALL_OTHERS',3),(100+10*86400,None,'A_BACKUP_FAILED_AND_BLOCKS_ALL_OTHERS',3)):
+  for due,current,blocked,ends in ((100+10*86400,None,None,0),(100+10*86400,{'due':1},None,3),(100+86400,{'due':1},None,0),(100+3600,{'due':1},'A_BACKUP_FAILED_AND_BLOCKS_ALL_OTHERS',3),(100+10*86400,None,'A_BACKUP_FAILED_AND_BLOCKS_ALL_OTHERS',3),(100+10*86400,None,'THE_DUE_IS_TOO_FAR_AHEAD',3)):
    client=Mock();client.call.return_value={'observer':{'monitoring':{'expected_due':due},'current':current},'blocked':blocked}
    with self.subTest(due=due,current=current,blocked=blocked),patch('owner_wire.Client',return_value=client),patch.object(admin_entrypoint,'time',Mock(time=lambda:100,monotonic=lambda:0.0)):
     self.assertEqual(admin_entrypoint.main(env,['trigger']),ends);client.call.assert_called_once()

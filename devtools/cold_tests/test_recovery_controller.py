@@ -33,6 +33,7 @@ class SequenceTests(unittest.TestCase):
     def discover(self):order.append('discover')
     def command(self,m,a):order.append(a+':'+m)
     def update(self,**kw):order.append('durable-proof')
+    def bind_relays(self):order.append('relays')
     def finish_recovery_bootstrap(self):order.append('bootstrap-retained')
     def publish(self):order.append('publish')
    value={'schema':'fixed-application-recovery-v1','restore':{},'coordination_token':'a'*64,'stripe_key':'_'.join(('sk','test','disposable')),'scope':{k:k+'_test' for k in ('account','invoice','client','session','payment_intent','acceptance','tenant','audit')}};value['scope']['mode']='TEST'

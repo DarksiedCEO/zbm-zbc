@@ -15,6 +15,9 @@ from restore_transport import credentials
 
 VOLUME=Path('/volume')
 
+def seconds(member):
+ """What the restore of one service may take."""
+ return b.allowed(6,33,3*limits(member)['repository'])
 def _privileged():
  if os.geteuid()!=0:raise b.Refused('RESTORE_UID')
 
@@ -60,31 +63,32 @@ def restore_member(member,password,credential,locator,*,volume_root=None):
   # No previous owner or recovery evidence may be adopted or overwritten.
   if set(p.name for p in control.iterdir())!={'owner-state.lock'}:raise b.Refused('FRESH_CONTROL')
   b.verify_binary();scratch.mkdir(mode=0o700);made_scratch=True
-  budget=Budget.start(seconds=120,commands=64,output_bytes=output_bytes(member))
+  budget=Budget.start(seconds=seconds(member),commands=6,output_bytes=output_bytes(member))
   env={'PATH':'/usr/bin:/bin','HOME':str(scratch),'TMPDIR':str(scratch),'RESTIC_PASSWORD':password,'AWS_ACCESS_KEY_ID':credential['key_id'],'AWS_SECRET_ACCESS_KEY':credential['application_key'],'AWS_DEFAULT_REGION':'us-west-004','RESTIC_RETRY_LOCK':'0s'}
   def command(which,*args):
    repo=locator['repository'] if which=='catalog' else b.BASE+locator['set_id']+'/'+member
    b.operational_command(repo,args)
-   cap=b.MIB if which=='catalog' else limits(member)['source']
+   cap=b.MIB if which=='catalog' else b.archive_bytes(limits(member)['source'])
    return run_fixed([str(b.BINARY),'--no-cache','--no-lock','-r',repo,*args],env=env,cwd=scratch,budget=budget,output_limit=cap)
   command('catalog','check','--read-data');tree(command('catalog','ls','--json',locator['snapshot']),{'/catalog.json'})
   cat=b.decode(command('catalog','dump',locator['snapshot'],'/catalog.json'));run=validate_catalog(locator,cat)
   receipt=cat['members'][member];snap=receipt['snapshot'];command(member,'check','--read-data')
-  manifest=validate_manifest(b.decode(command(member,'dump',snap,'/manifest.json')),receipt)
+  files=b.contents(command(member,*b.ALL,snap,'/'));manifest=validate_manifest(b.decode(files.get('manifest.json',b'')),receipt)
   tree(command(member,'ls','--json',snap),{'/manifest.json'}|{'/'+n for n in manifest['files']})
   names=set(manifest['files']);dirs={Path('.')}
+  if set(files)!=names|{'manifest.json'}:raise b.Refused('ARCHIVE_COVERAGE')
   for name in names:
    parents=set(Path(name).parents)
    if any(str(p) in names for p in parents):raise b.Refused('FILE_DIRECTORY_ALIAS')
    dirs.update(parents)
   # Bound directory growth too, not just file count and bytes.
-  if len(dirs)+len(names)>128 or len(names)>budget.commands_left:raise b.Refused('RESTORE_ENTRY_BOUND')
+  if len(dirs)+len(names)>128:raise b.Refused('RESTORE_ENTRY_BOUND')
   amount=sum(v['bytes'] for v in manifest['files'].values())
   fs=os.statvfs(target)
   if fs.f_bavail*fs.f_frsize<amount+b.MIB or fs.f_favail<len(dirs)+len(names)+16:raise b.Refused('DESTINATION_HEADROOM')
   data={}
   for name,meta in manifest['files'].items():
-   raw=command(member,'dump',snap,'/'+name)
+   raw=files[name]
    if len(raw)!=meta['bytes'] or hashlib.sha256(raw).hexdigest()!=meta['sha256']:raise b.Refused('CONTENT_MISMATCH')
    data[name]=raw
   # Revalidate destination identity and headroom after remote I/O, before intent.

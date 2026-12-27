@@ -5,7 +5,7 @@ left in order, and no backup is known to the observer as under way; the reopenin
 At most three times an hour: then the gate is shut and stays so until a person has reopened, however long that takes. How it stands goes to the
 observer at every change and every minute, and the observer tells a person (standing.py, telling.py)."""
 import time
-from owner_wire import Refused,MEMBERS,decode
+from owner_wire import Refused,MEMBERS,decode,cause
 from metadata_retirement import read,save
 from supervisor_log import word
 from leftover import aside,marked
@@ -22,12 +22,13 @@ HELPS={ # words that no command ends
  'MEMBER_SERVICE_TOKEN_MISSING':'set the missing service token of %(who)s in Railway, deploy %(who)s again, then repair reopen',
  'OWNER_CAPACITY_POLICY_MISMATCH':'give %(who)s the same BACKUP_CAPACITY_POLICY as the coordinator and deploy it again',
  'THE_DUE_IS_TOO_FAR_AHEAD':'contact the coordinator of this project first. BACKUP_FIRST_DUE_UTC_SECONDS of the observer or a clock is wrong',
+ 'THE_COORDINATOR_HAS_NO_ROOM_FOR_A_BACKUP_AND_ITS_WAY_BACK':'contact the coordinator of this project first. The volume of the coordinator is nearly full, and give no other command before',
  'THE_COORDINATOR_CANNOT_WRITE':'contact the coordinator of this project first. The volume of the coordinator is full or broken'}
 EVERY=5;HOUR=3600;MOST=3;PATIENCE=900
 class SelfOpen:
  def __init__(self,c,now=time.time,opens=True):
   self.opens=opens # False: the recovery role looks and tells, and a person opens
-  self.condition=Condition(c);self.states={};self.notices=[];self.late=None;self.c=c;self.now=now;self.path=c.root/'self-open.json';self.said=None;self.seen=None;self.missing=None;self.about=None;self.standing=Standing(c.observer)
+  self.condition=Condition(c);self.states={};self.notices=[];self.late=None;self.c=c;self.now=now;self.path=c.root/'self-open.json';self.said=None;self.seen=None;self.missing=None;self.about=None;self.cause={};self.standing=Standing(c.observer)
  def number(self):return (before(self.c) or {}).get('number',0)
  def record(self):
   """opened: when. shut: after which reopening it was too often. counted, days: how often it opened by itself, day by day."""
@@ -53,13 +54,16 @@ class SelfOpen:
   if result!='BUSY':
    # The last line of the log says how it stands, whoever wrote the one before.
    says='FOUND_OPEN' if result=='FINE' else result
-   if result not in ('SETTLES','REOPENS') and self.c.last_word!=says and not (result=='FINE' and self.c.last_word=='OPENED'):
-    self.c.tell(says,self.about if self.about in MEMBERS else None,**({'command':command(self.c.doc)} if to_end(self.c.doc) else {}))
+   names=(','.join(self.doubt()) if result.startswith('STAYS_SHUT_') else '') or self.about # all of them, and the line is written anew when they change
+   if result=='FINE' or not names or not set(names.split(','))<=set(MEMBERS):names=None
+   if result not in ('SETTLES','REOPENS') and (self.c.last_word,self.c.last_about)!=(says,names) and not (result=='FINE' and self.c.last_word in ('OPENED','FOUND_OPEN')):
+    self.c.tell(says,names,**(self.cause if result!='FINE' else {}),**({'command':command(self.c.doc)} if to_end(self.c.doc) else {}))
    try:self.condition.measure(int(self.now()));self.notices=self.condition.notices(self.states,int(self.now()))
    except Exception:pass # it decides nothing
   try:self.report(result)
   except (Refused,OSError,ValueError):pass # asked again at the next look; the observer notices a silence
   return result
+ def doubt(self):return [m for m in MEMBERS if m in self.states and self.states[m].get('in_doubt',True)]
  def all_open(self):
   return self.c.front.opened and len(self.states)==len(MEMBERS) and all(v.get('phase')=='OPEN' and not v.get('in_doubt',True) for v in self.states.values())
  def count(self):
@@ -74,7 +78,7 @@ class SelfOpen:
   if result=='FINE':kind='fine'
   broke=(before(c) or {}).get('broke') if reason=='REARM_NOT_DONE' else None
   if broke:member,reason=broke['member'],broke['reason']
-  doubt=[m for m,v in self.states.items() if v.get('in_doubt',True)]
+  doubt=self.doubt()
   if kind=='shut' and doubt:member=','.join(doubt) # every one of them has to be deployed again, and they are named at once
   if kind=='fine' and missing(c.root,c.doc):kind='shut';reason='GOOD_LOCATOR_NOT_KNOWN';member=None
   if reason.startswith('THE_LEDGER_IS_TOO_LARGE'):ends=['contact the coordinator of this project first, and deploy no service until then']
@@ -103,10 +107,10 @@ class SelfOpen:
   except (Refused,OSError,ValueError,KeyError,TypeError):pass # asked again
   return None
  def judge(self):
-  c=self.c;self.about=None;self.states=states={};seen=c.doc
+  c=self.c;self.about=None;self.cause={};self.states=states={};seen=c.doc
   for m in MEMBERS:
    try:states[m]=c.clients[m].call('/status',{'member':m,'boot':'discover'})
-   except Refused:pass
+   except Refused as exc:self.cause=cause(exc)
   if len(states)<len(MEMBERS):
    self.about=','.join(m for m in MEMBERS if m not in states);self.seen=None;self.missing=self.now() if self.missing is None else self.missing
    return 'STAYS_SHUT_OWNER_DOES_NOT_ANSWER' if self.now()-self.missing>PATIENCE else 'WAITS_FOR_AN_OWNER'

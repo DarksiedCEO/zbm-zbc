@@ -157,11 +157,11 @@ TABLE = (
     (nobody_answers, ("LOCKED", "finance stays shut", "OWNER_DOES_NOT_ANSWER", "deploy finance again"), True, True, 900),
     (restarts_without_end, ("NOT_SETTLED",), True, True, 900),
     (busy_and_shut, ("NOT_SETTLED", "BUSY", "none of the five"), True, True, 1800),
-    (a_backup_that_hangs, ("NOT_SETTLED", "BUSY"), True, False, 10800),
+    (a_backup_that_hangs, ("NOT_SETTLED", "BUSY"), True, False, 4 * 3600),
     (killed, ("NOT_HEARD", "Nobody knows"), False, False, 900),
     (a_failed_backup, ("no ", "what to do: repair end-backup cold-", ", then repair reopen"), True, True, 0),
     (lambda s: None, ("MISSING_TRIGGER", "no complete backup for the due of"), True, False, 7200 + 900),
-    (a_backup_that_hangs, ("OVERDUE", "has not ended"), True, False, 7200 + 900),
+    (a_backup_that_hangs, ("OVERDUE", "has not ended"), True, False, 7200 + 4 * 3600),
     (archive_full, ("ARCHIVE_FULL", "legal"), True, False, 0),
     (the_locator_is_lost, ("LOCATOR", "The business is open"), True, False, 0),
 )

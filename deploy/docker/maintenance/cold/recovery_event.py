@@ -4,7 +4,7 @@ Installer is trusted supervisor configuration, never an application-facing API.
 No signature generation, auth bypass, public opening or durable retry authority.
 """
 import base64,hashlib,json,re,threading,http.client,socket,time
-from owner_wire import Refused,canonical
+from owner_wire import Refused,canonical,again
 MAX=256*1024
 class RecoveryEvents:
  def __init__(self,owner,*,set_id,account,inventory):
@@ -47,17 +47,19 @@ class RecoveryEvents:
     return self.results.get(eid,{'state':'ABSENT'})
    if phase=='begin':
     if set(body)!=common|{'bytes','sha256','signature'} or type(body['bytes'])is not int or not 1<=body['bytes']<=MAX or not re.fullmatch('[0-9a-f]{64}',str(body['sha256'])) or type(body['signature'])is not str or not 1<=len(body['signature'])<=1024 or any(ord(c)<32 or ord(c)>126 for c in body['signature']):raise Refused('signed framing')
+    p=self.pending
+    if p is not None and p['event_id']==eid and all(p[a]==body[b] for a,b in (('size','bytes'),('sha256','sha256'),('signature','signature'))):return {'state':'RECEIVING'} # its answer was lost
     if eid in self.results:raise Refused('existing attempt; status only')
     if self.pending is not None:raise Refused('one pending delivery')
     self.pending={'event_id':eid,'size':body['bytes'],'sha256':body['sha256'],'signature':body['signature'],'raw':bytearray(),'deadline':time.monotonic()+30};self.results[eid]={'state':'RECEIVING'};return {'state':'RECEIVING'}
    p=self.pending
-   if p is None or p['event_id']!=eid or time.monotonic()>p['deadline']:
-    if p is not None:self.results[p['event_id']]={'state':'UNKNOWN'};self.pending=None
-    raise Refused('delivery absent/expired')
+   if p is None or p['event_id']!=eid:raise Refused('delivery absent/expired') # a late part of an earlier one leaves this one alone
+   if time.monotonic()>p['deadline']:self.results[eid]={'state':'UNKNOWN'};self.pending=None;raise Refused('delivery absent/expired')
    if phase=='chunk':
-    if set(body)!=common|{'offset','chunk'} or type(body['offset'])is not int or body['offset']!=len(p['raw']) or type(body['chunk'])is not str or len(body['chunk'])>2048:raise Refused('chunk context')
+    if set(body)!=common|{'offset','chunk'} or type(body['offset'])is not int or not 0<=body['offset']<=len(p['raw']) or type(body['chunk'])is not str or len(body['chunk'])>2048:raise Refused('chunk context')
     raw=base64.b64decode(body['chunk'],validate=True)
-    if not raw or len(raw)>1536 or len(p['raw'])+len(raw)>p['size']:raise Refused('chunk bound')
+    if raw and p['raw'][body['offset']:body['offset']+len(raw)]==raw:return {'state':'RECEIVING','bytes':len(p['raw'])} # it has it
+    if not raw or body['offset']!=len(p['raw']) or len(raw)>1536 or len(p['raw'])+len(raw)>p['size']:raise Refused('chunk bound')
     p['raw'].extend(raw);return {'state':'RECEIVING','bytes':len(p['raw'])}
    if phase!='commit' or set(body)!=common:raise Refused('fixed phase')
    raw=bytes(p['raw'])
@@ -85,15 +87,17 @@ def submit_signed(client,context,raw,signature):
  """Trusted command receives ORIGINAL provider body+signature, never synthesizes it."""
  if type(raw)is not bytes or not 1<=len(raw)<=MAX:raise Refused('signed input bound')
  base=dict(context,action='recovery-event')
- client.call('/submit',dict(base,phase='begin',bytes=len(raw),sha256=hashlib.sha256(raw).hexdigest(),signature=signature))
+ again(lambda:client.call('/submit',dict(base,phase='begin',bytes=len(raw),sha256=hashlib.sha256(raw).hexdigest(),signature=signature)))
  for offset in range(0,len(raw),1536):
-  client.call('/submit',dict(base,phase='chunk',offset=offset,chunk=base64.b64encode(raw[offset:offset+1536]).decode()))
- try:client.call('/submit',dict(base,phase='commit'))
- except Refused:pass # only exact same event status; never repeat the effect
- end=time.monotonic()+25
+  again(lambda:client.call('/submit',dict(base,phase='chunk',offset=offset,chunk=base64.b64encode(raw[offset:offset+1536]).decode())))
+ def commit():
+  try:client.call('/submit',dict(base,phase='commit'))
+  except Refused:pass # the status says it
+ commit();end=time.monotonic()+25
  while time.monotonic()<end:
-  result=client.call('/status',dict(base,phase='status'))
+  result=again(lambda:client.call('/status',dict(base,phase='status')))
   if result['state']=='DONE':return result
-  if result['state']!='PENDING':raise Refused('signed delivery unresolved')
+  if result['state']=='RECEIVING':commit() # it never came. The effect follows the first commit that comes, and only that one
+  elif result['state']!='PENDING':raise Refused('signed delivery unresolved')
   time.sleep(.1)
  raise Refused('signed delivery deadline')

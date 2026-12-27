@@ -44,26 +44,25 @@ def restore(password,token,locator,expected=None,*,_b2_credentials=None):
   if p.is_symlink() or not p.is_dir() or any(p.iterdir()):raise b.Refused('FRESH_TARGET')
  # Locator validation before any remote request.
  if type(locator)is not dict or not b.hexid(locator.get('snapshot')) or not isinstance(locator.get('set_id'),str) or not re.fullmatch('cold-[0-9a-f]{32}',locator['set_id']) or locator.get('repository')!=CATBASE+locator['set_id']:raise b.Refused('LOCATOR_BINDING')
- b.verify_binary();budget=Budget.start(seconds=120,commands=64,output_bytes=output_bytes())
+ b.verify_binary();budget=Budget.start(seconds=sum(b.allowed(3,33,limits(m)['repository']) for m in b.MEMBERS)+b.allowed(3,1,0),commands=18,output_bytes=output_bytes())
  env={'PATH':'/usr/bin:/bin','HOME':str(scratch),'TMPDIR':str(scratch),'RESTIC_PASSWORD':password,'AWS_ACCESS_KEY_ID':_b2_credentials['key_id'],'AWS_SECRET_ACCESS_KEY':_b2_credentials['application_key'],'AWS_DEFAULT_REGION':'us-west-004','RESTIC_RETRY_LOCK':'0s'}
  def command(member,*args):
   if member not in (*b.MEMBERS,'catalog') or args[0] not in ('check','ls','dump'):raise b.Refused('READ_ONLY_COMMAND')
   repo=(CATBASE+locator['set_id']) if member=='catalog' else b.BASE+locator['set_id']+'/'+member
-  cap=limits(member)['source'] if member!='catalog' else b.MIB
+  cap=b.archive_bytes(limits(member)['source']) if member!='catalog' else b.MIB
   return run_fixed([str(b.BINARY),'--no-cache','--no-lock','-r',repo,*args],env=env,cwd=scratch,budget=budget,output_limit=cap)
  command('catalog','check','--read-data');tree(command('catalog','ls','--json',locator['snapshot']),{'/catalog.json'})
  cat=b.decode(command('catalog','dump',locator['snapshot'],'/catalog.json'));run=validate_catalog(locator,cat)
- manifests={};data={}
+ manifests={};data={};files={}
  for m in b.MEMBERS:
   receipt=cat['members'][m];snap=receipt['snapshot'];command(m,'check','--read-data')
-  manifest=validate_manifest(b.decode(command(m,'dump',snap,'/manifest.json')),receipt)
+  files[m]=b.contents(command(m,*b.ALL,snap,'/'));manifest=validate_manifest(b.decode(files[m].get('manifest.json',b'')),receipt)
+  if set(files[m])!=set(manifest['files'])|{'manifest.json'}:raise b.Refused('ARCHIVE_COVERAGE')
   tree(command(m,'ls','--json',snap),{'/'+n for n in manifest['files']}|{'/manifest.json'});manifests[m]=manifest
- count=sum(len(x['files']) for x in manifests.values())
- if count>budget.commands_left:raise b.Refused('RESTORE_COMMAND_BOUND')
  for m in b.MEMBERS:
   data[m]={}
   for name,meta in manifests[m]['files'].items():
-   raw=command(m,'dump',cat['members'][m]['snapshot'],'/'+name)
+   raw=files[m][name]
    if len(raw)!=meta['bytes'] or hashlib.sha256(raw).hexdigest()!=meta['sha256']:raise b.Refused('CONTENT_MISMATCH')
    data[m][name]=raw
  # Advisory free-space/inode refusal before writes; exclusive empty mounts still

@@ -284,6 +284,7 @@ COPIES = {
     # evidence: the parts of an object whose closed schema was checked just before, each handed to the check of that part
     "while_staged": 1, "way_back": 2, "stop_without_the_records": 3, "left_the_question": 1, "whose_stop": 2, "sitting1_is_stopped": 1, "_stop": 2, "need_the_latch": 1, "what_now": 1, "may_begin_until": 1, "not_begun_elsewhere": 1, "_close_locked": 2, "about_the_commit_time": 1, "clock_not_before": 1, "Command.how_it_stands": 4,  # what is printed
     "write_doubt": 2, "unknown_row": 1, "guard_in_form": 3, "guard_fatal_first": 1, "unjudged": 1, "clock_was_ahead": 2, "newer_than_doubts": 1, "railway_version": 1, "nothing_by_hand": 1,  # a doubt file and lines of a refusal: the guard itself is not changed
+    "supervisor_lines": 1,  # a line without its free text (cause), before its keys are judged
     "coordinator_is_open": 1,  # one line of a refusal
     "onetime_not_lost": 1,  # the claims of one run, less those its prepared bytes account for
     "stop_sighted": 1,  # the names of markers, each once

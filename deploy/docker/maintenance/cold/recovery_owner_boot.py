@@ -29,7 +29,9 @@ class RestoreBoot:
    locator=body['locator'];selection({'locator':locator,'cutoff_utc':'1970-01-01T00:00:00Z'})
    identity='restore-'+hashlib.sha256(canonical({'member':self.member,'locator':locator})).hexdigest()
    if body['operation']!=identity:raise Refused('restore operation binding')
-   if self.record is not None:raise Refused('existing attempt status only')
+   if self.record is not None:
+    if identity!=self.identity:raise Refused('existing attempt status only')
+    return dict(self.record) # one attempt; the same order once more only hears how far it is
    self.identity=identity;self.record={'state':'PENDING','operation':identity}
    def work():
     try:

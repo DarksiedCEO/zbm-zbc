@@ -1,10 +1,12 @@
 """Durable run-level cold sequence over authenticated owner APIs only."""
 import os,re,time,secrets,copy,threading,fcntl
 from pathlib import Path
-from owner_wire import Server,Client,canonical,decode,Refused,MEMBERS
+from owner_wire import Server,Client,canonical,decode,Refused,MEMBERS,LOST,ACTIVE,lost,again
 from cold_front import Front
 from coordinator_repair import exclusive
 from capacity_policy import configured,fingerprint
+from backup_room import COPY
+import b2_adapter as b2
 from supervisor_log import say,word
 from leftover import publish,mark,marked,settled,sweep
 from last_good import keep,find
@@ -26,7 +28,7 @@ class Coordinator:
    retained=decode(self.path.read_bytes())
    if not isinstance(retained,dict) or retained.get('schema')!=1:raise Refused('retained coordinator schema')
   self.clients={m:Client(m,m+'.railway.internal',27002,token) for m in MEMBERS}
-  self.starting_over=False;self.about=None;self.doc=None;self.last_word=None
+  self.starting_over=False;self.waits_for=None;self.about=None;self.doc=None;self.last_word=self.last_about=None
   if retained is None:self.new_run(run_id)
   else:self.doc=retained;find(self.root,retained)
   from catalog import Catalog
@@ -53,7 +55,7 @@ class Coordinator:
    run,m,action,i=op.rsplit(':',3)
    if run==self.doc['run']:counts[(m,action)]=max(counts.get((m,action),0),int(i))
   return counts
- def tell(self,reason,member=None,**more):self.last_word=reason;say('coordinator',phase=self.doc['phase'],open=self.front.opened,run=self.doc['run'],member=member,reason=reason,**more)
+ def tell(self,reason,member=None,**more):self.last_word=reason;self.last_about=member;say('coordinator',phase=self.doc['phase'],open=self.front.opened,run=self.doc['run'],member=member,reason=reason,**more)
  def save(self,value):
   raw=canonical(value)
   if len(raw)>262144:raise Refused('coordinator journal bound')
@@ -79,24 +81,42 @@ class Coordinator:
   exc=Refused(text);exc.code='owner uncertain'
   if why:exc.owner_says=why
   return exc
+ def send(self,m,body):
+  """The order; what the owner says against it, or None. No answer says nothing, nor does a step that is just ending there."""
+  try:self.clients[m].call('/submit',body)
+  except Refused as exc:
+   if not lost(exc) and str(exc)!=ACTIVE:return exc
+ def permit(self,body):
+  """An owner asks before it begins a step: only the one that is waited for at this moment. A late order of anything else, a run that is over or was ended, begins nothing."""
+  if body!=self.waits_for:raise Refused('nobody waits for this order')
+  return {'waits':True}
  def command(self,m,action):
+  """One step of one owner. The very same order is given again as long as the owner answers and does not know it: it takes an operation once (Journal.begin)."""
   from schedule_advance import require_no_pending
   require_no_pending(self)
   if self.doc.get('ended'):raise Refused('this backup was ended')
   i=self.counts.get((m,action),0)+1
   if i>2:raise Refused('fixed run action bound')
   op=self.doc['run']+':'+m+':'+action+':'+str(i);body={'member':m,'boot':self.doc['boots'][m],'run':self.doc['run'],'action':action,'operation':op}
-  # Durable source intent before request; no resend on lost acknowledgment.
+  # Durable source intent before the request.
   rs=copy.deepcopy(self.doc['receipts']);rs[op]={'phase':'PENDING','body':body}
   reserved=copy.deepcopy(self.doc);reserved['receipts']=rs
   if len(canonical(reserved))+24576+512>262144:raise Refused('coordinator terminal reservation')
   self.update(receipts=rs)
   self.counts[(m,action)]=i
-  try:self.clients[m].call('/submit',body)
-  except Refused:pass
-  end=time.monotonic()+(110 if action in ('seal','upload','verify_remote','cleanup') else 50)
+  steps={'upload':b2.UPLOAD,'verify_remote':b2.VERIFY,'cleanup':b2.CLEANUP}
+  limit=b2.of(steps[action],self.doc['seals'][m])+30 if action in steps else 110 if action=='seal' else 50 # longer than the owner itself allows it
+  self.waits_for=body
+  try:return self.follow(m,op,body,limit)
+  finally:self.waits_for=None
+ def follow(self,m,op,body,limit):
+  no=self.send(m,body);sent=time.monotonic();end=sent+limit;unknown=sent+60
   while time.monotonic()<end:
    v=self.status(m,op,max(5,end-time.monotonic()));record=v['operations'].get(op)
+   if record is None:
+    if no:raise no # it begins nothing, and says why
+    if time.monotonic()>unknown:break
+    if time.monotonic()>sent+5:no=self.send(m,body);sent=time.monotonic();end=sent+limit
    if record and record.get('phase')=='FAILED':
     exc=Refused('backup operation failed; retained');exc.owner_says=re.sub('[^A-Z0-9]+','_',str((v.get('backup_failure')or{}).get('refusal_code')or 'UNCLASSIFIED_REFUSAL').upper())[:80];raise exc
    if record and record.get('phase')=='DONE':
@@ -163,12 +183,15 @@ class Coordinator:
   try:floor(d,last,numbers,'ITSELF')
   except Refused as exc:self.about=getattr(exc,'member',None);return word(exc)
   return None
+ def bind_relays(self):
+  """The same roster again changes nothing."""
+  for m in MEMBERS:again(lambda:self.clients[m].call('/relay-bind',{'member':m,'boot':self.doc['boots'][m],'boots':self.doc['boots']}))
  @exclusive
  def start(self):
   from schedule_advance import require_no_pending
   require_no_pending(self)
   self.discover()
-  for m in MEMBERS:self.clients[m].call('/relay-bind',{'member':m,'boot':self.doc['boots'][m],'boots':self.doc['boots']})
+  self.bind_relays()
   for m in START:self.command(m,'start')
   for m in MEMBERS:self.command(m,'verify')
   self.publish();settled(self.root)
@@ -188,16 +211,22 @@ class Coordinator:
  def cycle(self):
   from schedule_advance import require_no_pending
   from condition import WORKING
+  from could_book import writes
   require_no_pending(self)
-  began=time.monotonic();asked=[]
+  waits={WORKING:480,LOST:60};since={};asked=[]
   while asked!=list(MEMBERS): # all five are open: the end of a scheduled run is waited for, and an answer. After a wait all five are asked anew
    m=self.about=MEMBERS[len(asked)]
    try:v=self.clients[m].call('/status',{'member':m,'boot':self.doc['boots'][m],'inspect':'capacity'})
    except Refused as exc:
-    if time.monotonic()-began>{WORKING:480,'control outcome unavailable':60}.get(str(exc),-1):raise
+    why=str(exc)
+    if why!=LOST:since.pop(LOST,None) # it answers: the time for lost answers begins anew with the next one
+    if why not in waits or time.monotonic()-since.setdefault(why,time.monotonic())>waits[why]:raise
     asked=[];time.sleep(2);continue
+   since.pop(LOST,None)
    if v.get('phase')!='OPEN' or v.get('fenced') is not False or v.get('boot')!=self.doc['boots'][m]:raise Refused('preflight owner binding')
    asked.append(m)
+  why=writes(self) # nobody is shut without room for the way back
+  if why:exc=Refused('no backup can begin now');exc.owner_says=why;self.about=None;raise exc
   self.update(phase='CLOSING');started=time.monotonic();self.front.close()
   for m in MEMBERS:self.command(m,'close')
   stopped={}
@@ -264,6 +293,7 @@ class Coordinator:
   from recovery_bootstrap import advance
   return advance(self)
  def catalog_status(self,path,body):
+  if path=='/status' and set(body)=={'kind','order'} and body['kind']=='order-permit':return self.permit(body['order'])
   if path=='/status' and body.get('kind')=='start-over-permit':
    from start_over import permit
    return permit(self,body)
@@ -319,7 +349,9 @@ class Coordinator:
    for m in MEMBERS:
     stage_member=m;uploads[m]=self.command(m,'upload')
    stage='catalog';stage_member=None
-   proof=self.catalog.create(self.doc['run'],uploads,self.doc['seals'])
+   began=time.monotonic()
+   try:proof=self.catalog.create(self.doc['run'],uploads,self.doc['seals'])
+   finally:self.rows={COPY:[int(time.monotonic()-began+.99),sum(b2.of(b2.VERIFY,s) for s in self.doc['seals'].values())+b2.allowed(5,1,0)],'list of the copies':[len(canonical(self.doc['seals'])),24576]}
    stage='verify_remote'
    for m in MEMBERS:
     stage_member=m

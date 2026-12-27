@@ -6,7 +6,7 @@ import os,time
 from owner_wire import MEMBERS,Refused,canonical
 from capacity_policy import configured,fingerprint
 from condition import working,unheard
-CANNOT='THE_COORDINATOR_CANNOT_WRITE'
+CANNOT='THE_COORDINATOR_CANNOT_WRITE';NO_ROOM='THE_COORDINATOR_HAS_NO_ROOM_FOR_A_BACKUP_AND_ITS_WAY_BACK'
 FAILED='A_BACKUP_FAILED_AND_BLOCKS_ALL_OTHERS' # only a person ends it: end-backup, then reopen
 AHEAD=2*86400 # the sitting needs up to 28 hours; no due is ever further away
 LAST='THE_LAST_STEP_OF_THE_LAST_BACKUP_IS_NOT_DONE'
@@ -47,7 +47,12 @@ def number(c,states):
  except Refused as exc:return word(exc),getattr(exc,'member',None)
  return None,None
 def writes(c):
- """A booking has to be written first: can this volume take run.json at this moment? Tried once a minute, and at every look as long as it cannot."""
+ """Asked by the look, by the booking and just before the five are shut: is there room for all of it, and does this volume take a write at all (it may be read-only or broken)?
+ The write is tried once a minute, and at every look as long as it fails."""
+ from backup_room import way_back
+ try:
+  if not way_back(c.root):return NO_ROOM
+ except OSError:pass # a file came or went while they were counted
  if 0<=time.monotonic()-getattr(c,'wrote',-61)<60:return None
  path=c.root/'room-to-write'
  try:
@@ -72,8 +77,7 @@ def ask_all(c):
  for t in threads:t.start()
  for t in threads:t.join()
  for m in MEMBERS:
-  c.about=m
-  if isinstance(out[m],Exception):raise out[m]
+  if isinstance(out[m],Exception):out[m].member=m;raise out[m]
  return out
 def could_book(c,states,view):
  word=document(c) or observer(view)

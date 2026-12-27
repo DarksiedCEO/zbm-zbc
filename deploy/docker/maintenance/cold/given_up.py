@@ -6,7 +6,7 @@ owner had copied and what is in doubt, and tells the observer. No upload is take
 The stores are the originals, checked in full before anything opens; the last good backup in B2 stays what it is; the run gets a new number."""
 import hashlib,re,shutil,time
 from pathlib import Path
-from owner_wire import Refused,MEMBERS,canonical,decode
+from owner_wire import Refused,MEMBERS,canonical,decode,lost,again,NoAnswer
 from leftover import aside
 from metadata_retirement import read,save,sync
 PHASES=('OPEN','PUBLISHING','CLOSING','ALL_STOPPED_LOCKED','SEALING','ALL_SEALED','OPEN_SEALED','UPLOADING','REMOTE_VERIFIED','CLEANING','COMPLETE','RETIRING','RETIRED','FAILED','RECOVERY_REQUIRED')
@@ -81,15 +81,17 @@ def end(c,shown):
   c.update(ended={'run':run,'sha256':shown})
   c.tell('BACKUP_ENDED_'+('COMPLETE' if value['complete'] else 'COPY_IN_DOUBT' if value['in_doubt'] else 'NOT_COMPLETE'))
 def status(c):
+ active=bool(c.repair_worker and c.repair_worker.is_alive()) # asked first: what is read after it is not older
  w=getattr(c,'end_work',None) or {'show':None,'error':None}
- return {'run':c.doc['run'],'to_end':to_end(c.doc),'ended':next((v for v in records(c.root) if v['run']==c.doc['run']),None) if ended(c.doc) else None,'active':bool(c.repair_worker and c.repair_worker.is_alive()),'shown':w['show'],'error':w['error']}
+ return {'run':c.doc['run'],'to_end':to_end(c.doc),'ended':next((v for v in records(c.root) if v['run']==c.doc['run']),None) if ended(c.doc) else None,'active':active,'shown':w['show'],'error':w['error']}
 def control(c,path,b):
  """As reopen: a submit that begins the work, then a status that is asked. The five owners may be slow, the answer never is."""
  import threading
  from supervisor_log import word
- from scheduled_trigger import alive
+ from scheduled_trigger import alive,let_end
  if path=='/repair-status' and b=={'command':'end-backup'}:return status(c)
  if path!='/repair' or set(b)!={'command','run','shown'} or b['run']!=c.doc['run'] or b['shown']is not None and type(b['shown'])is not str:raise Refused('fixed end-backup command')
+ let_end(c)
  with c.control_lock:
   if c.normal_active or alive(c) or c.repair_worker and c.repair_worker.is_alive():raise Refused('coordinator busy')
   if ended(c.doc):return {'phase':'STARTING'}
@@ -109,20 +111,20 @@ def operator_end(client,run=None):
  def ask(shown):
   try:client.call('/repair',{'command':'end-backup','run':v['run'],'shown':shown})
   except Refused as exc:
-   if str(exc)!='control outcome unavailable':raise
+   if not lost(exc):raise
   finish=time.monotonic()+300
   while time.monotonic()<finish:
    time.sleep(.2)
    try:now=client.call('/repair-status',{'command':'end-backup'})
    except Refused:continue
    if now['run']!=v['run']:raise Refused('this is not the run of the coordinator')
+   if now['active']:continue # also if it is written down: DONE means that the next command is taken
    if now['ended']:return now
-   if now['active']:continue
    if now['error']:exc=Refused(now['error']['reason']);exc.member=now['error']['member'];raise exc
    if shown is None and now['shown']:return now
-   raise Refused('control outcome unavailable') # it never began; the same command may be given again
+   raise NoAnswer('it never began') # it never began; the same command may be given again
   raise Refused('repair status deadline; original intent retained')
- v=client.call('/repair-status',{'command':'end-backup'})
+ v=again(lambda:client.call('/repair-status',{'command':'end-backup'}))
  if not v['to_end']:
   if v['ended'] and run in (None,v['run']):return v
   raise Refused('no copy was begun')

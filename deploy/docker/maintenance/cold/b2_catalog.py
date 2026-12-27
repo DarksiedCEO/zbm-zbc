@@ -16,8 +16,6 @@ class Catalog:
    if a.run!=self.run or a.member!=m or r!=expected or not b.hexid(r['snapshot']):raise b.Refused('MEMBER_BINDING')
   self.catalog={'schema':'b2-restic-catalog-v1','set_id':self.run,'members':self.receipts,'seals_sha256':b.digest(self.seals)}
   if len(b.canonical(self.catalog))>16384:raise b.Refused('CATALOG_BOUND')
-  # Existing process primitive caps64; reject larger trees before init/backup.
-  if 20+sum(len(s['manifest']['files']) for s in self.seals.values())>64:raise b.Refused('COMPLETE_VERIFICATION_COMMAND_BOUND')
   self.remote=CATBASE+self.run
  def save(self,name,value):
   raw=b.canonical(value)
@@ -39,12 +37,13 @@ class Catalog:
   try:fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
   except OSError:os.close(fd);raise b.Refused('CATALOG_ACTIVE') from None
   return fd
+ def seconds(self):return sum(b.of(b.VERIFY,s) for s in self.seals.values())+b.allowed(5,1,0)
  def start(self):
   b.verify_binary();b.spool_guard(self.root)
   scratch=self.root/'transfer-scratch'
   if scratch.is_symlink():raise b.Refused('SCRATCH_PATH')
   scratch.mkdir(mode=0o700,exist_ok=True)
-  self.budget=b.Budget.start(seconds=120,commands=64,output_bytes=output_bytes())
+  self.budget=b.Budget.start(seconds=self.seconds(),commands=b.CATALOG,output_bytes=output_bytes())
  def adapter(self,m):
   a=b.Adapter(self.root,self.seals[m],**self.credentials);a.budget=self.budget;return a
  def catcommand(self,*args,cwd=None):
@@ -55,10 +54,10 @@ class Catalog:
   out=b.run_fixed([str(b.BINARY),'--no-cache','-r',self.remote,*args],env=a.env,cwd=cwd,budget=self.budget,output_limit=b.MIB)
   b.spool_guard(self.root);return out
  def verify_catalog(self,snapshot):
-  self.catcommand('check','--read-data')
-  rows=[b.decode(x) for x in self.catcommand('ls','--json',snapshot).splitlines()]
+  self.catcommand('check','--read-data','--no-lock')
+  rows=[b.decode(x) for x in self.catcommand('ls','--json','--no-lock',snapshot).splitlines()]
   if len(rows)>8 or [r.get('path') for r in rows if r.get('type')=='file']!=['/catalog.json'] or any(r.get('type')not in (None,'file','dir') for r in rows):raise b.Refused('CATALOG_TREE')
-  if b.decode(self.catcommand('dump',snapshot,'/catalog.json'))!=self.catalog:raise b.Refused('CATALOG_CONTENT')
+  if b.decode(self.catcommand('dump','--no-lock',snapshot,'/catalog.json'))!=self.catalog:raise b.Refused('CATALOG_CONTENT')
   for m in b.MEMBERS:self.adapter(m).verify(self.receipts[m]['snapshot'])
  def locator(self,snapshot):return {'schema':'b2-catalog-locator-v1','set_id':self.run,'repository':self.remote,'snapshot':snapshot,'catalog_sha256':b.digest(self.catalog),'members_sha256':b.digest(self.receipts),'seals_sha256':b.digest(self.seals)}
  def publish(self):

@@ -552,6 +552,8 @@ HOW=(
   'Then make both files new. The same again after that: change nothing more and contact the coordinator of this project','OWNER_NOT_OPEN'),
  ('the log of the observer must hold the line with ARMED: it says that the observer waits for the first backup. Copy its log again from the start. If that line is not there, contact the coordinator','OBSERVER_NOT_ARMED'),
  ('the observer waits for another first backup than the one this run recorded, and that cannot be changed by another deployment. Change nothing on Railway and contact the coordinator','OBSERVER_ARMED_FOR_ANOTHER_DUE'),
+ ('the observer did not start: its volume was armed by an earlier start for another first backup, and that number stays on the volume, whatever the variable says. Another deployment does not change it. Delete no volume, change nothing on Railway, and contact the coordinator of this project: '
+  'he says whether an earlier sitting left it there and what follows','OBSERVER_VOLUME_KEEPS_ANOTHER_FIRST_DUE'),
  ('the observer told a trouble that is no test, and its log has no line OVER for it yet. Do what what_to_do says, it is the advice of its mail. When the line OVER has come, make both files new. The next number of the test alert does not end it, nor does a new deployment of the observer. It does not come, or you '
   'are not sure: change nothing more on Railway and contact the coordinator of this project','THE_OBSERVER_TOLD_A_TROUBLE'),
  ('the last mail of the observer was not taken for both addresses, or none has gone out yet about something that stands: so it did not reach you. Read in this log what it was about and do what that asks of you. Look at the mail provider. Then give the test alert with the next number, as '

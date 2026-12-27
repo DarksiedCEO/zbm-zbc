@@ -25,7 +25,6 @@ import coordinator
 import coordinator_rearm as rearm
 import distributed_transfer
 import left_in_order as note
-import metadata_retirement
 import original_repair
 import owner
 import owner_rearm
@@ -59,12 +58,23 @@ def wire(dispatch, path, body):
     assert path in owner_wire.PATHS and len(canonical(body)) <= owner_wire.MAX_REQUEST, path
     try:
         out = canonical(dispatch(path, owner_wire.decode(canonical(body))))
+    except owner_wire.NoAnswer as exc:
+        raise owner_wire.NoAnswer("there: " + str(exc)) from None
     except Refused as exc:
         raise Refused(str(exc)[:100]) from None
     except Exception as exc:
-        raise Refused(type(exc).__name__) from None
+        raise owner_wire.NoAnswer("there: " + type(exc).__name__) from None
     assert len(out) <= owner_wire.MAX_RESPONSE, path
     return owner_wire.decode(out)
+
+
+class Token(str):
+    """It knows its world: whoever is given it as a key finds the coordinator and the observer there."""
+
+
+def client(member, host, port, key):
+    """owner_wire.Client for an owner: the two that it asks."""
+    return NS(call=lambda path, body: wire(key.world.c.catalog_status if member == "coordinator" else key.world.observer.dispatch, path, body))
 
 
 class Front:
@@ -84,13 +94,14 @@ class Front:
 
 class Owner:
     def __init__(self, world, member):
-        self.world, self.member, self.boot, self.token = world, member, secrets.token_hex(16), TOKEN
+        self.world, self.member, self.boot, self.token = world, member, secrets.token_hex(16), Token(TOKEN)
+        self.token.world = world
         self.root, self.source = world.base / member / "control", world.base / member / "store"
         self.source.mkdir(parents=True, exist_ok=True)
         self.layout = NS(backup=world.base / member / "backup", control=self.root)
         (self.source / "store").touch()
         (self.source / original_repair.LOCK[member]).touch()
-        self.mutex, self.worker, self.repairs, self.scheduler_control = threading.RLock(), None, NS(worker=None, records={}), None
+        self.mutex, self.worker, self.repairs, self.scheduler_control = threading.RLock(), None, NS(worker=None, records={}, resolved=dict), None
         self.fenced, self.why, self.leaving, self.child, self.guard, self.breaks = False, "", False, None, None, None
         self.journal = owner_state.Journal(self.root / "owner-state.json", member, self.boot)
         self.phase = "RECOVERY_REQUIRED" if self.journal.recovered else "CLOSED"
@@ -184,26 +195,16 @@ class Owner:
         (root / "cleanup-result.json").write_bytes(canonical({"phase": "DONE", "receipt": result}))
         return result
 
+    lost = owner.Owner.lost
+    visible_operations = owner.Owner.visible_operations
+    dispatch = owner.Owner.dispatch
+
     def submit(self, body):
-        """As Owner.dispatch does it, only at once."""
-        if self.fenced or self.journal.recovered or self.leaving:
-            raise Refused("owner fenced")
-        op, action = body["operation"], body["action"]
-        if not self.journal.begin(body["run"], op, action):
-            return self.view()
-        try:
-            result = self.effect(action, body["run"])
-            if action == "retire":
-                self.journal.retire(result, op)
-                return self.view()
-            self.journal.finish(op, {"member": self.member, "boot": self.boot, "run": body["run"], "action": action, "result": result})
-        except Refused:
-            if action in ("upload", "verify_remote", "cleanup", "retire"):
-                self.backup_failure = {"type": "Refused"}
-                self.journal.fail_backup(op, self.backup_failure)
-            else:
-                self.fenced, self.phase, self.front.opened = True, "UNKNOWN", False
-        return self.view()
+        """The real dispatch with its real thread, only that the thread's end is waited for."""
+        out = self.dispatch("/submit", body)
+        if self.worker is not None:
+            self.worker.join()
+        return out
 
     def stop(self, seconds=40):
         self.child = None
@@ -212,16 +213,16 @@ class Owner:
         self.phase, self.relay_mode, self.stopped_inventory = "STOPPED_LOCKED", "CLOSED", cold_capture.stored(self.source)
 
     def call(self, path, body):
+        if path == "/submit":
+            return self.submit(body)
         with self.mutex:
             if path == "/status" and body.get("inspect"):
                 self.layout.backup.mkdir(exist_ok=True)
                 return owner.Owner.dispatch(self, path, body)
             if path == "/status":
                 return self.view()
-            if path == "/submit" and body["action"] == "metadata-retire":
-                return metadata_retirement.retire_owner(self, self.world.c.catalog_status("/status", {"kind": "advance-permit", "member": self.member, "boot": self.boot, "run": body["run"]}))
-            if path == "/submit":
-                return self.submit(body)
+            if path == "/relay-bind":
+                return self.dispatch(path, body)
             if path == "/rearm-close":
                 self.fenced, self.front.opened = True, False
                 return {}
@@ -306,7 +307,7 @@ class World:
 
 class InAWorld(unittest.TestCase):
     def setUp(self):
-        for thing, name, value in ((os, "fsync", lambda fd: None), (coordinator, "Front", Front), (b2_catalog.Catalog, "publish", publish_catalog), (original_repair, "require_quiescent", lambda: None), (original_repair, "require_fresh_namespace", lambda: None), (owner_rearm, "require_quiescent", lambda: None), (rearm, "time", NS(time=time.time, monotonic=time.monotonic, sleep=lambda s: time.sleep(s / 50))), (owner_rearm, "require_fresh_namespace", lambda: None),
+        for thing, name, value in ((os, "fsync", lambda fd: None), (owner, "Client", client), (coordinator, "Front", Front), (b2_catalog.Catalog, "publish", publish_catalog), (original_repair, "require_quiescent", lambda: None), (original_repair, "require_fresh_namespace", lambda: None), (owner_rearm, "require_quiescent", lambda: None), (rearm, "time", NS(time=time.time, monotonic=time.monotonic, sleep=lambda s: time.sleep(s / 50))), (owner_rearm, "require_fresh_namespace", lambda: None),
                                    (owner_rearm, "permission", lambda o, i: rearm.permit(o.world.c, {"kind": "idle-rearm-permit", "member": o.member, "boot": o.boot, "identity": i}))):
             self.enterContext(patch.object(thing, name, value))
         self.enterContext(contextlib.redirect_stdout(io.StringIO()))

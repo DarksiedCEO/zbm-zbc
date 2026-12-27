@@ -1,5 +1,6 @@
 """Round 5, design A: "fine" means that the next backup could be booked now. Every other state is ended by itself or told within twenty minutes, and it stays told."""
 import itertools
+import json
 import os
 import threading
 import time
@@ -18,6 +19,11 @@ from owner_wire import MEMBERS, Refused, canonical
 from scheduled_trigger import refusal
 
 DAY, OTHER = told.DAY, "cold-" + "7" * 32
+
+
+def backup_room_headroom():
+    from incident_archive import CONTROL_HEADROOM
+    return CONTROL_HEADROOM
 
 
 def advance(run, phase, new):
@@ -174,11 +180,56 @@ class AfterTheLastPublication(told.Sitting):
                     self.assertEqual((rearm.before(w.c)["phase"], w.c.doc["number"]), ("DONE", rearm.before(w.c)["number"]))
                     self.assertTrue(w.coordinate())  # and a restart finds all open
 
+    def test_an_order_that_never_arrived_is_given_again(self):
+        """Every first order of every stage is lost on its way to the service."""
+        w = self.begin()
+        w.deploy("seo")
+        lost = set()
+        for m in MEMBERS:
+            def call(path, body, m=m, real=w.c.clients[m].call):
+                if path == "/rearm" and (m, body["action"]) not in lost:
+                    lost.add((m, body["action"]))
+                    raise Refused("control outcome unavailable")
+                return real(path, body)
+            w.c.clients[m] = NS(call=call)
+        with patch("coordinator_rearm.time", NS(time=time.time, monotonic=lambda: time.monotonic() * 50, sleep=lambda s: time.sleep(s / 50))):
+            self.assertEqual((w.reopen(), w.all_open()), ("OPENED", True))
+        self.assertEqual(len(lost), 30)
+
+    def test_only_what_was_written_and_what_is_open_ends_it(self):
+        w = self.begin()
+        self.assertEqual(w.reopen(), "OPENED")
+        last = rearm.before(w.c)
+        for phase, number, over in (("DONE", 0, True), ("VERIFIED", 0, True), ("VERIFIED", 1, False), ("LOCKED", 0, False), ("UNKNOWN", 0, False)):
+            self.assertEqual(rearm.ended(w.c, {**last, "phase": phase, "number": last["number"] + number}), over, (phase, number))
+        states = {m: o.view() for m, o in w.owners.items()}
+        for change in ({"phase": "VERIFIED_CLOSED"}, {"in_doubt": True}, {"boot": "9" * 32}, None):
+            rearm.save(w.c.root / "idle-rearm.json", {**last, "phase": "VERIFIED"})
+            rearm.finish(w.c, {m: v for m, v in {**states, "legal": {**states["legal"], **(change or {})}}.items() if change is not None or m != "legal"})
+            self.assertEqual(rearm.before(w.c)["phase"], "VERIFIED", change)
+        rearm.finish(w.c, states)
+        self.assertEqual(rearm.before(w.c)["phase"], "DONE")
+
+    def test_the_line_of_a_silence_does_not_say_shut(self):
+        w = self.begin()
+        real = rearm.call
+
+        def call(c, m, action, v):
+            out = real(c, m, action, v)
+            if (m, action) == ("finance", "publish"):
+                raise rearm.Silence("x")
+            return out
+        with patch.object(rearm, "call", call):
+            w.c.normal_active = False
+            rearm.begin(w.c, "PERSON")
+            w.c.repair_worker.join()
+        self.assertEqual((w.c.last_word, w.c.why_shut, w.all_open()), ("ALL_ARE_OPENED_BUT_ONE_HAS_NOT_SAID_SO_YET", {"reason": "ALL_ARE_OPENED_BUT_ONE_HAS_NOT_SAID_SO_YET", "member": "finance"}, True))
+
     def test_a_person_hears_that_it_is_open(self):
         """The command waits for the look that writes the last word."""
         w = self.begin()
         w.deploy("seo")
-        with patch.object(rearm, "call", lambda c, m, action, v, real=rearm.call: (_ for _ in ()).throw(rearm.NoAnswer("x")) if real(c, m, action, v) and (m, action) == ("finance", "publish") else real(c, m, action, v)):
+        with patch.object(rearm, "call", lambda c, m, action, v, real=rearm.call: (_ for _ in ()).throw(rearm.Silence("x")) if real(c, m, action, v) and (m, action) == ("finance", "publish") else real(c, m, action, v)):
             stop = threading.Event()
 
             def looks():
@@ -208,6 +259,39 @@ class AfterTheLastPublication(told.Sitting):
             self.broken = False
             self.assertEqual((self.look.look(), rearm.before(w.c)["phase"]), ("FINE", "DONE"))
 
+    def test_a_refused_one_whose_file_cannot_be_put_back(self):
+        """R35-REV-1: the look writes it again, and as long as it cannot, that is said; a restart after it finds all open."""
+        for first in (True, False):
+            with self.subTest(first=first):
+                w = self.begin()
+                if not first:
+                    self.assertEqual(w.reopen(), "OPENED")
+                before, real, broken = rearm.before(w.c), rearm.save, [True]
+
+                def save(path, v):
+                    if broken and v.get("phase") != "PREPARED":
+                        raise OSError(5, "disk")
+                    return real(path, v)
+
+                def sync(folder, true=rearm.sync):
+                    if broken:
+                        raise OSError(5, "disk")
+                    return true(folder)
+                seo = w.c.clients["seo"].call
+
+                def call(path, body):
+                    if path == "/rearm-check":
+                        raise Refused("owner active")
+                    return seo(path, body)
+                w.c.clients["seo"] = NS(call=call)
+                with patch.object(rearm, "save", save), patch.object(rearm, "sync", sync):
+                    self.assertEqual((w.reopen(), w.all_open()), ("owner active", True))
+                    self.assertEqual(self.look.look()[:20], "NO_BACKUP_CAN_BEGIN_")
+                    broken.clear()
+                    self.assertEqual(self.look.look(), "FINE")
+                self.assertEqual(rearm.before(w.c), before)
+                self.assertTrue(w.coordinate())
+
     def test_a_clear_no_shuts_and_every_fence_is_named_at_once(self):
         w = self.begin()
         w.owners["legal"].breaks = "publish"
@@ -224,6 +308,7 @@ class AfterTheLastPublication(told.Sitting):
     def test_the_order_of_the_writes(self):
         """The coordinator dies after every write of a reopening: if one of the five was open by then, run.json was new."""
         import signal
+        open_ones = []
         for n in range(1, 60):
             w = self.begin()
             pid = os.fork()
@@ -246,10 +331,72 @@ class AfterTheLastPublication(told.Sitting):
                     os._exit(0)
             if not os.WIFSIGNALED(os.waitpid(pid, 0)[1]):
                 break
+            if (w.base / "opened").read_text() == "1":  # one was open: then run.json was new, and only the last word was missing or not even that
+                run = json.loads((w.c.root / "run.json").read_text())
+                self.assertEqual(run["number"], json.loads((w.c.root / "idle-rearm.json").read_text())["number"], n)
+                open_ones.append(n)
             walk.everything_restarts(w)
             self.assertTrue(self.operator(w), n)
             self.assertTrue(w.all_open(), n)
         self.assertGreater(n, 5)
+        self.assertTrue(open_ones)
+
+
+class TheEndOfTheShutPart(told.Sitting):
+    """The same for a backup: after the shutting no question is asked only for a moment, and what fails after the last opening shuts nobody."""
+
+    def test_a_write_that_fails_after_all_are_open(self):
+        w = self.begin(due_in=0)
+        real = w.c.save
+
+        def save(value):
+            if value["phase"] == "OPEN" and w.c.doc["phase"] == "PUBLISHING":
+                raise OSError(5, "disk")
+            return real(value)
+        w.c.save = save
+        self.assertEqual(w.due(), "ACCEPTED")
+        self.assertEqual((w.all_open(), w.c.doc["phase"]), (True, "PUBLISHING"))
+        w.c.save = real
+        self.assertEqual(self.look.look(), "NO_BACKUP_CAN_BEGIN_A_BACKUP_FAILED_AND_BLOCKS_ALL_OTHERS")
+        self.assertTrue(self.operator(w))
+
+    def test_a_service_is_silent_for_twenty_seconds_at_every_step(self):
+        """The coordinator's clock runs fifty times as fast here: what is silent for 0.4 s is silent for twenty."""
+        for phase in ("CLOSING", "ALL_STOPPED_LOCKED", "SEALING", "ALL_SEALED", "ALL_SEALED, and all are checked"):
+            with self.subTest(phase):
+                w = self.begin(due_in=0)
+                real, since = w.c.clients["finance"].call, []
+
+                def call(path, body):
+                    checked = all(o.phase == "VERIFIED_CLOSED" for o in w.owners.values()) and all(v["phase"] == "DONE" for v in w.c.doc["receipts"].values())
+                    if path == "/status" and w.c.doc["phase"] == phase.split(",")[0] and (checked or "," not in phase):
+                        since or since.append(time.monotonic())
+                        if time.monotonic() - since[0] < .4:
+                            raise Refused("control outcome unavailable")
+                    return real(path, body)
+                w.c.clients["finance"] = NS(call=call)
+                self.assertEqual(w.due(), "ACCEPTED")
+                self.assertTrue(since and w.all_open() and w.c.doc["last_success"])
+
+    def test_a_reopening_that_ends_while_the_look_still_asks(self):
+        """R34-SPL-4: old answers are not measured against the new run.json."""
+        w = self.begin()
+        w.deploy("seo")
+        self.look.look()
+        self.mails.clear()
+        real, once, begun = w.c.clients["seo"].call, [], []
+
+        def call(path, body):
+            out = real(path, body)
+            if path == "/status" and not begun:
+                begun.append(1)
+                once.append(self.command(w))
+            return out
+        w.c.clients["seo"] = NS(call=call)
+        self.assertEqual((self.look.look(), once), ("SETTLES", ["OPENED"]))
+        self.assertEqual(self.look.look(), "FINE")
+        self.tick()
+        self.assertEqual(self.taken("LOCKED"), [])
 
 
 class WhatNobodyCouldBook(told.Sitting):
@@ -270,6 +417,41 @@ class WhatNobodyCouldBook(told.Sitting):
         self.assertEqual(self.look.said, "NO_BACKUP_CAN_BEGIN_THE_DUE_IS_TOO_FAR_AHEAD")
         self.assertEqual(len(self.taken("NO_BACKUP_POSSIBLE", "THE_DUE_IS_TOO_FAR_AHEAD", "BACKUP_FIRST_DUE_UTC_SECONDS")), 1)
         self.assertEqual(w.c.catalog_status("/status", {"kind": "scheduled_backup"})["blocked"], "THE_DUE_IS_TOO_FAR_AHEAD")
+
+    def test_an_observer_that_is_armed_for_another_due_says_so(self):
+        w = self.begin()
+        first = w.observer.schedule.configuration()["first_due"]
+        w.observer.close()
+        with self.assertRaisesRegex(Refused, "^the observer is armed for another first due$"):
+            w.watch(first + 3600)
+        w.watch(first)
+
+    def test_no_room_for_the_way_back(self):
+        """R35-NEM-1: a trial write fits, a backup and the reopening after it do not. Asked by the look, by the booking, and just before the five are shut."""
+        import backup_room
+        real, few = backup_room.own, {"free space": [backup_room_headroom(), backup_room_headroom() + (4 << 20) - 1], "free files": [1024, 10 ** 6], "records": [0, 1], "record files": [0, 256]}
+        for row, value in (("free space", few["free space"]), ("free files", [1024, 1000]), ("records", [(7 << 20) + 1, 8 << 20]), ("record files", [225, 256])):
+            with self.subTest(row):
+                w = self.begin(due_in=1500)
+                small = [True]
+                with patch.object(backup_room, "own", lambda root: {**real(root), **({row: value} if small and root == w.c.root else {})}):
+                    self.go(1200)
+                    self.assertEqual((self.look.said, w.all_open()), ("NO_BACKUP_CAN_BEGIN_" + could_book.NO_ROOM, True))
+                    self.assertEqual(len(self.taken("NO_BACKUP_POSSIBLE", could_book.NO_ROOM, "contact the coordinator of this project first")), 1)
+                    self.now += 400
+                    self.assertEqual((w.due(), w.c.doc.get("schedule")), ("no backup can begin now", None))
+                    small.clear()
+                    asks = []
+                    capacity = w.c.clients["seo"].call
+
+                    def call(path, body):
+                        if body.get("inspect") == "capacity":  # it fills up between the booking and the shutting
+                            small.append(True)
+                            asks.append(sum(o.front.opened for o in w.owners.values()))
+                        return capacity(path, body)
+                    w.c.clients["seo"] = NS(call=call)
+                    self.assertEqual(w.due(), "ACCEPTED")
+                    self.assertEqual((asks, w.all_open(), w.c.doc["phase"], refusal(w.c)["word"]), ([5], True, "OPEN", could_book.NO_ROOM))
 
     def test_the_coordinator_cannot_write(self):
         """R34-BLA-2: every booking would be refused, so the look does not say FINE, and the refusal says why."""
@@ -315,6 +497,27 @@ class TheLastLine(told.Sitting):
                     good = ("FOUND_OPEN", "OPENED") if state == "FINE" else (state,)
                     self.assertIn(w.c.last_word, good)
                     self.assertEqual(len(told_), 0 if other in good else 1)
+
+
+    def test_it_names_all_of_them_and_is_written_anew_when_they_change(self):
+        """R35-CF2."""
+        w = self.begin()
+        lines = []
+        real = w.c.tell
+        w.c.tell = lambda reason, member=None, **k: (lines.append((reason, member)), real(reason, member, **k))
+        w.owners["legal"].breaks = "publish"
+        w.reopen()
+        w.owners["legal"].breaks = None
+        lines.clear()
+        self.look.look()
+        self.look.look()
+        self.assertEqual([m for _, m in lines], [",".join(MEMBERS)])
+        w.deploy("ledger", "seo")
+        self.look.look()
+        self.assertEqual(lines[-1][1], "finance,legal,compliance")
+        w.deploy("finance", "legal", "compliance")
+        self.assertEqual((w.reopen(), self.look.look()), ("OPENED", "FINE"))
+        self.assertEqual(lines[-1], ("FOUND_OPEN", None))
 
 
 class ALateWord(told.Sitting):

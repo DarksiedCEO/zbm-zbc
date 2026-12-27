@@ -354,12 +354,12 @@ class TheCoordinator(Folder):
         self.enterContext(patch.object(rearm, "time", NS(time=lambda: 0, monotonic=time.monotonic, sleep=time.sleep)))  # plain numbers: one more each time
 
     def make(self, doc=None, **states):
-        c = NS(last_word=None, root=self.d, front=NS(opened=True), counts={"x": 1}, said=[], control_lock=threading.RLock(), normal_active=False, repair_worker=None)
+        c = NS(last_word=None, last_about=None, root=self.d, front=NS(opened=True), counts={"x": 1}, said=[], control_lock=threading.RLock(), normal_active=False, repair_worker=None)
         c.front.open, c.front.close = lambda: setattr(c.front, "opened", True), lambda: setattr(c.front, "opened", False)
         c.doc = doc or WhoMayBeTaken().run_doc()
         c.update = lambda **kw: c.doc.update(kw)
         c.save, c.catalog, c.completion = lambda doc: setattr(c, "doc", doc), NS(proof=1), NS(published=1)
-        c.tell = lambda reason, member=None, **more: (setattr(c, "last_word", reason), c.said.append(reason))
+        c.tell = lambda reason, member=None, **more: (setattr(c, "last_word", reason), setattr(c, "last_about", member), c.said.append(reason))
         c.observer = NS(call=lambda *a: {"monitoring": {"state": "ARMED", "expected_due": 200}, "current": None})
         c.states = {m: {"member": m, "boot": BOOT, "run": RUN, "last_success": c.doc.get("last_success"), "phase": "OPEN", "in_doubt": False, "left_in_order": False, "fenced": False, "child_pid": 7} for m in MEMBERS}
         c.states["seo"].update(boot=NEXT, phase="RECOVERY_REQUIRED", left_in_order=True, child_pid=None)

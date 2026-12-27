@@ -1,6 +1,6 @@
 """Authenticated trigger-only entry; existing coordinator owns every backup effect."""
 import threading,time
-from owner_wire import Refused,MEMBERS
+from owner_wire import Refused,MEMBERS,cause
 from schedule_state import valid_due,refusal as shape
 from leftover import aside
 from observer_link import Link
@@ -15,6 +15,10 @@ def alive(c):
 def busy_other(c):
  worker=getattr(c,'scheduled_worker',None)
  return bool(worker and worker.is_alive() and threading.current_thread() is not worker)
+def let_end(c):
+ """What a worker did is told a moment before its thread has ended. The next command of a person waits for that, not under the lock that the thread itself still needs."""
+ end=time.monotonic()+2
+ while (c.normal_active or alive(c) or c.repair_worker and c.repair_worker.is_alive()) and time.monotonic()<end:time.sleep(.02)
 def observed(c):
  v=c.observer.call('/status',{'kind':'monitor_status'})
  if not isinstance(v,dict) or set(v)!={'monitoring','current'}:raise Refused('observer status schema')
@@ -34,7 +38,7 @@ def refused(c,due,stage,exc,member=None,said=None):
  value={'due':due,'stage':stage,'member':member if member in MEMBERS else None,'word':said or getattr(exc,'owner_says',None)or word(exc)}
  if refusal(c)==value:return
  c.refusal=value
- c.tell('BACKUP_REFUSED_'+value['word'],value['member'],stage=stage,due=due)
+ c.tell('BACKUP_REFUSED_'+value['word'],value['member'],stage=stage,due=due,**cause(exc))
  try:save(c.root/'last-refusal.json',value)
  except (Refused,OSError):pass
  try:c.observer.call('/submit',{'action':'refused','refusal':value}) # before the failure is announced: the first mail already says why
@@ -51,16 +55,16 @@ def control(c,path,body):
    if c.doc['schedule']['due']!=due:exc=Refused('scheduled incident pending');exc.owner_says=document(c);refused(c,due,'before',exc);raise exc
    return {'accepted':False,'completed':False,'due':due,'run':c.doc['run'],'active':alive(c),'recovery_required':not alive(c)}
   if due!=view['monitoring']['expected_due'] or due>int(time.time()):raise Refused('not expected due')
-  c.about=None
+  about=None # its own: a reopening that runs beside it keeps c.about
   try:
    if c.normal_active or alive(c) or c.repair_worker and c.repair_worker.is_alive():raise Refused('coordinator busy')
    states=ask_all(c)
-   why=could_book(c,states,view);c.about=why[1] if why else None # asked first, booked last: a booking on a shut business would keep it shut
+   why=could_book(c,states,view);about=why[1] if why else None # asked first, booked last: a booking on a shut business would keep it shut
    if why:exc=Refused('no backup can begin now');exc.owner_says=why[0];raise exc
    run=c.doc['run'];c.bind_schedule(due) # durable reservation before thread/effect
   except Exception as exc:
    if isinstance(exc,OSError):c.wrote=-61 # the next look tries it itself
-   refused(c,due,'before',exc,c.about,CANNOT if isinstance(exc,OSError) else None);raise
+   refused(c,due,'before',exc,getattr(exc,'member',None)or about,CANNOT if isinstance(exc,OSError) else None);raise
   def execute():
    link=None;stage='notify_started';c.about=None;c.refused=None
    try:

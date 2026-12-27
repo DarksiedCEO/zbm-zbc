@@ -3,6 +3,7 @@ import errno
 import fcntl
 import os
 import signal
+import threading
 import time
 import unittest
 import warnings
@@ -78,6 +79,69 @@ class TheEnd(Person):
         if w.c.repair_worker:
             w.c.repair_worker.join(60)
         return w.c.catalog_status("/repair-status", {"command": "end-backup"})
+
+    def test_the_next_command_is_taken_at_once(self):
+        """The coordinator's rerun of round 6: DONE was said while the thread that did it still stood, and the reopen after it heard "coordinator busy"."""
+        real = threading.Thread
+
+        class Slow(real):
+            def run(self):
+                super().run()
+                time.sleep(.4)
+        for commands in (("end-backup", "reopen", "reopen"), ("end-backup", "end-backup", "reopen")):
+            w = self.failed()
+            run = w.c.doc["run"]
+            with patch.object(threading, "Thread", Slow):
+                for word in commands:
+                    self.assertIn(self.command(w, word, *([run] if word == "end-backup" else [])), ("DONE", "OPENED"), commands)
+                    if word == "end-backup":
+                        self.assertFalse(w.c.repair_worker.is_alive())
+            self.assertTrue(w.all_open())
+
+    def test_what_a_backup_and_its_way_back_write_fits_into_what_was_kept_for_it(self):
+        """R35-NEM-1, BLA-1: the room that could_book asks for beside the needs of a reopening."""
+        for stage in ("seal", "upload", "cleanup", "retire"):
+            with self.subTest(stage):
+                w = self.begin()
+                count = lambda: (len(list(w.c.root.rglob("*"))), sum(p.stat().st_size for p in w.c.root.rglob("*") if p.is_file()))  # noqa: E731
+                before = count()
+                walk.a_backup_fails_at(stage)(w)
+                self.assertTrue(self.operator(w))
+                after = count()
+                self.assertTrue(after[0] - before[0] <= 16 and after[1] - before[1] < 200_000, (before, after))
+
+    def test_a_worker_that_does_not_end_is_busy(self):
+        w = self.failed()
+        stop = threading.Event()
+        w.c.repair_worker = threading.Thread(target=stop.wait)
+        w.c.repair_worker.start()
+        for path, body in (("/repair", {"command": "reopen", "after": 0}), ("/repair", {"command": "end-backup", "run": w.c.doc["run"], "shown": None}), ("/repair", {"command": "retry-upload", "run": w.c.doc["run"], "incident_sha256": "0" * 64}), ("/repair", {"command": "finish-repaired-run"})):
+            began = time.monotonic()
+            with self.assertRaisesRegex(Refused, "busy|active"):
+                w.c.catalog_status(path, body)
+            self.assertTrue(1.5 < time.monotonic() - began < 2.8, body)  # below the 3 s in which the caller wants its answer
+        stop.set()
+        w.c.repair_worker.join()
+
+    def test_an_owner_takes_the_next_step_while_the_thread_of_the_last_one_ends(self):
+        """After the shutting such a refusal would have left all five shut."""
+        import owner
+        for phase, taken in (("DONE", True), ("PENDING", False)):
+            with self.subTest(phase):
+                asked = []
+                t = threading.Thread(target=time.sleep, args=(.4,))
+                t.start()
+                o = NS(mutex=threading.RLock(), member="seo", boot="b", leaving=False, fenced=False, worker=t, repairs=NS(worker=None, resolved=dict), view=lambda op=None: {}, visible_operations=dict, token="c" * 64,
+                       journal=NS(recovered=False, doc={"operations": {"x": {"phase": phase}}}, begin=lambda *a, **k: asked.append(a) and False))
+                body = {"member": "seo", "boot": "b", "run": RUN, "action": "stop", "operation": RUN + ":seo:stop:1"}
+                if taken:
+                    with patch.object(owner, "Client", lambda *a: NS(call=lambda p, b: {"waits": b == {"kind": "order-permit", "order": body}})):
+                        self.assertEqual(owner.Owner.dispatch(o, "/submit", body), {})
+                else:
+                    with self.assertRaisesRegex(Refused, "operation active"):
+                        owner.Owner.dispatch(o, "/submit", body)
+                self.assertEqual(len(asked), int(taken))
+                t.join()
 
     def test_the_day_counts_as_not_backed_up(self):
         w = self.failed()

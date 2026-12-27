@@ -1902,6 +1902,7 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                         {'set': ['event', 'level', 'reason', 'who']},
                                                         {'set': ['event', 'reason', 'who']}]}]]},
                     'LOG_REFUSED': {'set': ['member', 'phase', 'reason', 'who']},
+                    'ANOTHER_FIRST_DUE': 'THE_OBSERVER_IS_ARMED_FOR_ANOTHER_FIRST_DUE',
                     'BOOT': {'re': '[0-9a-f]{32}', 'flags': 32},
                     'TEST_EVENT': {'re': 'test-[0-9]{4}', 'flags': 32},
                     'LOG_TIME': {'re': '([0-9]{4}-[0-9]{2}-[0-9]{2})[T ]([0-9]{2}:[0-9]{2}:[0-9]{2})(?:[.,]([0-9]{1,9}))? '
@@ -1925,7 +1926,8 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                           ['STORAGE',
                                            {'tuple': ['STORAGE',
                                                       'no client before the storage release. Contact the coordinator of this '
-                                                      'project: the mail says how full it is']}],
+                                                      'project: the mail says what is near its limit, the store or the time '
+                                                      'that its copy takes']}],
                                           ['START',
                                            {'tuple': ['START AT RISK',
                                                       'deploy only what cannot wait. Contact the coordinator of this project: '
@@ -1947,7 +1949,9 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                            {'tuple': ['ARCHIVE_FULL', 'contact the coordinator of this project']}],
                                           ['RECOVERY_LOCKED',
                                            {'tuple': ['LOCKED', 'contact the coordinator of this project']}]]},
-                    'OWN_VOLUME': {'dict': [['coordinator', 'nothing can be written there: no backup, and no reopening'],
+                    'OWN_VOLUME': {'dict': [['coordinator',
+                                             'nothing can be written there: no backup, and no reopening. The mail may also '
+                                             'name the time that a copy takes: at its limit every backup fails'],
                                             ['observer', 'nobody can be mailed']]},
                     'FILLS_UP': {'tuple': ['STORAGE', 'START']},
                     'STAGED_EXTRA': {'dict': [['closed-configuration',

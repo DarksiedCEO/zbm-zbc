@@ -21,7 +21,7 @@ class Condition:
    if 0<=now-self.good.get(m,-ASK-1)<ASK or 0<=now-self.tried.get(m,-AGAIN-1)<AGAIN:continue
    self.tried[m]=now
    try:
-    v=own(self.c.root) if m=='coordinator' else self.c.clients[m].call('/status',{'member':m,'boot':'discover','inspect':'size'})['size']
+    v={**own(self.c.root),**getattr(self.c,'rows',{})} if m=='coordinator' else self.c.clients[m].call('/status',{'member':m,'boot':'discover','inspect':'size'})['size']
     if type(v)is not dict or not v or any(type(x)is not list or len(x)!=2 or any(type(n)is not int or n<0 for n in x) for x in v.values()):raise Refused('size answer')
     self.sizes[m]=v;self.good[m]=now
    except (Refused,KeyError,TypeError,OSError):pass

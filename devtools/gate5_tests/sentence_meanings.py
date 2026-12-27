@@ -59,6 +59,7 @@ MEANS = [
     ("what stands before a line of this log is no time that can be read exactly", "SUPERVISOR_LOG_TIME"),
     ("the log of the observer has to be read after the export", "OBSERVER_LOG_OLDER_THAN_THE_EXPORT"),
     ("the last mail of the observer was not taken for both addresses", "THE_LAST_MAIL_DID_NOT_REACH_YOU"),
+    ("its volume was armed by an earlier start for another first backup, and that number stays on the volume", "OBSERVER_VOLUME_KEEPS_ANOTHER_FIRST_DUE"),
     ("the observer told a trouble that is no test, and its log has no line OVER for it yet", "THE_OBSERVER_TOLD_A_TROUBLE"),
     ("these lines are the log of another service", "SUPERVISOR_LOG_OF_ANOTHER"),
     ("these lines are not the log of the deployment named beside them", "SUPERVISOR_LOG_OF_ANOTHER_DEPLOYMENT"),

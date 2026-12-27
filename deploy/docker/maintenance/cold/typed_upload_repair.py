@@ -29,14 +29,13 @@ def retained(a):
   fields|={'receipt'};require_member(v.get('receipt'),a.run,a.member)
  if set(v)!=fields:raise b.Refused('TRANSFER_SCHEMA')
  if a.source.is_symlink() or not a.source.is_dir() or b.local_inventory(a.source,a.profile['repository'])!=a.seal['repository_files'] or (a.root/'stage').exists():raise b.Refused('SEAL_CHANGED')
- if 9+2*len(a.seal['manifest']['files'])>40:raise b.Refused('REPAIR_COMMAND_PROFILE')
  b.spool_guard(a.root)
  return raw
 
 def retry(a):
  """Caller holds exclusive owner repair/transfer lock and durable APPLYING."""
  original=retained(a);b.verify_binary();require_quiescent()
- a.budget=b.Budget.start(seconds=120,commands=40,output_bytes=8*b.MIB)
+ a.budget=b.Budget.start(seconds=b.of(9,a.seal),commands=9,output_bytes=8*b.MIB)
  # Same strict verifier, fixed local sealed repository, no caller-selected path.
  remote=a.remote
  try:a.remote=str(a.source);a.verify(a.seal['snapshot'])

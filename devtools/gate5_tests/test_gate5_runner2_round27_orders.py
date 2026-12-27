@@ -32,7 +32,7 @@ PERMITTED = {
     "another run": ("For a new run (init) take a new, empty directory", "used already by another step or another run", "For a new run take an empty directory", "for a new run take a new, empty directory", "another run is writing down its evidence", "or another run holds it",
                     "init --sitting1 <its run directory>", "a new export, a new freeze, a new run directory", "Make a new directory, type its name by hand", "For a new run (init) make the directory first",
                     "put the source branch back and start a new run", "init an admission run in a new run directory"),
-    "take away": ("delete nothing", "remove every BACKUP_ variable of this step", "Delete nothing", "take the other one out", "Move it out of there, delete nothing you do not know", "Take it out, delete the old file",
+    "take away": ("delete nothing", "Delete no volume", "remove every BACKUP_ variable of this step", "Delete nothing", "take the other one out", "Move it out of there, delete nothing you do not know", "Take it out, delete the old file",
                   "closed-configuration operations remove", "DELETE only for the frozen plan's delete operations", "delete targets", "delete only approved restore targets", "Remove portal domain and service after founder inspection",
                   "Delete exactly this and nothing else", "take it out of variableNames there", "take the others out and give the same command again"),
     "put back": ("Go back to the reviewed checkout", "Go back to a clean checkout",
@@ -69,7 +69,7 @@ SAYS = {
     # the mails of the observer (deploy/docker/maintenance/cold/schedule_state.py, troubles and notice): the word of the subject and the advice
     ("(module)", "APPLICATION_SAYS_ITS_STORE_IS_DAMAGED"): "DAMAGED|deploy that service again, then repair reopen: for that check all five are shut, and stay shut if the damage is real. If the business is in use, ask the coordinator of this project first",
     ("(module)", "APPLICATION_DOES_NOT_ANSWER"): "NO_ANSWER|deploy that service again. If it does not open by itself within a minute: repair reopen", ("(module)", "STORAGE_NOT_MEASURED"): "look at the log of that service, and deploy it again",
-    ("(module)", "STORAGE"): "no client before the storage release. Contact the coordinator", ("(module)", "START"): "START AT RISK|deploy only what cannot wait. Contact the coordinator", ("(module)", "SHUT"): "LOCKED|the command that stands in the mail",
+    ("(module)", "STORAGE"): "no client before the storage release. Contact the coordinator of this project: the mail says what is near its limit", ("(module)", "START"): "START AT RISK|deploy only what cannot wait. Contact the coordinator", ("(module)", "SHUT"): "LOCKED|the command that stands in the mail",
     ("(module)", "NOT_SETTLED"): "look at the log of the coordinator, and deploy it again", ("(module)", "NOT_HEARD"): "look at the log of the coordinator, and deploy it again",
     ("(module)", "BLOCKED"): "NO_BACKUP_POSSIBLE|it names the reason and one command. The business is open, only the next backup cannot begin",
     ("(module)", "NO_BACKUP"): "BACKUP_FAILED|contact the coordinator of this project", ("(module)", "ARCHIVE_FULL"): "contact the coordinator of this project", ("(module)", "RECOVERY_LOCKED"): "LOCKED|contact the coordinator of this project",
@@ -230,13 +230,13 @@ FIRST_WORD = re.compile(r"[^A-Za-z]*(?:(?:but|then|and|so|first|now|also) )*([A-
 # Round 30 (rt-counterfeit, logged since round 28 as CF-4): the reader above knows ten kinds of orders. An order in a word that it does not know ("Erase", "Reset") is seen here: by its first word.
 # What a clause may order, and how many clauses do so in all sources. A count that changes: read the new clause ("change", "exchange" and "touch" are always "nothing").
 ACTIONS = """
-    activate:2 add:5 adopt:1 apply:2 approve:5 begin:17 change:54 close:22 commit:12 confirm:1 connect:1 correct:14 create:2 delete:6 deploy:25 discard:6 enable:1 enter:1 exchange:3 freeze:2 init:2
+    activate:2 add:5 adopt:1 apply:2 approve:5 begin:17 change:54 close:22 commit:12 confirm:1 connect:1 correct:14 create:2 delete:7 deploy:25 discard:6 enable:1 enter:1 exchange:3 freeze:2 init:2
     install:2 launch:2 merge:2 move:3 open:31 press:23 publish:1 put:18 redeploy:10 remove:2 replace:1 restart:1 restore:1 reuse:1 revert:1 run:4 set:4 squash:1 stage:16 start:2 stop:13 take:22 touch:2
     turn:1 type:11 unlock:2 use:2 write:6
 """
 # Every other first word of a clause: no order that changes anything on Railway, on this Mac or in the record.
 OTHER_FIRST_WORDS = """
-    good other over scheduled stay those boot cold comes during exit folders owner repair itself kill member pending phase shut started stays supervisor test their through unknown
+    good he other over scheduled stay those boot cold comes during exit folders owner repair itself kill member pending phase shut started stays supervisor test their through unknown
     a accept acceptance additional admin admission adopted after again against ago alert all always an and andre another answer any anything approval approved asked asking at authenticated authority b
     backup baseline before binding both bound branch but by call capacity capture captured chain changed changes check checked checklist client closed committed committing compare compared compliance
     config contact control converge converged coordinator copy crashed created credential credentialplan cron custody d darksiedceo decision decisions dedicated default deferred deployed deploying

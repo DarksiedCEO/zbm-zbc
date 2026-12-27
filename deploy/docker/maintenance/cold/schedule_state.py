@@ -9,9 +9,11 @@ import copy,hashlib,re,sqlite3
 from pathlib import Path
 from owner_wire import canonical,decode,Refused
 from telling import when
-MAX_TESTS=8;QUIET=900;AHEAD=900;WAY=900;WAY_SHUT=1800;WAY_OPEN=10800
+MAX_TESTS=8;QUIET=900;AHEAD=900;WAY=900;WAY_SHUT=1800
+WHOLE=4*3600;WAY_OPEN=WHOLE # the longest backup that keeps every limit of its steps, with all waits before it: 3 h 16 min (test_what_is_known_before). After that it hangs
 OVER=('COMPLETE','REPAIRED_COMPLETE','GIVEN_UP') # the next due counts
 MEMBERS=('ledger','finance','legal','compliance','seo')
+ANOTHER='the observer is armed for another first due'
 NOBODY={'trouble':None,'way':None,'epoch':0,'heard':0,'command':None,'opened':None,'open':None,'start':0,'count':0,'notices':{},'refusal':None,'blocked':None}
 NOTICES=('START_AT_RISK','STORAGE_HALF','STORAGE_URGENT','STORAGE_NOT_MEASURED','APPLICATION_SAYS_ITS_STORE_IS_DAMAGED','APPLICATION_DOES_NOT_ANSWER')
 STAGES={'before':'before it began','notify_started':'when it was announced to the observer','capture':'in the look before it, or while the five were shut','retire':'at its end','notify_complete':'when its end was announced','advance':'when the next one was prepared'}
@@ -54,7 +56,8 @@ class Schedule:
   v={'version':1,'first_due':first_due,'cadence':cadence,'grace':grace};self.transaction()
   try:
    old=self.configuration()
-   if old is not None:check(old==v)
+   if old is not None:
+    if old!=v:raise Refused(ANOTHER)
    else:
     # No ambiguous retroactive migration of an already-running unarmed monitor.
     check(self.current() is None)
@@ -210,6 +213,7 @@ class Schedule:
   first,step,grace=config['first_due'],config['cadence'],config['grace'];due=first+(now-grace-first)//step*step if now>=first+grace else None
   if v is not None and v['phase']in ('FAILED','GIVEN_UP') and (due is None or v['due']>due) and (v['phase']=='FAILED' or v['due']<=now+AHEAD):due=v['due'] # at once
   if due is None or due<=done:return None
+  if v is not None and v['due']==due and v['phase']in ('BOUND','DISPATCHED') and now<due+WHOLE:return None # it runs; each of its steps has a limit of its own
   if v is not None and v['phase']in OVER and v['due']>now+AHEAD:v=None # says nothing of today
   over=v is None or v['phase']in ('COMPLETE','REPAIRED_COMPLETE') or v['phase']=='GIVEN_UP' and v['due']!=due
   return due,'MISSING' if over else 'FAILED' if v['phase']in ('FAILED','GIVEN_UP') else 'OVERDUE',v
@@ -219,6 +223,7 @@ class Schedule:
   if r is None or r['due']!=due:return ['why: not known to the observer; the coordinator did not say it',command or 'what to do: look at the logs of backup-trigger and of the coordinator at that time. If the cause stays, the next one is refused as well']
   who=r['member'] or 'coordinator';why='why: %s, at %s, %s'%(r['word'],who,STAGES.get(r['stage'],'at the step '+r['stage']))
   more={'STORE_OVER_ITS_BACKUP_LIMIT':'no more clients until the storage release is in; call the coordinator. Until then every backup is refused, of all five',
+   'THE_COORDINATOR_HAS_NO_ROOM_FOR_A_BACKUP_AND_ITS_WAY_BACK':'call the coordinator of this project: the volume of the coordinator is nearly full. Until then every backup is refused, of all five',
    'THE_COORDINATOR_CANNOT_WRITE':'call the coordinator of this project: the volume of the coordinator is full or broken. Until then every backup is refused, of all five',
    'NO_ROOM_FOR_A_BACKUP':'call the coordinator: the volume of %s has no room for a backup. Until then every backup is refused, of all five'%who,
    'OWNER_CAPACITY_POLICY_MISMATCH':'give %s the same BACKUP_CAPACITY_POLICY as the coordinator and deploy it again. Until then every backup is refused, of all five'%who}.get(r['word'])
@@ -229,6 +234,7 @@ class Schedule:
   w,m,since=n['word'],n['member'],'since: '+when(n['since'])
   if w in ('STORAGE_HALF','STORAGE_URGENT'):
    full=n['used']>n['limit']
+   if n['what']=='seconds to copy':return add('STORAGE:'+m,w+(':FULL' if full else ''),'STORAGE' if w=='STORAGE_HALF' else 'URGENT STORAGE','what: the copy to B2 of %s took %d of the %d seconds that it may take.'%(m if m!='coordinator' else 'the last backup, its check,',n['used'],n['limit']),'At the limit every backup fails. The services stay open.',since,'what to do: call the coordinator of this project')
    if m in ('coordinator','observer'):return add('STORAGE:'+m,w+(':FULL' if full else ''),'STORAGE' if w=='STORAGE_HALF' else 'URGENT STORAGE','what: the own volume of the %s is %d %% full: %s, %d of %d.'%(m,100*n['used']//max(1,n['limit']),n['what'],n['used'],n['limit']),'When it is full nothing can be written there: no backup, and no reopening.' if m=='coordinator' else 'When it is full nobody can be mailed.',since,'what to do: call the coordinator of this project')
    add('STORAGE:'+m,w+(':FULL' if full else ''),'STORAGE' if w=='STORAGE_HALF' else 'URGENT STORAGE','what: %s has used %d %% of what a backup allows: %s, %d of %d.'%(m,100*n['used']//max(1,n['limit']),n['what'],n['used'],n['limit']),
     'No backup of any service is possible now. The services stay open.' if full else 'At the limit no backup of any service is possible any more. The services stay open.',since,

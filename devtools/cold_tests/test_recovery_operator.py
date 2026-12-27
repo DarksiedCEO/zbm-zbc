@@ -25,7 +25,7 @@ class Operator(unittest.TestCase):
    client=Mock();client.call.side_effect=[{},response]
    with self.assertRaises(Refused):wait_result(client,req,clock=lambda:0,sleep=lambda _:None)
  def test_whole_deadline(self):
-  req={'kind':'recover'};client=Mock();times=iter([0,901])
+  req={'kind':'recover'};client=Mock();times=iter([0,7201])
   with self.assertRaises(Refused):wait_result(client,req,clock=lambda:next(times),sleep=lambda _:None)
   self.assertEqual(client.call.call_count,1)
 if __name__=='__main__':unittest.main()

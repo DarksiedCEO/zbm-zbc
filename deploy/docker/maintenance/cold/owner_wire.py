@@ -4,6 +4,24 @@ from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 MEMBERS=('ledger','finance','legal','compliance','seo')
 MAX_REQUEST=4096;MAX_RESPONSE=32768
 class Refused(RuntimeError):pass
+LOST='control outcome unavailable'
+ACTIVE='operation active; poll status'
+class NoAnswer(Refused):
+ """Nobody said no: there was no answer, or none that proves whose it is, or the other side does not know itself how far it came. The deed may have been done.
+ A plain Refused from a call is always the clear and authenticated no of the other side, or something that was never sent. cause: for the log."""
+ def __init__(self,cause):super().__init__(LOST);self.cause=str(cause)[:60]
+class Unheard(Refused):
+ """The server: the order did not arrive whole. It says nothing against it."""
+def lost(exc):return str(exc)==LOST
+def cause(exc):v=getattr(exc,'cause',None);return {'cause':v} if v else {}
+def again(ask,seconds=30):
+ """A question that changes nothing is asked until there is an answer, or a no."""
+ end=time.monotonic()+seconds
+ while True:
+  try:return ask()
+  except Refused as exc:
+   if not lost(exc) or time.monotonic()>end:raise
+  time.sleep(.5)
 def canonical(v):return json.dumps(v,sort_keys=True,separators=(',',':'),allow_nan=False).encode()
 def decode(raw):
  def pairs(rows):
@@ -50,10 +68,12 @@ class Client:
    out=bytes(out)
    if len(out)!=n or not hmac.compare_digest(r.getheader('X-MAC',''),mac(self.key,'response:'+path,nonce,out)):raise Refused('response authentication')
    value=decode(out)
-   if r.status!=200:raise Refused(str(value.get('error','control refusal'))[:100])
-   return value
-  except (OSError,http.client.HTTPException,ValueError):raise Refused('control outcome unavailable') from None
+   if type(value)is not dict:raise Refused('response schema')
+  except (OSError,http.client.HTTPException,ValueError,Refused) as exc:raise NoAnswer(exc if isinstance(exc,Refused) else type(exc).__name__) from None
   finally:c.close()
+  if r.status==200:return value
+  if value.get('unsure')is True:raise NoAnswer('there: '+str(value.get('error')))
+  raise Refused(str(value.get('error','control refusal'))[:100])
 from dual_stack import DualStackMixin
 class Server(DualStackMixin,ThreadingHTTPServer):
  daemon_threads=True;block_on_close=False
@@ -82,16 +102,18 @@ class Handler(BaseHTTPRequestHandler):
    end=time.monotonic()+2;raw=bytearray()
    while len(raw)<n:
     left=end-time.monotonic()
-    if left<=0:raise Refused('request deadline')
+    if left<=0:raise Unheard('request deadline')
     self.connection.settimeout(left);part=self.rfile.read1(min(4096,n-len(raw)))
-    if not part:raise Refused('short request')
+    if not part:raise Unheard('short request')
     raw.extend(part)
    raw=bytes(raw)
    if len(raw)!=n or not hmac.compare_digest(self.headers.get('X-MAC',''),mac(self.server.key,'request:'+self.path,nonce,raw)):raise Refused('authentication')
    result=self.server.dispatch(self.path,decode(raw))
-  except Exception as exc:status=409;result={'error':str(exc)[:100] if isinstance(exc,Refused) else type(exc).__name__}
+  except Exception as exc:
+   status=409;result={'error':str(exc)[:100] if isinstance(exc,Refused) else type(exc).__name__}
+   if isinstance(exc,(NoAnswer,Unheard)) or not isinstance(exc,Refused):result['unsure']=True # not a clear no: somebody else gave no answer, or it broke in the middle
   out=canonical(result)
-  if len(out)>MAX_RESPONSE:status=409;out=b'{"error":"response envelope"}'
+  if len(out)>MAX_RESPONSE:status=409;out=b'{"error":"response envelope","unsure":true}'
   self.close_connection=True;self.send_response(status);self.send_header('Content-Length',str(len(out)));self.send_header('Connection','close');self.send_header('X-MAC',mac(self.server.key,'response:'+self.path,nonce,out));self.end_headers()
   try:self.wfile.write(out)
   except OSError:pass

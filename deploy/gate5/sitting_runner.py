@@ -3633,6 +3633,7 @@ LOG_FIELDS = {'owner': ({'boot', 'fenced', 'member', 'phase', 'reason', 'who'}, 
               'observer': ({'expected_due', 'reason', 'who'}, {'reason', 'who'}, {'event', 'primary', 'provider_message_ids', 'reason', 'secondary', 'who'},
                            {'event', 'level', 'reason', 'who'}, {'event', 'reason', 'who'})}  # the last two: a trouble begins or changes its level, and it is over (round 5 of the programs)
 LOG_REFUSED = {'member', 'phase', 'reason', 'who'}  # a program that did not start
+ANOTHER_FIRST_DUE = 'THE_OBSERVER_IS_ARMED_FOR_ANOTHER_FIRST_DUE'  # why the observer does not start on a volume that an earlier start armed
 BOOT = re.compile('[0-9a-f]{32}')
 TEST_EVENT = re.compile('test-[0-9]{4}')
 
@@ -3650,9 +3651,12 @@ def supervisor_lines(logs, services):
                 line = strict_json(found[2].encode(), 'SUPERVISOR_LOG')[1] if found else None
             except Refused:
                 line = None
+            if type(line) is dict and type(line.get('cause')) is str:  # round 7 of the programs: free text beside a word (an answer that was lost, and how). Nobody judges by it and no screen shows it
+                line = {k: v for k, v in line.items() if k != 'cause'}
             if type(line) is not dict or not all(k in line for k in ('who', 'reason')) or set(line) not in (*LOG_FIELDS[who], LOG_REFUSED):
                 raise refused_with('SUPERVISOR_LOG_LINE:' + name, [{'line': number, 'it_is': credential_plan.outside(text)}])
             need(line['who'] == who and (who != 'owner' or line['member'] == name), 'SUPERVISOR_LOG_OF_ANOTHER:' + name)
+            need(line['reason'] != ANOTHER_FIRST_DUE, 'OBSERVER_VOLUME_KEEPS_ANOTHER_FIRST_DUE')
             if set(line) == LOG_REFUSED:
                 raise refused_with('SUPERVISOR_DID_NOT_START:' + name, [{'its_reason': credential_plan.outside(line['reason'])}])
             need(who != 'owner' or type(line['boot']) is str and BOOT.fullmatch(line['boot']) is not None and type(line.get('fenced', False)) is bool, 'SUPERVISOR_LOG_ROW:' + name)
@@ -3732,14 +3736,14 @@ TROUBLES = {
     'APPLICATION_SAYS_ITS_STORE_IS_DAMAGED': ('DAMAGED', 'deploy that service again, then repair reopen: for that check all five are shut, and stay shut if the damage is real. If the business is in use, ask the coordinator of this project first'),
     'APPLICATION_DOES_NOT_ANSWER': ('NO_ANSWER', 'deploy that service again. If it does not open by itself within a minute: repair reopen'),
     'STORAGE_NOT_MEASURED': ('STORAGE', 'look at the log of that service, and deploy it again'),
-    'STORAGE': ('STORAGE', 'no client before the storage release. Contact the coordinator of this project: the mail says how full it is'),
+    'STORAGE': ('STORAGE', 'no client before the storage release. Contact the coordinator of this project: the mail says what is near its limit, the store or the time that its copy takes'),
     'START': ('START AT RISK', 'deploy only what cannot wait. Contact the coordinator of this project: the mail says how full it is'),
     'SHUT': ('LOCKED', 'the command that stands in the mail'), 'NOT_SETTLED': ('NOT_SETTLED', 'what the mail says: a command, or look at the log of the coordinator, and deploy it again'), 'NOT_HEARD': ('NOT_HEARD', 'look at the log of the coordinator, and deploy it again'),
     'BLOCKED': ('NO_BACKUP_POSSIBLE', 'what the mail says: it names the reason and one command. The business is open, only the next backup cannot begin'),
     'NO_BACKUP': ('BACKUP_FAILED', 'contact the coordinator of this project'), 'ARCHIVE_FULL': ('ARCHIVE_FULL', 'contact the coordinator of this project'),
     'RECOVERY_LOCKED': ('LOCKED', 'contact the coordinator of this project')}
-OWN_VOLUME = {'coordinator': 'nothing can be written there: no backup, and no reopening', 'observer': 'nobody can be mailed'}
-FILLS_UP = ('STORAGE', 'START')  # their level is HALF, URGENT or FULL; at HALF the step may close, and the note names it
+OWN_VOLUME = {'coordinator': 'nothing can be written there: no backup, and no reopening. The mail may also name the time that a copy takes: at its limit every backup fails', 'observer': 'nobody can be mailed'}
+FILLS_UP = ('STORAGE', 'START')  # their level is HALF, URGENT or FULL; at HALF (half of the limit) the step may close, and the note names it
 
 def what_it_asks(key):
     """(the word in the subject of the mail of this key, what that mail says to do)."""
@@ -3778,7 +3782,7 @@ def observer_troubles(lines):
     if bad:
         word = bad[0]['subject_of_its_mail'].replace(' ', '_')
         raise refused_with('THE_OBSERVER_TOLD_A_TROUBLE:' + word, bad)
-    return [credential_plan.shortened(k, 80) for k in dict.fromkeys(noted)] + [k + ' (half full)' for k in half]
+    return [credential_plan.shortened(k, 80) for k in dict.fromkeys(noted)] + [k + ' (at half of its limit)' for k in half]
 
 def armed_at(lines):
     """Where the last line ARMED stands: with it a start of the observer begins, and it tells anew what stands."""

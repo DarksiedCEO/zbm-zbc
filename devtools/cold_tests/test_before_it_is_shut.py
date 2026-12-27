@@ -338,21 +338,24 @@ class TheEntrance(told.Sitting):
         self.assertEqual(len(w.b2), 5)
 
     def test_only_the_last_answer_of_the_observer_is_lost(self):
-        """Round 4, 20."""
-        for arrives in (True, False):
-            with self.subTest(the_word_arrives=arrives):
+        """Round 4, 20. Once: it is said again at once. For longer than it is asked: the look does it."""
+        import owner_wire
+        quick = NS(monotonic=lambda: time.monotonic() * 100, sleep=lambda s: time.sleep(s / 100))
+        for arrives, times in ((True, 1), (False, 1), (True, 10 ** 6), (False, 10 ** 6)):
+            with self.subTest(the_word_arrives=arrives, times=times), patch.object(owner_wire, "time", quick):
                 w = self.begin(due_in=-5)
                 real, lost = w.c.observer.call, []
 
                 def call(path, body):
-                    if body.get("action") == "complete" and not lost:
+                    if body.get("action") == "complete" and len(lost) < times:
                         lost.append(real(path, body) if arrives else 1)
                         raise Refused("control outcome unavailable")
                     return real(path, body)
                 w.c.observer.call = call
                 w.due()
-                self.assertEqual((w.c.doc["phase"], len(lost)), ("RETIRED", 1))
-                self.assertEqual([self.look.look() for _ in range(2)], ["HAND_OVER_FINISHED", "FINE"])
+                self.assertEqual((w.c.doc["phase"], len(lost) > 1), ("OPEN", False) if times == 1 else ("RETIRED", True))
+                once, times = times == 1, 0
+                self.assertEqual([self.look.look() for _ in range(2)], ["FINE", "FINE"] if once else ["HAND_OVER_FINISHED", "FINE"])
                 self.assertEqual(w.observer.schedule.current()["phase"], "COMPLETE")
                 self.go(DAY, trigger=True)
                 self.assertEqual((len(w.b2), w.all_open()), (10, True))

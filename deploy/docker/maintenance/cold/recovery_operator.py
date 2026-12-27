@@ -1,8 +1,9 @@
 """One bounded nonsecret recovery trigger; the persistent service owns ingress."""
 import hashlib,re,time
-from owner_wire import Refused,canonical,decode
+from owner_wire import Refused,canonical,decode,lost
 from packaged_restore import selection
 
+WHOLE=7200 # one service after the other reads its copy, each up to its own limit, and 15 minutes for the rest
 def request_from_text(raw):
  if type(raw)is not str or not 1<=len(raw.encode())<=16384:raise Refused('bounded recovery selection required')
  request=decode(raw.encode())
@@ -13,11 +14,14 @@ def request_from_text(raw):
  return request
 
 def wait_result(client,request,*,clock=time.monotonic,sleep=time.sleep):
- digest=hashlib.sha256(canonical(request)).hexdigest();end=clock()+900
+ digest=hashlib.sha256(canonical(request)).hexdigest();end=clock()+WHOLE
  try:client.call('/submit',request)
  except Refused:pass # only query this exact intent; never repeat an uncertain start
  while clock()<end:
-  value=client.call('/status',{'kind':'recovery_status'})
+  try:value=client.call('/status',{'kind':'recovery_status'})
+  except Refused as exc:
+   if not lost(exc):raise
+   sleep(2);continue
   if type(value)is not dict or set(value)!={'state','request_sha256'} or value['request_sha256']!=digest:raise Refused('recovery response identity')
   if value['state']=='OPEN':return value
   if value['state']!='RUNNING':raise Refused('recovery closed or unresolved')

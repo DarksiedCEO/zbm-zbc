@@ -1,11 +1,11 @@
 """Run-level observer notifications; no business admission or provider authority.
 
-Normal coordinator worker calls serially. Ambiguous sends are never retried;
-reconcile reads the authenticated observer's current record without sending.
+Normal coordinator worker calls serially. Without an answer the same word is said again: the observer
+answers it with the record that it has. reconcile reads the authenticated observer's current record without sending.
 """
 import os,stat,copy
 from pathlib import Path
-from owner_wire import Refused,canonical,decode
+from owner_wire import Refused,canonical,decode,again
 from leftover import publish
 from schedule_state import valid_due,valid_run
 import b2_adapter as b
@@ -49,7 +49,7 @@ class Link:
   if any(r.get('phase')!='DONE' for r in records.values()) or 'complete' in records or 'failed' in records:raise Refused('notification sequence closed')
   if action!='started' and 'started' not in records:raise Refused('start acknowledgment required')
   records[action]={'phase':'PENDING','proof':copy.deepcopy(proof),'result':None};self.save(v)
-  value=self.client.call('/submit',{'action':action,'due':self.due,'run':self.run})
+  value=again(lambda:self.client.call('/submit',{'action':action,'due':self.due,'run':self.run}))
   value=self.verified(action,value,proof)
   records[action].update(phase='DONE',result=value);self.save(v);return value
  def reconcile(self,action):

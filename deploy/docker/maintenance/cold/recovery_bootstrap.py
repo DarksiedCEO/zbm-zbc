@@ -4,7 +4,7 @@ Partial transition is closed and unsupported: a fresh-volume restore is required
 No incident adoption, journal reset, or synthetic cleanup proof.
 """
 import copy,hashlib,secrets
-from owner_wire import Refused,canonical,decode,MEMBERS
+from owner_wire import Refused,canonical,decode,MEMBERS,again
 from metadata_retirement import read,save
 
 def digest(v):return hashlib.sha256(canonical(v)).hexdigest()
@@ -49,7 +49,7 @@ def advance(c):
  c.update(phase='RECOVERY_RETIRING_CLOSED',recovery_bootstrap=intent)
  for m in MEMBERS:
   body={'kind':'recovery-bootstrap-permit','member':m,'boot':c.doc['boots'][m],'run':c.doc['run']};p=permit(c,body)
-  result=c.clients[m].call('/submit',{'action':'recovery-bootstrap-retire','member':m,'boot':body['boot'],'run':body['run'],'proof_sha256':digest(p)})
+  result=again(lambda:c.clients[m].call('/submit',{'action':'recovery-bootstrap-retire','member':m,'boot':body['boot'],'run':body['run'],'proof_sha256':digest(p)}))
   if result!={'member':m,'boot':body['boot'],'proof_sha256':digest(p),'state':'RECOVERY_BOOTSTRAP_RETAINED'}:raise Refused('bootstrap retirement unknown')
  c.update(run=a['next_run'],receipts={},barrier=None,seals={},phase='RECOVERY_READY_TO_PUBLISH',recovery_bootstrap={**intent,'state':'RETAINED'})
  c.counts={}

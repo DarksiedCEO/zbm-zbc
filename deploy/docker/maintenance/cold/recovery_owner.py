@@ -51,16 +51,20 @@ def install(o):
    closed()
    if body['action']=='recovery-bind':
     if path!='/submit':raise Refused('binding write path')
-    if profile is not None:raise Refused('recovery already bound')
     phase=body.get('phase')
+    if profile is not None:
+     if phase=='commit' and set(body)=={'member','boot','action','phase'}:return {'state':'BOUND'} # its answer was lost
+     raise Refused('recovery already bound')
     if phase=='begin':
-     if set(body)!={'member','boot','action','phase','bytes','sha256'} or binding is not None or type(body['bytes'])is not int or not 1<=body['bytes']<=262144 or not re.fullmatch('[0-9a-f]{64}',str(body['sha256'])):raise Refused('binding shape')
-     binding={'raw':bytearray(),'bytes':body['bytes'],'sha256':body['sha256'],'deadline':time.monotonic()+30};return {'state':'RECEIVING'}
+     if set(body)!={'member','boot','action','phase','bytes','sha256'} or binding is not None and any(binding[k]!=body[k] for k in ('bytes','sha256')) or type(body['bytes'])is not int or not 1<=body['bytes']<=262144 or not re.fullmatch('[0-9a-f]{64}',str(body['sha256'])):raise Refused('binding shape')
+     if binding is None:binding={'raw':bytearray(),'bytes':body['bytes'],'sha256':body['sha256'],'deadline':time.monotonic()+30}
+     return {'state':'RECEIVING'}
     if binding is None or time.monotonic()>binding['deadline']:raise Refused('binding expired')
     if phase=='chunk':
-     if set(body)!={'member','boot','action','phase','offset','chunk'} or type(body['offset'])is not int or body['offset']!=len(binding['raw']) or type(body['chunk'])is not str or len(body['chunk'])>2048:raise Refused('binding chunk')
+     if set(body)!={'member','boot','action','phase','offset','chunk'} or type(body['offset'])is not int or not 0<=body['offset']<=len(binding['raw']) or type(body['chunk'])is not str or len(body['chunk'])>2048:raise Refused('binding chunk')
      raw=base64.b64decode(body['chunk'],validate=True)
-     if not raw or len(binding['raw'])+len(raw)>binding['bytes']:raise Refused('binding bound')
+     if raw and binding['raw'][body['offset']:body['offset']+len(raw)]==raw:return {'state':'RECEIVING'} # it has it
+     if not raw or body['offset']!=len(binding['raw']) or len(binding['raw'])+len(raw)>binding['bytes']:raise Refused('binding bound')
      binding['raw'].extend(raw);return {'state':'RECEIVING'}
     if phase!='commit' or set(body)!={'member','boot','action','phase'} or len(binding['raw'])!=binding['bytes'] or hashlib.sha256(binding['raw']).hexdigest()!=binding['sha256']:raise Refused('binding digest')
     p=json.loads(binding['raw']);fields={'set_id','account','invoice','client','acceptance','tenant','audit','inventory'}

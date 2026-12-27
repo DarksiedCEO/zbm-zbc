@@ -4,7 +4,7 @@ The coordinator constructs this adapter over its retained fixed roster. This
 module is also the CLI command contract; secret custody remains parent stdin.
 """
 import copy,time
-from owner_wire import Refused,MEMBERS
+from owner_wire import Refused,MEMBERS,lost,again
 from repair_state import digest
 from owner_wire import canonical
 from given_up import FIRST
@@ -17,9 +17,10 @@ def owner_resolution(c,member,operation,command):
  # may only poll the same incident; it cannot create another repair identity.
  try:c.clients[member].call('/repair',body)
  except Refused:pass
- end=time.monotonic()+110
+ import b2_adapter as b2
+ end=time.monotonic()+(b2.of(9,c.doc['seals'][member])+30 if command=='retry-upload' else 110)
  while time.monotonic()<end:
-  out=c.clients[member].call('/repair-status',{'member':member,'boot':body['boot'],'incident':operation,'command':command})
+  out=again(lambda:c.clients[member].call('/repair-status',{'member':member,'boot':body['boot'],'incident':operation,'command':command}))
   if out.get('identity')!={'member':member,'run':body['run'],'operation':operation} or out.get('incident_sha256')!=body['incident_sha256']:raise Refused('repair original binding mismatch')
   p=out.get('repair')
   if p is not None:
@@ -34,14 +35,14 @@ def owner_resolution(c,member,operation,command):
 
 def operator_reopen(client):
  """One submit that names the last one it saw; then only reads. A lost answer never opens twice."""
- seen=client.call('/repair-status',{'command':'reopen'})
+ seen=again(lambda:client.call('/repair-status',{'command':'reopen'}))
  if seen['end_backup_first']:
   print(canonical({'comes_first':seen['end_backup_first']}).decode(),flush=True)
   raise Refused(FIRST)
  patience=10
  try:client.call('/repair',{'command':'reopen','after':seen['number']})
  except Refused as exc:
-  if str(exc)!='control outcome unavailable':raise
+  if not lost(exc):raise
   patience=75 # it may begin only when the coordinator has ended a look
  end=time.monotonic()+900;idle=0 # it waits up to 480 s for the scheduled work of an application, and then opens
  while time.monotonic()<end:
@@ -66,7 +67,7 @@ def operator_command(client,command,run=None):
   from repaired_retirement import operator_finish
   return operator_finish(client)
  if command not in ('inspect','retry-upload','finish-cleanup','recover-catalog'):raise Refused('fixed command required')
- status=client.call('/repair-status',{'kind':'repair_inspect'})
+ status=again(lambda:client.call('/repair-status',{'kind':'repair_inspect'}))
  if command=='inspect':return status
  body={'command':command,'run':status['run'],'incident_sha256':status['incident_sha256']}
  if command=='finish-cleanup' and status.get('repair')is not None:
@@ -75,10 +76,10 @@ def operator_command(client,command,run=None):
   body=copy.deepcopy(prior)
  try:client.call('/repair',body)
  except Refused as exc: # a lost answer is asked for below, never with a new identity
-  if str(exc)!='control outcome unavailable':raise
- end=time.monotonic()+600
+  if not lost(exc):raise
+ end=time.monotonic()+3600 # it reads all copies in B2 again
  while time.monotonic()<end:
-  status=client.call('/repair-status',{'kind':'repair_inspect'});r=status.get('repair')
+  status=again(lambda:client.call('/repair-status',{'kind':'repair_inspect'}));r=status.get('repair')
   if r and r.get('request')==body and r.get('phase')in ('RESOLVED','UNRESOLVED'):
    if r['phase']!='RESOLVED':raise Refused('repair unresolved')
    return status

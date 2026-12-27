@@ -11,7 +11,7 @@ class Budget:
     failed: bool=False
     @classmethod
     def start(cls, seconds=120, commands=64, output_bytes=8*1024*1024):
-        if not (0<seconds<=120 and 0<commands<=64 and 0<output_bytes<=96*1024*1024):
+        if not (0<seconds<=3600 and 0<commands<=64 and 0<output_bytes<=96*1024*1024):
             raise TransferRefused('INVALID_BUDGET')
         return cls(time.monotonic()+seconds,commands,output_bytes)
 
@@ -24,7 +24,7 @@ def run_fixed(argv, *, env, cwd, budget, output_limit=1024*1024):
     """
     if budget.failed or budget.commands_left<=0 or time.monotonic()>=budget.deadline:
         budget.failed=True;raise TransferRefused('BUDGET_EXHAUSTED')
-    if not (0<output_limit<=8*1024*1024):
+    if not (0<output_limit<=9*1024*1024):
         budget.failed=True;raise TransferRefused('INVALID_OUTPUT_LIMIT')
     budget.commands_left-=1
     p=None;sel=selectors.DefaultSelector();out=bytearray();total=0

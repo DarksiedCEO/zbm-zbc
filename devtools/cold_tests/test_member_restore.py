@@ -1,5 +1,5 @@
 import _runtime_path
-import hashlib,json,os,tempfile,unittest
+import hashlib,io,json,os,tarfile,tempfile,unittest
 from pathlib import Path
 from unittest.mock import patch
 import member_restore as m
@@ -25,8 +25,14 @@ class MemberRestore(unittest.TestCase):
   if args[0]=='check':return b''
   if args[0]=='ls':return b'\n'.join(b.canonical({'type':'file','path':n}) for n in (['/catalog.json'] if '/catalog/' in repo else ['/manifest.json','/book.jsonl']))
   if args[-1]=='/catalog.json':return b.canonical(self.cat)
-  if args[-1]=='/manifest.json':return b.canonical(self.man)
-  return self.raw
+  return self.archive(self.raw)
+ def archive(self,raw):
+  """As `restic dump --archive tar`."""
+  out=io.BytesIO()
+  with tarfile.open(fileobj=out,mode='w') as t:
+   for name,data in (('manifest.json',b.canonical(self.man)),('book.jsonl',raw)):
+    i=tarfile.TarInfo(name);i.size=len(data);t.addfile(i,io.BytesIO(data))
+  return out.getvalue()
  def go(self,member='finance',locator=None):return m.restore_member(member,'synthetic-password',{'key_id':'synthetic-id','application_key':'synthetic-key'},locator or self.loc)
  def test_data_root_restore_preserves_existing_target(self):
   real_path=Path
@@ -62,7 +68,7 @@ class MemberRestore(unittest.TestCase):
   self.assertFalse(self.calls)
  def test_corrupt_and_truncated_content_write_nothing(self):
   for raw in (b'x'*len(self.raw),self.raw[:-1]):
-   with patch.object(m,'run_fixed',side_effect=lambda argv,**kw: raw if argv[-1]=='/book.jsonl' else self.command(argv,**kw)):
+   with patch.object(m,'run_fixed',side_effect=lambda argv,**kw: self.archive(raw) if argv[-1]=='/' else self.command(argv,**kw)):
     with self.assertRaisesRegex(b.Refused,'CONTENT_MISMATCH'):self.go()
    self.assertFalse(list((self.root/'finance').iterdir()))
  def test_write_failure_preserves_intent_and_refuses_retry(self):

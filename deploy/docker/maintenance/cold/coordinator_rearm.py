@@ -1,12 +1,12 @@
 """One reopening of all five, by a person or by itself: closed, locked, bound, started, verified, published together. It can be repeated after any interruption."""
 import copy,time,threading
-from owner_wire import Refused,MEMBERS,decode
+from owner_wire import Refused,MEMBERS,decode,lost,cause
 from metadata_retirement import read,save,sync
 from idle_rearm import FIT,floor,intent,of
 from supervisor_log import word
 from leftover import aside,mark,marked,settled
 from given_up import successes,put_aside,to_end,FIRST,command as end_command
-from scheduled_trigger import alive
+from scheduled_trigger import alive,let_end
 from condition import SILENT,WORKING,TIMETABLE,working
 
 def load(c):return decode(read(c.root/'idle-rearm.json'))
@@ -17,13 +17,13 @@ def permit(c,b):
  return v
 
 SILENCE='all are opened, but one has not said so yet'
-class NoAnswer(Refused):
+class Silence(Refused):
  """Nobody said no. It is no reason to shut what is open."""
 def call(c,m,action,v):
  c.about=m;body={'member':m,'boot':v['boots'][m],'identity':v['identity'],'action':action}
  try:c.clients[m].call('/rearm',body)
  except Refused as exc:
-  if str(exc)!='control outcome unavailable':raise # it said no, and began nothing
+  if not lost(exc):raise # it said no, and began nothing
  end=time.monotonic()+55;again=time.monotonic()+5
  while time.monotonic()<end:
   if time.monotonic()>again: # it may never have heard of it; one that did only says how far it is
@@ -40,14 +40,21 @@ def call(c,m,action,v):
    if record['phase']!='PENDING':
     exc=Refused('owner rearm unknown; restore required');exc.owner_says=record.get('reason');raise exc
   time.sleep(.05)
- raise NoAnswer('owner rearm deadline; restore required')
+ raise Silence('owner rearm deadline; restore required')
 
 def ended(c,last):
  """The last reopening is over. VERIFIED with the number of run.json: all was written before the first publication, only its last word is missing (finish)."""
  return last is None or last['phase']=='DONE' or last['phase']=='VERIFIED' and last['number']==of(c.doc)
+def put_back(c):
+ """The file of the reopening before, after one that was refused before anybody was shut."""
+ if getattr(c,'kept',None)is None:return
+ path=c.root/'idle-rearm.json';last=c.kept[0]
+ if last is None:path.unlink(missing_ok=True);sync(c.root)
+ else:save(path,last)
+ c.kept=None
 def finish(c,states):
  """Its last word, as soon as all five say that they are open. Asked by every look."""
- last=before(c)
+ put_back(c);last=before(c)
  if last is None or last['phase']=='DONE' or not ended(c,last):return
  if all(m in states and states[m].get('boot')==last['boots'][m] and states[m].get('phase')=='OPEN' and not states[m].get('in_doubt',True) for m in MEMBERS):
   save(c.root/'idle-rearm.json',dict(last,phase='DONE'))
@@ -111,7 +118,7 @@ def run(c,by):
  from coordinator import START,STOP
  from schedule_advance import settle
  from incident_archive import control_capacity
- path=c.root/'idle-rearm.json';last=before(c);settle(c)
+ put_back(c);path=c.root/'idle-rearm.json';last=before(c);settle(c)
  if by=='ITSELF' and not ended(c,last):raise Refused('existing rearm; restore fallback required')
  if by=='ITSELF' and marked(c.root):raise Refused('interrupted write')
  end=time.monotonic()+480
@@ -133,8 +140,9 @@ def run(c,by):
   c.about=None
   if by=='PERSON':give_up(c)
  except BaseException:
-  if last is None:path.unlink(missing_ok=True);sync(c.root)
-  else:save(path,last)
+  c.kept=(last,)
+  try:put_back(c)
+  except (Refused,OSError):pass # the next look does it, and says so as long as it cannot
   raise
  c.front.close();published=False
  try:
@@ -154,7 +162,7 @@ def run(c,by):
   c.counts={};c.save(new);c.catalog.proof=None;c.completion.published=None;published=True;silent=None
   for m in MEMBERS:
    try:call(c,m,'publish',v)
-   except NoAnswer:silent=silent or m
+   except Silence:silent=silent or m
   c.about=silent;c.front.open()
  except BaseException as exc:
   c.front.close();v=dict(v,phase='UNKNOWN',broke={'member':c.about,'reason':getattr(exc,'owner_says',None)or word(exc)},fallback='reopen')
@@ -167,7 +175,7 @@ def run(c,by):
    try:c.clients[m].call('/rearm-close',{'member':m,'boot':boots[m],'identity':v['identity']})
    except BaseException:pass
   raise
- if silent:raise NoAnswer(SILENCE)
+ if silent:raise Silence(SILENCE)
  v=dict(v,phase='DONE')
  try:save(path,v);settled(c.root) if by=='PERSON' else None
  except (Refused,OSError):pass # they are open, and the next look writes it
@@ -179,9 +187,11 @@ def number(c):
 def control_reopen(c,path,b):
  if path=='/repair-status':
   if b!={'command':'reopen'}:raise Refused('fixed rearm command')
+  active=bool(c.repair_worker and c.repair_worker.is_alive()) # asked first: what is read after it is not older
   last=before(c) # one look: a reopening that goes on writes it meanwhile
-  return {'number':last.get('number',0) if last else 0,'active':bool(c.repair_worker and c.repair_worker.is_alive()),'end_backup_first':end_command(c.doc) if to_end(c.doc) else None,'why':getattr(c,'why_shut',None),'last':{k:last[k] for k in ('number','phase','by','boots','next_run','broke') if k in last} if last else None}
+  return {'number':last.get('number',0) if last else 0,'active':active,'end_backup_first':end_command(c.doc) if to_end(c.doc) else None,'why':getattr(c,'why_shut',None),'last':{k:last[k] for k in ('number','phase','by','boots','next_run','broke') if k in last} if last else None}
  if path!='/repair' or set(b)!={'command','after'} or type(b['after'])is not int:raise Refused('fixed rearm command')
+ let_end(c)
  with c.control_lock:
   if number(c)!=b['after']:raise Refused('another reopening came first')
   if c.normal_active or alive(c) or c.repair_worker and c.repair_worker.is_alive():raise Refused('coordinator busy')
@@ -194,7 +204,7 @@ def begin(c,by):
   try:
    c.why_shut=c.about=None;c.tell('REOPEN_BY_'+by);run(c,by);c.tell('OPENED')
   except BaseException as exc:
-   c.why_shut={'reason':getattr(exc,'owner_says',None)or word(exc),'member':c.about};c.tell(c.why_shut['reason'] if str(exc)==SILENCE else 'STAYS_SHUT_'+c.why_shut['reason'],c.about,**({'command':end_command(c.doc)} if str(exc)==FIRST else {}))
+   c.why_shut={'reason':getattr(exc,'owner_says',None)or word(exc),'member':c.about};c.tell(c.why_shut['reason'] if str(exc)==SILENCE else 'STAYS_SHUT_'+c.why_shut['reason'],c.about,**cause(exc),**({'command':end_command(c.doc)} if str(exc)==FIRST else {}))
   finally:
    with c.control_lock:c.normal_active=False
  c.repair_worker=threading.Thread(target=work,daemon=True);c.repair_worker.start()

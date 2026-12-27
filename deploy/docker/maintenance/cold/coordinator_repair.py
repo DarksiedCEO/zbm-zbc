@@ -22,13 +22,14 @@ def inspect(c):
 
 def submit(c,body):
  if set(body)!={'command','run','incident_sha256'} or body['command']not in ('retry-upload','finish-cleanup','recover-catalog'):raise Refused('fixed repair command')
+ from scheduled_trigger import busy_other,let_end
+ let_end(c)
  with c.control_lock:
   if c.doc.get('ended'):raise Refused('this backup was ended')
   existing=c.doc.get('repair_rpc')
   if existing is not None:
    if existing['request']!=body:raise Refused('another repair intent exists')
    if body['command']!='finish-cleanup' or existing['phase']not in ('APPLYING','UNRESOLVED'):return inspect(c)
-  from scheduled_trigger import busy_other
   if c.normal_active or busy_other(c) or c.repair_worker and c.repair_worker.is_alive():raise Refused('coordinator effect active')
   if existing is None and (body['run']!=c.doc['run'] or body['incident_sha256']!=digest(c.doc)):raise Refused('current incident binding')
   if body['command']=='retry-upload':

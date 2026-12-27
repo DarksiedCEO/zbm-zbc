@@ -1,7 +1,7 @@
 """One bounded same-boot repaired disposition; no archive eviction or data deletion."""
 import copy,hashlib,threading,time,re
 from pathlib import Path
-from owner_wire import Refused,MEMBERS,canonical,decode
+from owner_wire import Refused,MEMBERS,canonical,decode,again
 from metadata_retirement import read,save
 from repaired_owner import immutable
 from distributed_transfer import require_proof,preflight_catalog
@@ -141,8 +141,9 @@ def finish(c):
 def control(c,path,body):
  if body!={'command':'finish-repaired-run'}:raise Refused('fixed repaired command')
  if path=='/repair-status':return {'active':bool(c.repair_worker and c.repair_worker.is_alive()),'phase':state(c)['phase'] if paths(c)[1].exists() else 'ABSENT','failure':getattr(c,'repaired_failure',None)}
+ from scheduled_trigger import busy_other,let_end
+ let_end(c)
  with c.control_lock:
-  from scheduled_trigger import busy_other
   if c.normal_active or busy_other(c) or c.repair_worker and c.repair_worker.is_alive():raise Refused('coordinator active')
   c.repaired_failure=None
   def work():
@@ -155,7 +156,7 @@ def operator_finish(client):
  except Refused:pass
  end=time.monotonic()+600
  while time.monotonic()<end:
-  s=client.call('/repair-status',{'command':'finish-repaired-run'})
+  s=again(lambda:client.call('/repair-status',{'command':'finish-repaired-run'}))
   if not s['active']:
    if s['phase']=='DONE' and s['failure']is None:return s
    raise Refused('repaired disposition unresolved; retain evidence')

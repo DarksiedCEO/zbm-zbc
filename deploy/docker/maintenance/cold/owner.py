@@ -1,7 +1,7 @@
 """Native one-member owner; control state never accounts for business requests."""
 import os,sys,json,secrets,time,threading,subprocess,signal,http.client,hashlib,fcntl,re
 from pathlib import Path
-from owner_wire import Client,Server,canonical,decode,Refused,MEMBERS,keycheck
+from owner_wire import Client,Server,canonical,decode,Refused,MEMBERS,keycheck,again,ACTIVE
 from owner_state import Journal
 from capacity_policy import capture_bytes,fingerprint
 from clean_receipt import python_receipt,ledger_receipt
@@ -214,6 +214,9 @@ class Owner:
   done.extend(v for v in self.repairs.resolved().values() if v['action']=='upload')
   if len(done)!=1:raise Refused('no exact original or repaired upload')
   return done[0]['result']
+ def cleaned(self,t,upload,run):
+  """The question changes nothing: without an answer it is asked again."""
+  return t.cleanup(upload,again(lambda:Client('coordinator','coordinator.railway.internal',27002,self.token).call('/status',{'kind':'complete_catalog','run':run})))
  def effect(self,action,run):
   if action in ('upload','verify_remote','cleanup','retire'):
    if self.phase!='OPEN' or self.child is None or self.child.poll() is not None:raise Refused('transfer requires reopened application')
@@ -224,12 +227,15 @@ class Owner:
     done.extend(v['result'] for v in self.repairs.resolved().values() if v['action']=='cleanup')
     if len(done)!=1:return (_ for _ in ()).throw(Refused('no exact cleanup'))
     return {'run':run,'catalog_sha256':done[0]['catalog_sha256'],'catalog_snapshot':done[0]['catalog_snapshot']}
-   t=Transfer(self.backup,self.password,self.sealed,self.transport_credentials)
-   if action=='upload':return t.upload()
-   done=[self.upload_result()]
-   if action=='verify_remote':return t.verify_remote(done[0])
-   proof=Client('coordinator','coordinator.railway.internal',27002,self.token).call('/status',{'kind':'complete_catalog','run':run})
-   return t.cleanup(done[0],proof)
+   from b2_adapter import of,UPLOAD,VERIFY,CLEANUP
+   t=Transfer(self.backup,self.password,self.sealed,self.transport_credentials);began=time.monotonic()
+   try:
+    if action=='upload':self.took.pop('copy',None);return t.upload()
+    done=[self.upload_result()]
+    if action=='verify_remote':return t.verify_remote(done[0])
+    return self.cleaned(t,done[0],run)
+   finally: # the step of the last backup that came nearest to its limit
+    now=[int(time.monotonic()-began+.99),of({'upload':UPLOAD,'verify_remote':VERIFY}.get(action,CLEANUP),self.sealed)];self.took['copy']=max(now,self.took.get('copy',[0,1]),key=lambda x:x[0]/x[1])
   if action=='start':return self.start(initial=True)
   if action=='publish':
    if self.phase!='VERIFIED_CLOSED':raise Refused('not verified')
@@ -284,6 +290,8 @@ class Owner:
    if path in ('/rearm','/rearm-status','/rearm-check'):
     from owner_rearm import dispatch
     return dispatch(self,path,body)
+   # A step is written down as done a moment before its thread has ended: that is no reason to refuse the next one.
+   if path=='/submit' and self.worker and self.worker.is_alive() and all(v.get('phase')!='PENDING' for v in self.journal.doc['operations'].values()):self.worker.join(5)
    if path=='/rearm-close':
     from owner_rearm import load
     v=load(self)
@@ -308,7 +316,7 @@ class Owner:
     from recovery_bootstrap import digest
     proof=Client('coordinator','coordinator.railway.internal',27002,self.token).call('/status',{'kind':'recovery-bootstrap-permit','member':self.member,'boot':self.boot,'run':body['run']})
     if digest(proof)!=body['proof_sha256']:raise Refused('bootstrap permit changed')
-    self.journal.retire_recovery(proof)
+    if (self.journal.doc.get('last_recovery')or{}).get('proof')!=proof:self.journal.retire_recovery(proof) # else it is done, and the answer was lost
     return {'member':self.member,'boot':self.boot,'proof_sha256':digest(proof),'state':'RECOVERY_BOOTSTRAP_RETAINED'}
    if path=='/relay-bind':
     if set(body)!={'member','boot','boots'} or body['boot']!=self.boot or self.phase!='CLOSED' or self.child is not None or self.journal.recovered:raise Refused('relay binding phase')
@@ -349,7 +357,9 @@ class Owner:
    if not isinstance(body['run'],str) or not re.fullmatch(r'cold-[0-9a-f]{32}',body['run']) or body['operation']not in tuple(body['run']+':'+self.member+':'+body['action']+':'+str(i) for i in (1,2)):raise Refused('run operation identity')
    if self.fenced or self.journal.recovered:raise Refused('owner fenced')
    if body['action']not in ('start','verify','publish','close','stop','seal','restart','upload','verify_remote','cleanup','retire'):raise Refused('fixed action')
-   if self.worker and self.worker.is_alive() or self.repairs.worker and self.repairs.worker.is_alive():raise Refused('operation active; poll status')
+   if body['operation'] in self.visible_operations():return self.view(body['operation']) # it has it: the same order once more only hears how far it is
+   if self.worker and self.worker.is_alive() or self.repairs.worker and self.repairs.worker.is_alive():raise Refused(ACTIVE)
+   Client('coordinator','coordinator.railway.internal',27002,self.token).call('/status',{'kind':'order-permit','order':body}) # it refuses what nobody waits for
    if not self.journal.begin(body['run'],body['operation'],body['action'],resolved=self.repairs.resolved()):return self.view(body.get('operation'))
    def invoke():
     self.why=body['action'].upper()

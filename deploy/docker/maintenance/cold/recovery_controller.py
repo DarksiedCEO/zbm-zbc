@@ -4,7 +4,7 @@ No arbitrary routes or provider ingestion bypass. Original signed redeliveries
 arrive on bounded stdin frames; Finance verifies them. Provider account/mode must match native Finance configuration.
 """
 import base64,hashlib,json,re,sys,time,select
-from owner_wire import MEMBERS,canonical,Refused
+from owner_wire import MEMBERS,canonical,Refused,again
 from coordinator import START
 from provider_recovery import ProviderInterval
 
@@ -17,18 +17,17 @@ def provider_scope(port,scope,now):
 def bind(client,member,boot,profile):
  raw=canonical(profile);base={'member':member,'boot':boot,'action':'recovery-bind'}
  if not 1<=len(raw)<=262144:raise Refused('profile bound')
- client.call('/submit',dict(base,phase='begin',bytes=len(raw),sha256=hashlib.sha256(raw).hexdigest()))
- for off in range(0,len(raw),1536):client.call('/submit',dict(base,phase='chunk',offset=off,chunk=base64.b64encode(raw[off:off+1536]).decode()))
- if client.call('/submit',dict(base,phase='commit'))!={'state':'BOUND'}:raise Refused('profile not bound')
+ send=lambda **more:again(lambda:client.call('/submit',dict(base,**more))) # the same part once more changes nothing there
+ send(phase='begin',bytes=len(raw),sha256=hashlib.sha256(raw).hexdigest())
+ for off in range(0,len(raw),1536):send(phase='chunk',offset=off,chunk=base64.b64encode(raw[off:off+1536]).decode())
+ if send(phase='commit')!={'state':'BOUND'}:raise Refused('profile not bound')
 
 def observation(co,member,key,sample):
  base={'member':member,'boot':co.doc['boots'][member],'action':'recovery-read','key':key,'sample':sample}
- # A lost submit reply is resolved only by status, never another effect request.
- try:co.clients[member].call('/submit',base)
- except Refused:pass
+ again(lambda:co.clients[member].call('/submit',base)) # it reads once for a key and a sample, however often it is asked
  end=time.monotonic()+25;raw=bytearray();identity=None
  while time.monotonic()<end:
-  v=co.clients[member].call('/status',dict(base,offset=len(raw)))
+  v=again(lambda:co.clients[member].call('/status',dict(base,offset=len(raw))))
   if v.get('state')=='PENDING':time.sleep(.1);continue
   if v.get('state')!='DONE' or type(v.get('bytes'))is not int or not 0<=v['bytes']<=4*1048576 or v.get('offset')!=len(raw):raise Refused('closed read incomplete')
   current=(v['bytes'],v.get('sha256'))
@@ -74,9 +73,9 @@ def execute(value,*,restore,coordinator_factory,provider_factory,deliveries,cloc
  try:
   co.front.close();co.discover()
   for m in MEMBERS:
-   p=co.clients[m].call('/status',{'action':'recovery-source','member':m,'boot':co.doc['boots'][m],'set_id':run})
+   p=again(lambda:co.clients[m].call('/status',{'action':'recovery-source','member':m,'boot':co.doc['boots'][m],'set_id':run}))
    if p!={'member':m,'boot':co.doc['boots'][m],'set_id':run,'manifest_sha256':data['data']['members'][m]['manifest_sha256']}:raise Refused('restored source mount mismatch')
-  for m in MEMBERS:co.clients[m].call('/relay-bind',{'member':m,'boot':co.doc['boots'][m],'boots':co.doc['boots']})
+  co.bind_relays()
   for m in START:co.command(m,'start')
   for m in MEMBERS:co.command(m,'verify')
   provider=provider_scope(provider_factory(value['stripe_key'],scope['mode']),scope,int(clock()));inventory=provider.inventory()
@@ -132,16 +131,16 @@ def restore_group(value,token,*,client_factory=None):
  locator=selection(value['selection']);factory=client_factory or (lambda m:Client(m,m+'.railway.internal',27002,token))
  clients={m:factory(m) for m in MEMBERS};boots={};receipts={}
  for m,c in clients.items():
-  v=c.call('/status',{'action':'recovery-restore','member':m,'boot':'discover'})
+  v=again(lambda:c.call('/status',{'action':'recovery-restore','member':m,'boot':'discover'}))
   if set(v)!={'member','boot','phase'} or v['member']!=m or v['phase']!='RESTORE_WAIT' or not re.fullmatch('[0-9a-f]{32}',str(v['boot'])):raise Refused('fresh recovery owner required')
   boots[m]=v['boot']
  for m,c in clients.items():
   op='restore-'+hashlib.sha256(canonical({'member':m,'locator':locator})).hexdigest();base={'action':'recovery-restore','member':m,'boot':boots[m],'operation':op}
-  try:c.call('/submit',dict(base,locator=locator))
-  except Refused:pass # no write retry; query exactly the same attempt
-  end=time.monotonic()+130
+  again(lambda:c.call('/submit',dict(base,locator=locator))) # one attempt there, however often it is asked
+  from member_restore import seconds
+  end=time.monotonic()+seconds(m)+30 # longer than the owner itself allows it
   while time.monotonic()<end:
-   v=c.call('/status',base)
+   v=again(lambda:c.call('/status',base))
    if v.get('operation')!=op:raise Refused('restore status identity')
    if v.get('state')=='PENDING':time.sleep(.1);continue
    r=v.get('receipt',{})

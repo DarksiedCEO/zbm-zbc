@@ -8,7 +8,7 @@ import threading,time,os,fcntl,stat
 from pathlib import Path
 from contextlib import contextmanager
 from owner_wire import Client,Refused,Server
-from schedule_state import Schedule,valid_due,valid_run
+from schedule_state import Schedule,valid_due,valid_run,ANOTHER
 
 from could_book import AHEAD
 FAR='the first due is too far ahead'
@@ -29,7 +29,7 @@ class Control:
    if self.schedule.configuration()is None and first_due>time.time()+AHEAD:raise Refused(FAR) # a new volume: typed wrong, no backup would ever come
    self.schedule.arm(first_due,cadence,grace=grace)
   except BaseException as exc:
-   self.close();raise Refused(FAR if str(exc)==FAR else 'observer ownership/configuration refused') from None
+   self.close();raise Refused(str(exc) if str(exc)in (FAR,ANOTHER) else 'observer ownership/configuration refused') from None
  def server(self,address=('0.0.0.0',27003)):
   return Server(address,self._token,self.dispatch)
  def close(self):
@@ -52,7 +52,7 @@ class Control:
   if self.measured is None or not 0<=now-self.measured<3600:
    from backup_room import own,level
    self.measured=now
-   try:n=level('observer',own(self.path.parent));self.schedule.own={n['word']+':observer':dict(n,since=now)} if n else {}
+   try:n=level('observer',own(self.path.parent));self.schedule.own={n['word']+':observer':dict(n,since=self.schedule.own.get(n['word']+':observer',{}).get('since',now))} if n else {}
    except OSError:pass # a file of the database came or went: in an hour again
   with self.store() as s:return s.observe(now)
  def delivery(self,number):

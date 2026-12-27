@@ -3,7 +3,7 @@
 Trusted owner must hold source exclusion and own a quota-bounded spool. This
 module never treats remote objects as local paths or grants cleanup authority.
 """
-import fcntl,hashlib,json,os,re,stat
+import fcntl,hashlib,io,json,os,re,stat,tarfile
 from pathlib import Path
 from leftover import publish
 from bounded_process import Budget,run_fixed
@@ -42,6 +42,27 @@ def decode(raw):
  try:return json.loads(raw,object_pairs_hook=pairs)
  except (ValueError,UnicodeError,RecursionError):raise Refused('INVALID_JSON') from None
 
+# Commands of one operation. Each asks B2 7 to 20 times, one after the other: at half a second per answer 5 to 12 s, whatever it carries (measured, INTERFACE 4d).
+UPLOAD=6;VERIFY=3;CLEANUP=6;CATALOG=20
+def allowed(commands,files,size):
+ """Seconds for one operation: wide enough for a B2 that answers in half a second, on a busy machine, and it grows with what is copied (100 KB/s, three times)."""
+ return 60+40*commands+2*files+3*size//102400
+def of(commands,seal):return allowed(commands,len(seal['manifest']['files'])+1,sum(v['bytes'] for v in seal['repository_files'].values()))
+def contents(raw):
+ """The files of a snapshot from `dump --archive tar`: one command for all of them, and the same bytes."""
+ out={}
+ if raw[-1024:]!=bytes(1024):raise Refused('ARCHIVE') # its own end
+ try:
+  with tarfile.open(fileobj=io.BytesIO(raw),mode='r:') as t:
+   for m in t:
+    name=m.name.removeprefix('./').strip('/')
+    if m.isdir():continue
+    if not m.isreg() or name in out or len(out)>=128:raise Refused('ARCHIVE_ENTRY')
+    out[name]=t.extractfile(m).read()
+ except (tarfile.TarError,OSError,EOFError,ValueError):raise Refused('ARCHIVE') from None
+ return out
+def archive_bytes(source,files=33):return source+65536+4096*files
+ALL=('dump','--archive','tar','--no-lock') # and the snapshot and '/'. Nobody else writes to the repository of a run: a lock would only be five requests more
 def verify_binary():
  if BINARY.is_symlink() or not BINARY.is_file() or not os.access(BINARY,os.X_OK) or hashlib.sha256(BINARY.read_bytes()).hexdigest()!=BINARY_SHA:raise Refused('BINARY_PIN')
 def destination_snapshot(raw,source):
@@ -119,12 +140,12 @@ class Adapter:
  def command(self,*args):
   operational_command(self.remote,args)
   spool_guard(self.root)
-  out=run_fixed([str(BINARY),'--no-cache','-r',self.remote,*args],env=self.env,cwd=self.root,budget=self.budget,output_limit=self.profile['source'] if args and args[0]=='dump' else MIB)
+  out=run_fixed([str(BINARY),'--no-cache','-r',self.remote,*args],env=self.env,cwd=self.root,budget=self.budget,output_limit=archive_bytes(self.profile['source']) if args and args[0]=='dump' else MIB)
   spool_guard(self.root)
   return out
  def verify(self,snapshot):
-  self.command('check','--read-data')
-  rows=self.command('ls','--json',snapshot).splitlines()
+  self.command('check','--read-data','--no-lock')
+  rows=self.command('ls','--json','--no-lock',snapshot).splitlines()
   if len(rows)>128:raise Refused('TREE_BOUND')
   paths=[]
   for raw in rows:
@@ -134,9 +155,11 @@ class Adapter:
    elif row.get('type') not in (None,'dir'):raise Refused('TREE_TYPE')
   expected={'/'+n for n in self.seal['manifest']['files']}|{'/manifest.json'}
   if len(paths)!=len(set(paths)) or set(paths)!=expected:raise Refused('TREE_COVERAGE')
-  if decode(self.command('dump',snapshot,'/manifest.json'))!=self.seal['manifest']:raise Refused('MANIFEST_MISMATCH')
+  files=contents(self.command(*ALL,snapshot,'/'))
+  if {'/'+n for n in files}!=expected:raise Refused('ARCHIVE_COVERAGE')
+  if decode(files['manifest.json'])!=self.seal['manifest']:raise Refused('MANIFEST_MISMATCH')
   for name,meta in self.seal['manifest']['files'].items():
-   raw=self.command('dump',snapshot,'/'+name)
+   raw=files[name]
    if len(raw)!=meta['bytes'] or hashlib.sha256(raw).hexdigest()!=meta['sha256']:raise Refused('CONTENT_MISMATCH')
  def upload(self):
   if self.used:raise Refused('NO_AUTOMATIC_RETRY')
@@ -150,7 +173,7 @@ class Adapter:
    scratch=self.root/'transfer-scratch';scratch.mkdir(mode=0o700,exist_ok=False)
    fs=os.statvfs(self.root)
    if fs.f_bavail*fs.f_frsize<2*MIB or fs.f_favail<128:raise Refused('LOCAL_HEADROOM')
-   self.budget=Budget.start(seconds=120,commands=40,output_bytes=output_bytes(self.member))
+   self.budget=Budget.start(seconds=of(UPLOAD,self.seal),commands=UPLOAD,output_bytes=output_bytes(self.member))
    self.save('PENDING') # durable before any remote effect; restart never replays
    try:
     self.command('init')

@@ -14,7 +14,6 @@ def preflight_catalog(seals,run):
   manifest=s['manifest']
   if not isinstance(manifest,dict) or set(manifest)!={'member','set_id','files'} or manifest['member']!=m or manifest['set_id']!=run:raise b.Refused('MANIFEST_CONTEXT')
   profile=b.limits(m);b.files_shape(manifest['files'],32,profile['source']);b.files_shape(s['repository_files'],64,profile['repository']);count+=len(manifest['files'])
- if 20+count>64:raise b.Refused('COMPLETE_VERIFICATION_COMMAND_BOUND')
  if len(b.canonical(seals))>24576:raise b.Refused('SEAL_CONTEXT_BOUND')
  return count
 
@@ -45,15 +44,15 @@ class Transfer:
  def verify_remote(self,upload):
   require_member(upload,self.seal['set_id'],self.seal['member'])
   if upload['seal_sha256']!=b.digest(self.seal) or upload['manifest_sha256']!=b.digest(self.seal['manifest']) or upload['source_snapshot']!=self.seal['snapshot']:raise b.Refused('OWN_UPLOAD_BINDING')
-  b.verify_binary();self.adapter.budget=b.Budget.start(seconds=90,commands=40,output_bytes=output_bytes(self.seal['member']));self.adapter.verify(upload['snapshot']);return upload
+  b.verify_binary();self.adapter.budget=b.Budget.start(seconds=b.of(b.VERIFY,self.seal),commands=b.VERIFY,output_bytes=output_bytes(self.seal['member']));self.adapter.verify(upload['snapshot']);return upload
  def fresh(self,upload,proof):
   loc=require_proof(proof,self.seal,upload);b.verify_binary()
-  a=self.adapter;a.budget=b.Budget.start(seconds=90,commands=40,output_bytes=output_bytes(self.seal['member']));old=a.remote;a.remote=CATBASE+self.seal['set_id']
+  a=self.adapter;a.budget=b.Budget.start(seconds=b.of(b.CLEANUP,self.seal),commands=b.CLEANUP,output_bytes=output_bytes(self.seal['member']));old=a.remote;a.remote=CATBASE+self.seal['set_id']
   try:
-   a.command('check','--read-data')
-   rows=[b.decode(x) for x in a.command('ls','--json',loc['snapshot']).splitlines()]
+   a.command('check','--read-data','--no-lock')
+   rows=[b.decode(x) for x in a.command('ls','--json','--no-lock',loc['snapshot']).splitlines()]
    if len(rows)>8 or [r.get('path') for r in rows if r.get('type')=='file']!=['/catalog.json']:raise b.Refused('CATALOG_TREE')
-   if b.decode(a.command('dump',loc['snapshot'],'/catalog.json'))!=proof['catalog']:raise b.Refused('REMOTE_CATALOG_MISMATCH')
+   if b.decode(a.command('dump','--no-lock',loc['snapshot'],'/catalog.json'))!=proof['catalog']:raise b.Refused('REMOTE_CATALOG_MISMATCH')
   finally:a.remote=old
   a.verify(upload['snapshot']);return loc
  def cleanup(self,upload,proof):

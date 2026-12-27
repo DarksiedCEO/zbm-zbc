@@ -1,8 +1,14 @@
 """Red team 31, Blackout 2 and 5, as classes: one function writes every control file (leftover.publish), and what a writer keeps in memory is what is on the disk, whatever fails."""
 import ast
+import contextlib
+import copy
 import errno
+import hashlib
+import io
+import json
 import os
 import re
+import socket
 import tempfile
 import threading
 import time
@@ -12,6 +18,9 @@ from types import SimpleNamespace as NS
 from unittest.mock import patch
 
 import _runtime_path  # noqa: F401
+import coordinator
+import coordinator_rearm as rearm
+import five_owners
 import given_up
 import incident_archive
 import leftover
@@ -20,9 +29,10 @@ import owner_state
 import owner_wire
 import repair_cli
 import self_open
+import test_a_person_is_told as told
 import test_every_shut_state as walk
 from five_owners import TOKEN
-from owner_wire import MEMBERS, Refused, decode
+from owner_wire import LOST, MEMBERS, Client, NoAnswer, Refused, canonical, decode
 
 COLD = Path(leftover.__file__).parent
 # Who else may replace or create a file, and why. Everything else is a control file and goes through publish().
@@ -292,6 +302,585 @@ class SlowOrEarly(World):
         with patch.object(os, "open", opens):
             self.assertEqual((self.command(w), sum(o.front.opened for o in w.owners.values())), ("THE_STORE_COULD_NOT_BE_LOOKED_AT_TRY_AGAIN", 4))
         self.assertEqual(self.command(w), "OPENED")
+
+
+def to(port, key=TOKEN, seconds=3):
+    """The real client; the port of a test may lie above those that it takes."""
+    c = Client("ledger", "127.0.0.1", 27002, key, seconds)
+    c.port = port
+    return c
+
+
+class WhatIsANo(unittest.TestCase):
+    """R35-SPL-1. Only the authenticated refusal of the other side is a no. Every other end of a call is one kind, with its cause for the log."""
+
+    def other_side(self, behave, key=TOKEN):
+        """A real port: behave(connection) writes whatever it likes after the order was read."""
+        s = socket.socket()
+        s.bind(("127.0.0.1", 0))
+        s.listen(4)
+        self.addCleanup(s.close)
+
+        def serve():
+            with contextlib.suppress(OSError):
+                c, _ = s.accept()
+                with c:
+                    head = b""
+                    while not head.endswith(b"\r\n\r\n{}"):
+                        head += c.recv(4096)
+                    nonce = re.search(rb"X-Nonce: (\w+)", head)[1].decode()
+                    behave(c, nonce)
+        threading.Thread(target=serve, daemon=True).start()
+        return s.getsockname()[1]
+
+    @staticmethod
+    def answer(c, nonce, value, status=200, key=TOKEN, cut=None, length=None, slowly=0, raw=None):
+        out = canonical(value) if raw is None else raw
+        c.sendall(b"HTTP/1.1 %d X\r\nContent-Length: %d\r\nX-MAC: %s\r\n\r\n" % (status, len(out) if length is None else length, owner_wire.mac(key, "response:/status", nonce, out).encode()))
+        c.sendall(out[:5])
+        time.sleep(slowly)
+        c.sendall(out[5:cut])
+
+    def test_every_end_of_a_call(self):
+        a = self.answer
+        good = {"phase": "OPEN", "and": "more"}
+        ends = {
+            "a good one": (lambda c, n: a(c, n, good), None, None),
+            "a no": (lambda c, n: a(c, n, {"error": "owner active"}, 409), "owner active", None),
+            "late": (lambda c, n: a(c, n, good, slowly=.7), LOST, ("response deadline", "TimeoutError")),
+            "never": (lambda c, n: time.sleep(.7), LOST, ("TimeoutError",)),
+            "short": (lambda c, n: a(c, n, good, cut=9), LOST, ("short response",)),
+            "closed": (lambda c, n: None, LOST, ("RemoteDisconnected", "ConnectionResetError")),
+            "no length": (lambda c, n: c.sendall(b"HTTP/1.1 200 X\r\n\r\n"), LOST, ("response framing",)),
+            "too large": (lambda c, n: a(c, n, good, length=owner_wire.MAX_RESPONSE + 1), LOST, ("response size",)),
+            "another key": (lambda c, n: a(c, n, good, key="d" * 64), LOST, ("response authentication",)),
+            "a no with another key": (lambda c, n: a(c, n, {"error": "owner active"}, 409, key="d" * 64), LOST, ("response authentication",)),
+            "no JSON": (lambda c, n: a(c, n, None, raw=b"{nonsense"), LOST, ("invalid JSON",)),
+            "a list": (lambda c, n: a(c, n, None, raw=b"[1,2,3]"), LOST, ("response schema",)),
+            "no HTTP": (lambda c, n: c.sendall(b"what?\r\n"), LOST, ("BadStatusLine",)),
+            "it does not know": (lambda c, n: a(c, n, {"error": "OSError", "unsure": True}, 409), LOST, ("there: OSError",)),
+        }
+        for name, (behave, text, causes) in ends.items():
+            with self.subTest(name):
+                client = to(self.other_side(behave), seconds=.4)
+                if text is None:
+                    self.assertEqual(client.call("/status", {}), good)
+                    continue
+                with self.assertRaises(Refused) as e:
+                    client.call("/status", {})
+                self.assertEqual((str(e.exception), isinstance(e.exception, NoAnswer)), (text, causes is not None))
+                if causes:
+                    self.assertIn(e.exception.cause, causes)
+        nobody = socket.socket()
+        nobody.bind(("127.0.0.1", 0))
+        port = nobody.getsockname()[1]
+        nobody.close()
+        with self.assertRaises(NoAnswer) as e:
+            to(port).call("/status", {})
+        self.assertEqual(e.exception.cause, "ConnectionRefusedError")
+        for path, body in (("/other", {}), ("/status", {"x": "y" * 5000})):  # never sent: a plain refusal
+            with self.assertRaises(Refused) as e:
+                to(port).call(path, body)
+            self.assertNotIsInstance(e.exception, NoAnswer)
+
+    def test_what_the_other_side_says_itself(self):
+        """The real server: what is a clear no there, and what it does not know."""
+        def dispatch(path, body):
+            if body["do"] == "refuse":
+                raise Refused("owner active")
+            if body["do"] == "break":
+                raise OSError(5, "disk")
+            if body["do"] == "ask":
+                raise NoAnswer("response deadline")
+            return {"text": "x" * 40000} if body["do"] == "much" else {"well": True}
+        server = owner_wire.Server(("127.0.0.1", 0), TOKEN, dispatch)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(lambda: (server.shutdown(), server.server_close()))
+        client = to(server.server_port)
+        self.assertEqual(client.call("/status", {"do": "it"}), {"well": True})
+        for do, cause in (("refuse", None), ("break", "there: OSError"), ("ask", "there: control outcome unavailable"), ("much", "there: response envelope")):
+            with self.subTest(do), self.assertRaises(Refused) as e:
+                client.call("/status", {"do": do})
+            self.assertEqual(getattr(e.exception, "cause", None), cause)
+        for wrong in ("d" * 64,):
+            with self.assertRaises(NoAnswer) as e:
+                to(server.server_port, wrong).call("/status", {"do": "it"})
+            self.assertEqual(e.exception.cause, "response authentication")
+        for body, wait, said in ((b"{", True, b"request deadline"), (b"{", False, b"short request")):  # the order did not arrive whole
+            with socket.create_connection(("127.0.0.1", server.server_port), timeout=5) as c:
+                c.sendall(b"POST /status HTTP/1.1\r\nContent-Length: 9\r\nX-Nonce: %s\r\nX-MAC: x\r\n\r\n%s" % (b"a" * 32, body))
+                if not wait:
+                    c.shutdown(socket.SHUT_WR)
+                got = b""
+                while part := c.recv(4096):
+                    got += part
+            if b"timed out" not in got:
+                self.assertIn(b'"unsure":true', got, got)
+                self.assertTrue(said in got or b"TimeoutError" in got, got)
+
+
+KINDS = {"no answer": lambda: NoAnswer("response deadline"), "it broke there": lambda: NoAnswer("there: OSError"), "a no": lambda: Refused("owner active"), "a text nobody knows": lambda: Refused("something new")}
+
+
+class EveryCaller(told.Sitting):
+    """The kind of an answer x who asked -> what happens. An order is repeated only as the very same one."""
+
+    def fails(self, client, wanted, kind, times=1):
+        """The first answers to these calls are of that kind; the order did arrive in half of the cases."""
+        real, given = client.call, []
+
+        def call(path, body):
+            if wanted(path, body) and len(given) < times:
+                given.append((path, canonical(body)))
+                if len(given) % 2 == self.arrives:
+                    with contextlib.suppress(Refused):
+                        real(path, body)
+                raise KINDS[kind]()
+            return real(path, body)
+        client.call = call
+        return given
+
+    def test_a_reopening(self):
+        """Each stage, each kind. Without a clear no all five open; with one before the publications nobody is fenced, and the word is that of the service."""
+        quick = NS(time=time.time, monotonic=lambda: time.monotonic() * 50, sleep=lambda s: time.sleep(s / 50))
+        for stage in ("close", "lock", "bind", "start", "verify", "publish"):
+            for kind in KINDS:
+                for self.arrives in (0, 1):
+                    with self.subTest(stage, kind=kind, arrives=self.arrives):
+                        w = self.begin()
+                        w.deploy("legal")
+                        legal = w.c.clients["legal"]
+                        given = self.fails(legal, lambda p, b: p == "/rearm" and b["action"] == stage, kind)
+                        with patch("coordinator_rearm.time", quick):
+                            said = w.reopen()
+                        self.assertEqual(len(given), 1)
+                        if kind in ("no answer", "it broke there"):
+                            self.assertEqual((said, w.all_open()), ("OPENED", True))
+                            continue
+                        self.assertFalse(w.all_open())
+                        self.look.look()
+                        self.assertEqual([m for m, o in w.owners.items() if o.fenced], list(MEMBERS) if stage == "publish" else [])
+                        if kind == "a no":
+                            self.assertNotIn("UNCLASSIFIED", w.c.last_word + str(rearm.before(w.c)["broke"]))
+
+    def test_a_reopening_in_which_one_service_never_answers_an_order(self):
+        """Every order is lost on its way back: it goes on by the state. Repeated orders are the very same."""
+        quick = NS(time=time.time, monotonic=lambda: time.monotonic() * 50, sleep=lambda s: time.sleep(s / 50))
+        self.arrives = 1
+        w = self.begin()
+        w.deploy("legal")
+        given = self.fails(w.c.clients["legal"], lambda p, b: p == "/rearm", "no answer", 10 ** 6)
+        with patch("coordinator_rearm.time", quick):
+            self.assertEqual((w.reopen(), w.all_open()), ("OPENED", True))
+        orders = [json.loads(b) for _, b in given]
+        self.assertEqual({o["action"] for o in orders}, {"close", "lock", "bind", "start", "verify", "publish"})
+        self.assertEqual(len({o["identity"] for o in orders}), 1)
+
+    def test_a_backup(self):
+        """Every order and every question to one service, each kind once. It is whole, or it is told; never five shut without a word that names the cause."""
+        self.arrives = 1
+        for kind in ("no answer", "it broke there"):
+            for action in ("close", "stop", "seal", "restart", "verify", "publish", "upload", "verify_remote", "cleanup", "retire", "metadata-retire", None, "capacity"):
+                with self.subTest(action, kind=kind):
+                    w = self.begin(due_in=0)
+                    self.fails(w.c.clients["finance"], lambda p, b: p == "/status" and not b.get("inspect") and w.c.doc["phase"] != "OPEN" if action is None else b.get("inspect") == action or p == "/submit" and b.get("action") == action, kind)
+                    self.assertEqual(w.due(), "ACCEPTED")
+                    self.now += 60
+                    self.look.look()
+                    self.assertEqual((self.look.look(), w.all_open(), bool(w.c.doc["last_success"])), ("FINE", True, True))
+
+    def test_a_person(self):
+        """What a person types: an answer that is lost is asked for, a no is printed as it is, and nothing is begun twice."""
+        for arrives in (0, 1):
+            self.arrives = arrives
+            for word in ("reopen", "end-backup"):
+                for kind in KINDS:
+                    with self.subTest(word, kind=kind, arrives=arrives):
+                        w = self.begin(due_in=0)
+                        if word == "end-backup":
+                            w.b2 = None
+                            w.due()
+                        client = NS(call=lambda path, body: five_owners.wire(w.c.catalog_status, path, body))
+                        given = self.fails(client, lambda p, b: p == "/repair", kind)
+                        out, before = io.StringIO(), rearm.number(w.c)
+                        try:
+                            with contextlib.redirect_stdout(out):
+                                said = repair_cli.operator_command(client, word, *([w.c.doc["run"]] if word == "end-backup" else []))
+                        except Refused as exc:
+                            said = exc
+                        self.assertEqual(len(given), 1)
+                        if kind in ("a no", "a text nobody knows"):
+                            self.assertEqual(str(said), str(KINDS[kind]()))
+                        elif arrives:
+                            self.assertIsInstance(said, dict)
+                            self.assertTrue(w.all_open())
+                        else:  # it never came: said so, nothing begun, and the same command works
+                            self.assertIsInstance(said, Refused)
+                            self.assertEqual(rearm.number(w.c), before)
+
+    def test_every_question_of_a_person_is_asked_again(self):
+        for word, path in (("reopen", "/repair-status"), ("inspect", "/repair-status"), ("end-backup", "/repair-status")):
+            for kind in ("no answer", "it broke there"):
+                self.arrives = 0
+                w = self.begin(due_in=0)
+                if word == "end-backup":
+                    w.b2 = None
+                    w.due()
+                client = NS(call=lambda p, b: five_owners.wire(w.c.catalog_status, p, b))
+                given = self.fails(client, lambda p, b: p == path, kind, 3)
+                with contextlib.redirect_stdout(io.StringIO()):
+                    self.assertIsInstance(repair_cli.operator_command(client, word, *([w.c.doc["run"]] if word == "end-backup" else [])), dict)
+                self.assertEqual(len(given), 3)
+
+    def test_again(self):
+        for kind, times, good in (("no answer", 3, True), ("it broke there", 3, True), ("a no", 1, False), ("no answer", 10 ** 6, False)):
+            left, clock = [times], [0.0]
+
+            def ask():
+                if left[0]:
+                    left[0] -= 1
+                    raise KINDS[kind]()
+                return "yes"
+            with patch.object(owner_wire, "time", NS(monotonic=lambda: clock[0], sleep=lambda s: clock.__setitem__(0, clock[0] + s))):
+                if good:
+                    self.assertEqual(owner_wire.again(ask), "yes")
+                else:
+                    with self.assertRaises(Refused) as e:
+                        owner_wire.again(ask)
+                    self.assertEqual((str(e.exception), clock[0] > 29), (str(KINDS[kind]()), kind == "no answer"))
+
+    def test_the_cause_is_in_the_log(self):
+        """A wrong key must not look like a service that is only away."""
+        w = self.begin()
+        w.c.clients["finance"] = NS(call=lambda p, b: (_ for _ in ()).throw(NoAnswer("response authentication")))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.look.look()
+        line = json.loads(out.getvalue().splitlines()[-1].split(" ", 1)[1])
+        self.assertEqual((line["reason"], line["member"], line["cause"]), ("WAITS_FOR_AN_OWNER", "finance", "response authentication"))
+
+    def test_a_due_beside_a_reopening_leaves_its_name_alone(self):
+        """R35-SPL-3."""
+        w = self.begin(due_in=0)
+        w.c.normal_active, w.c.about = True, "legal"
+        self.assertEqual((w.due(), w.c.about), ("coordinator busy", "legal"))
+
+
+QUICK = NS(time=time.time, monotonic=lambda: time.monotonic() * 20, sleep=lambda s: time.sleep(s / 20))
+STEPS = ("close", "stop", "seal", "restart", "verify", "publish", "upload", "verify_remote", "cleanup", "retire")
+
+
+class AnOrderThatIsLost(told.Sitting):
+    """Round 7, 12. One lost packet at night never leaves the business shut: the very same order is given again, and the owner takes it once."""
+
+    def loses(self, w, how, *actions, member="finance"):
+        """The first order for each of these steps meets that fate. -> every order that was sent, and what was done."""
+        o, real, sent, done, first = w.owners[member], w.c.clients[member].call, [], [], {}
+        effect = o.effect
+        o.effect = lambda action, run: (done.append(action), effect(action, run))[1]
+        self.late = []
+
+        def deliver(body):
+            try:
+                return real("/submit", body)
+            except Refused as exc:
+                return str(exc)
+
+        def call(path, body):
+            action = body.get("action")
+            if path != "/submit" or action not in actions:
+                return real(path, body)
+            sent.append(canonical(body))
+            if action not in first:
+                first[action] = body
+                if how == "the answer":
+                    real(path, body)
+                raise NoAnswer("TimeoutError")
+            if how == "late" and sent.count(canonical(body)) == 2:
+                out = real(path, body)
+                self.late.append(deliver(first[action]))
+                return out
+            if how == "both at once" and sent.count(canonical(body)) == 2:
+                both = [threading.Thread(target=lambda: self.late.append(deliver(body))) for _ in range(2)]
+                [t.start() for t in both]
+                [t.join() for t in both]
+                raise NoAnswer("TimeoutError")
+            return real(path, body)
+        w.c.clients[member].call = call
+        self.first = first
+        return sent, done
+
+    def test_every_step_of_a_backup(self):
+        for how in ("before it came", "the answer", "late", "both at once"):
+            for actions, member in (*(((a,), "finance") for a in STEPS), *((STEPS, m) for m in MEMBERS)):
+                with self.subTest(how, actions=actions, member=member), patch.object(coordinator, "time", QUICK):
+                    w = self.begin(due_in=0)
+                    sent, done = self.loses(w, how, *actions, member=member)
+                    self.assertEqual(w.due(), "ACCEPTED")
+                    self.assertEqual((self.look.look(), w.all_open(), bool(w.c.doc["last_success"])), ("FINE", True, True))
+                    self.assertEqual(sorted(done), sorted(STEPS))
+                    self.assertEqual(len(set(sent)), len(actions))
+                    self.assertEqual(len(sent), len(actions) * (1 if how == "the answer" else 2))
+                    if how in ("late", "both at once"):
+                        self.assertEqual({type(x) for x in self.late}, {dict})  # it knows the order, and says how far it is
+                    for body in self.first.values():  # and once more when the run is over
+                        with self.assertRaises(Refused):
+                            w.owners[member].call("/submit", dict(body, operation=body["operation"][:-1] + "2"))
+                        with contextlib.suppress(Refused):  # or it says that it is done
+                            w.owners[member].call("/submit", body)
+                    self.assertEqual(sorted(done), sorted(STEPS))
+                    self.now += 60
+                    self.look.look()
+                    self.assertEqual(self.look.look(), "FINE")
+
+    def test_the_first_start(self):
+        for how in ("before it came", "the answer", "late", "both at once"):
+            with self.subTest(how), patch.object(coordinator, "time", QUICK), patch.object(owner_wire, "time", QUICK):
+                w = self.begin()
+                for o in w.owners.values():
+                    o.journal.close()
+                w.base = Path(self.enterContext(tempfile.TemporaryDirectory()))
+                w.owners = {m: five_owners.Owner(w, m) for m in five_owners.MEMBERS}
+                w.end()
+                w.c = c = coordinator.Coordinator(w.base / "coordinator", TOKEN, "p" * 40, transport_credentials={"key_id": "k" * 25, "key": "s" * 31}, serve_control=False)
+                c.clients = {m: NS(call=lambda p, b, m=m: five_owners.wire(w.owners[m].call, p, b)) for m in five_owners.MEMBERS}
+                sent, done = self.loses(w, how, "start", "verify", "publish")
+                real, binds = c.clients["legal"].call, []
+
+                def call(path, body):
+                    if path == "/relay-bind":
+                        binds.append(1)
+                        if len(binds) < 3:
+                            if len(binds) == 2:
+                                real(path, body)
+                            raise NoAnswer("TimeoutError")
+                    return real(path, body)
+                c.clients["legal"].call = call
+                c.start()
+                self.assertEqual((w.all_open(), done, len(set(sent)), len(binds)), (True, ["start", "verify", "publish"], 3, 3))
+
+    def test_a_step_that_began_late_has_its_whole_time(self):
+        """Three orders are lost, and then the stop takes 45 of its 50 s."""
+        w = self.begin(due_in=0)
+        o, real, given = w.owners["finance"], w.c.clients["finance"].call, []
+        effect = o.effect
+        o.submit = lambda body: o.dispatch("/submit", body)
+        o.effect = lambda action, run: (QUICK.sleep(45) if action == "stop" else None, effect(action, run))[1]
+
+        def call(path, body):
+            if path == "/submit" and body["action"] == "stop":
+                given.append(1)
+                if len(given) < 4:
+                    raise NoAnswer("TimeoutError")
+            return real(path, body)
+        w.c.clients["finance"].call = call
+        with patch.object(coordinator, "time", QUICK):
+            w.due()
+        self.assertEqual((len(given), w.all_open(), bool(w.c.doc["last_success"])), (4, True, True))
+
+    def shut(self, action="restart"):
+        """No order for this step ever comes: the step ends after a minute, and what the business is left in."""
+        w = self.begin(due_in=0)
+        real = w.c.clients["finance"].call
+
+        def call(path, body):
+            if path == "/submit" and body["action"] == action:
+                self.lost = body
+                raise NoAnswer("TimeoutError")
+            return real(path, body)
+        w.c.clients["finance"].call = call
+        with patch.object(coordinator, "time", QUICK):
+            began = QUICK.monotonic()
+            w.due()
+            self.assertTrue(60 < QUICK.monotonic() - began < 110)
+        w.c.clients["finance"].call = real
+        return w
+
+    def test_a_late_order_of_a_step_that_was_given_up_begins_nothing(self):
+        w = self.shut()
+        self.assertIn("OPERATION_COMPLETION_UNKNOWN", w.c.last_word)
+        o, run = w.owners["finance"], w.c.doc["run"]
+
+        def nothing():
+            before = copy.deepcopy(o.journal.doc)
+            with self.assertRaises(Refused):
+                o.call("/submit", self.lost)
+            self.assertEqual(o.journal.doc, before)
+        nothing()
+        self.assertEqual(self.command(w, "end-backup", run), "DONE")
+        nothing()
+        self.assertEqual(self.command(w), "OPENED")
+        nothing()
+        self.assertTrue(w.all_open())
+
+    def test_a_no_ends_the_step_at_once_with_its_word(self):
+        for said, word, times in (("owner is leaving", "OWNER_IS_LEAVING", 1), ("operation pending or exhausted", "OPERATION_PENDING_OR_EXHAUSTED", 1), (owner_wire.ACTIVE, None, 2)):
+            for action in ("stop", "verify", "upload"):
+                with self.subTest(said, action=action), patch.object(coordinator, "time", QUICK):
+                    w = self.begin(due_in=0)
+                    real, given = w.c.clients["finance"].call, []
+
+                    def call(path, body):
+                        if path == "/submit" and body["action"] == action:
+                            given.append(canonical(body))
+                            if len(given) == 1:
+                                raise Refused(said)
+                        return real(path, body)
+                    w.c.clients["finance"].call = call
+                    began = QUICK.monotonic()
+                    w.due()
+                    self.assertEqual((len(given), len(set(given))), (times, 1))
+                    if word:
+                        self.assertIn(word, w.c.last_word)
+                        self.assertLess(QUICK.monotonic() - began, 45)
+                    self.assertEqual(w.all_open(), word is None or action == "upload")
+
+    def test_the_coordinator_gives_leave_only_for_what_it_waits_for(self):
+        w = self.begin()
+        body = {"member": "seo", "boot": "b", "run": five_owners.RUN, "action": "stop", "operation": five_owners.RUN + ":seo:stop:1"}
+        ask = lambda order: w.c.catalog_status("/status", {"kind": "order-permit", "order": order})  # noqa: E731
+        for waits, order in ((None, body), (None, None), (body, dict(body, action="seal")), (body, dict(body, boot="c"))):
+            w.c.waits_for = waits
+            if order is not None:
+                with self.assertRaisesRegex(Refused, "nobody waits"):
+                    ask(order)
+        self.assertEqual(ask(dict(body)), {"waits": True})
+        w.c.waits_for = None
+
+    def test_the_question_of_the_owner_is_lost(self):
+        """It asks the coordinator whether the order counts: without an answer nothing is begun, and the order comes again."""
+        w = self.begin(due_in=0)
+        real, lost = w.c.catalog_status, []
+
+        def ask(path, body):
+            if body.get("kind") == "order-permit" and body["order"]["action"] not in lost:
+                lost.append(body["order"]["action"])
+                raise NoAnswer("TimeoutError")
+            return real(path, body)
+        w.c.catalog_status = ask
+        with patch.object(coordinator, "time", QUICK):
+            w.due()
+        self.assertEqual((sorted(lost), w.all_open(), bool(w.c.doc["last_success"])), (sorted(STEPS), True, True))
+
+    def test_what_is_told_to_the_observer(self):
+        """A lost "started" cost the backup of that day."""
+        for action in ("started", "complete"):
+            for arrives in (True, False):
+                with self.subTest(action, arrives=arrives):
+                    w = self.begin(due_in=0)
+                    self.arrives = int(not arrives)
+                    self.fails(w.c.observer, lambda p, b: b.get("action") == action, "no answer")
+                    self.assertEqual((w.due(), w.c.doc["phase"], bool(w.c.doc["last_success"])), ("ACCEPTED", "OPEN", True))
+                    self.assertEqual(w.observer.schedule.current()["phase"], "COMPLETE")
+
+    fails = EveryCaller.fails
+
+
+class ARecoveryLosesAnAnswer(unittest.TestCase):
+    """It is locked after a failure and needs five new volumes: no single lost packet may do that."""
+
+    def lossy(self, call, seen):
+        """Each order and each question is lost once before it comes, and once on its way back."""
+        def lose(path, body):
+            key = path.encode() + canonical(body)
+            seen[key] = seen.get(key, 0) + 1
+            if seen[key] == 1:
+                raise NoAnswer("TimeoutError")
+            out = call(path, body)
+            if seen[key] == 2:
+                raise NoAnswer("TimeoutError")
+            return out
+        return NS(call=lose)
+
+    def setUp(self):
+        self.enterContext(patch.object(owner_wire, "time", QUICK))
+
+    def test_the_profile_and_a_reading(self):
+        import recovery_controller
+        import test_recovery_owner
+        t = test_recovery_owner.Tests()
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "fin_log.jsonl").write_bytes(b"x" * 30000)
+            _, real = t.make(d)
+            client, profile = self.lossy(real.call, {}), dict(t.profile())
+            profile["inventory"] = dict(profile["inventory"], events={"evt_%d" % i: {"n": i} for i in range(200)})
+            recovery_controller.bind(client, "finance", "b", profile)
+            with self.assertRaisesRegex(Refused, "already bound"):
+                real.call("/submit", {"action": "recovery-bind", "member": "finance", "boot": "b", "phase": "begin", "bytes": 10, "sha256": "a" * 64})
+            co = NS(clients={"finance": client}, doc={"boots": {"finance": "b"}})
+            self.assertEqual(recovery_controller.observation(co, "finance", "finance-log", 0), b"x" * 30000)
+
+    def test_a_late_beginning_takes_nothing_away(self):
+        import base64
+        import test_recovery_owner
+        t = test_recovery_owner.Tests()
+        with tempfile.TemporaryDirectory() as d:
+            _, real = t.make(d)
+            raw, base = canonical(t.profile()), {"action": "recovery-bind", "member": "finance", "boot": "b"}
+            begin = {**base, "phase": "begin", "bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest()}
+            parts = [{**base, "phase": "chunk", "offset": n, "chunk": base64.b64encode(raw[n:n + 100]).decode()} for n in range(0, len(raw), 100)]
+            for body in (begin, parts[0], begin, *parts, parts[0], begin):
+                self.assertEqual(real.call("/submit", body), {"state": "RECEIVING"})
+            with self.assertRaises(Refused):  # another one
+                real.call("/submit", {**begin, "sha256": "a" * 64})
+            self.assertEqual(real.call("/submit", {**base, "phase": "commit"}), {"state": "BOUND"})
+
+    def test_a_signed_event_is_handed_on_once(self):
+        import recovery_event
+        import test_recovery_event
+        t = test_recovery_event.Tests()
+        _, v = t.setup_owner()
+        done = []
+        v.native = lambda raw, signature, eid: done.append(raw) or {"event_id": eid}
+        client = self.lossy(lambda path, body: v.apply(body), {})
+        self.assertEqual(recovery_event.submit_signed(client, t.binding, t.raw, "t=1,v1=" + "c" * 64)["state"], "DONE")
+        self.assertEqual(done, [t.raw])
+        v.pending = {"event_id": "evt_two", "deadline": time.monotonic() + 30}
+        with self.assertRaises(Refused):  # a late part of the first one
+            v.apply(dict(t.binding, action="recovery-event", phase="commit"))
+        self.assertEqual(v.pending["event_id"], "evt_two")
+
+    def test_a_restore_is_begun_once(self):
+        import recovery_owner_boot
+        boot = recovery_owner_boot.RestoreBoot.__new__(recovery_owner_boot.RestoreBoot)
+        done, stop = [], threading.Event()
+        locator = {"x": 1}
+        operation = "restore-" + hashlib.sha256(canonical({"member": "seo", "locator": locator})).hexdigest()
+        boot.__dict__.update(lock=threading.RLock(), member="seo", boot="b", owner=None, record=None, identity=None, worker=None, cfg={"backup_password": "p", "transport_credentials": {"key_id": "k", "key": "s"}}, restore=lambda *a: done.append(a) or stop.wait() or {})
+        with patch("packaged_restore.selection"):
+            client, body = self.lossy(boot.dispatch, {}), {"action": "recovery-restore", "member": "seo", "boot": "b", "operation": operation, "locator": locator}
+            self.assertEqual(owner_wire.again(lambda: client.call("/submit", body))["state"], "PENDING")
+            other = {"x": 2}
+            with self.assertRaisesRegex(Refused, "existing attempt"):
+                boot.dispatch("/submit", dict(body, locator=other, operation="restore-" + hashlib.sha256(canonical({"member": "seo", "locator": other})).hexdigest()))
+        stop.set()
+        boot.worker.join()
+        self.assertEqual(len(done), 1)
+
+    def test_the_owner_that_was_recovered_gives_its_first_run_away_once(self):
+        """The real dispatch: the second order finds that it is done."""
+        import recovery_bootstrap
+        import test_recovery_bootstrap
+        t = test_recovery_bootstrap.Bootstrap()
+        with tempfile.TemporaryDirectory() as d:
+            j = t.journal(Path(d) / "owner.json")
+            self.addCleanup(j.close)
+            proof = t.permit(j)
+            o = NS(mutex=threading.RLock(), member="ledger", boot="boot", leaving=False, fenced=False, phase="VERIFIED_CLOSED", front=NS(opened=False), child=NS(poll=lambda: None), worker=None, repairs=NS(worker=None), journal=j, token=TOKEN)
+            body = {"action": "recovery-bootstrap-retire", "member": "ledger", "boot": "boot", "run": test_recovery_bootstrap.OLD, "proof_sha256": recovery_bootstrap.digest(proof)}
+            with patch.object(owner, "Client", lambda *a: NS(call=lambda p, b: proof)):
+                client = self.lossy(lambda path, body: owner.Owner.dispatch(o, path, body), {})
+                self.assertEqual(owner_wire.again(lambda: client.call("/submit", body))["state"], "RECOVERY_BOOTSTRAP_RETAINED")
+            self.assertEqual(j.doc["last_recovery"]["proof"], proof)
+
+    def test_an_owner_may_ask_while_a_recovery_runs(self):
+        import recovery_service
+        s = recovery_service.Service.__new__(recovery_service.Service)
+        s.lock, s.state, s.co = threading.RLock(), "RUNNING", NS(catalog_status=lambda path, body: {"waits": True})
+        self.assertEqual(s.dispatch("/status", {"kind": "order-permit", "order": {}}), {"waits": True})
+        s.state = "LOCKED"
+        with self.assertRaises(Refused):
+            s.dispatch("/status", {"kind": "order-permit", "order": {}})
 
 
 if __name__ == "__main__":

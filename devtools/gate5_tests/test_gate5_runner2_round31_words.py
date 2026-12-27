@@ -41,6 +41,7 @@ JUDGED = {
         "'STAYS_SHUT_RUN_NOT_IDLE'", "done")},  # done: what mend returns
     **{("self_open.py", "mend", x): () for x in ("'BOOKING_TAKEN_BACK'", "'HAND_OVER_FINISHED' if c.hand_over() else None", "None")},  # an old step was ended: how the business stands is said by the next line
     ("self_open.py", "why", "word(exc)"): (), ("self_open.py", "why", "could_book(c, states, view)"): (), ("scheduled_trigger.py", "why", "could_book(c, states, view)"): (),  # behind NO_BACKUP_CAN_BEGIN_, STAYS_SHUT_ or BACKUP_REFUSED_
+    ("coordinator.py", "why", "writes(self)"): (), ("coordinator.py", "why", "str(exc)"): (),  # before the five are shut: behind BACKUP_REFUSED_
     ("telling.py", "say", "'TROUBLE'"): (), ("telling.py", "say", "'OVER'"): (),  # observer_troubles reads them; they say nothing of whether the observer can send
     ("owner.py", "why", "'EARLIER_RUN' if self.journal.recovered else 'NEW'"): ("EARLIER_RUN",),  # still there when it was opened again; NEW is overwritten by the first action
     ("owner.py", "why", "'EARLIER_RUN_LEFT_IN_ORDER'"): ("EARLIER_RUN_LEFT_IN_ORDER",), ("owner.py", "why", "body['action'].upper()"): ("PUBLISH",),
@@ -84,9 +85,9 @@ def coordinator(reason, phase="OPEN", opened=True):
 MORE = {"command"}
 STATE = {"phase", "open", "run", "member"}
 KEYS = {
-    ("coordinator.py", "say", "'coordinator'", "phase open run member reason **more"): [STATE], ("self_open.py", "tell", "says", "**{'command': command(self.c.doc)} if to_end(self.c.doc) else {}"): [STATE, STATE | MORE],
-    ("coordinator_rearm.py", "tell", "c.why_shut['reason'] if str(exc) == SILENCE else 'STAYS_SHUT_' + c.why_shut['reason']", "**{'command': end_command(c.doc)} if str(exc) == FIRST else {}"): [STATE, STATE | MORE],
-    ("scheduled_trigger.py", "tell", "'BACKUP_REFUSED_' + value['word']", "stage due"): [STATE | {"stage", "due"}],
+    ("coordinator.py", "say", "'coordinator'", "phase open run member reason **more"): [STATE], ("self_open.py", "tell", "says", "**self.cause if result != 'FINE' else {} **{'command': command(self.c.doc)} if to_end(self.c.doc) else {}"): [STATE, STATE | MORE],
+    ("coordinator_rearm.py", "tell", "c.why_shut['reason'] if str(exc) == SILENCE else 'STAYS_SHUT_' + c.why_shut['reason']", "**cause(exc) **{'command': end_command(c.doc)} if str(exc) == FIRST else {}"): [STATE, STATE | MORE],
+    ("scheduled_trigger.py", "tell", "'BACKUP_REFUSED_' + value['word']", "stage due **cause(exc)"): [STATE | {"stage", "due"}],
     ("owner.py", "say", "'owner'", "member phase fenced boot reason"): [{"member", "phase", "fenced", "boot"}], ("owner.py", "say", "'owner'", "member boot reason files"): [{"member", "boot", "files"}],
     ("admin_entrypoint.py", "say", "'observer'", "reason expected_due"): [{"expected_due"}], ("admin_entrypoint.py", "say", "'observer'", "reason"): [set()],
     ("telling.py", "say", "'observer'", "reason event level"): [{"event", "level"}], ("telling.py", "say", "'observer'", "reason event"): [{"event"}],
@@ -117,6 +118,36 @@ class EveryKey(unittest.TestCase):
         self.assertEqual(sr.LOG_REFUSED, {"phase", "member", "reason", "who"})
 
 
+class TheCause(act.Base):
+    """Round 7 of the programs: beside a word that rests on a lost answer stands free text. It is read, never judged, never shown."""
+    CAUSES = ("response deadline", "there: response authentication", "ConnectionRefusedError", "OPENED", "THE_ENTRANCE_IS_SHUT", "", "x" * 60, "a secret-looking \u00e4 {\"open\": false}")
+
+    def test_only_the_coordinator_says_it_and_only_beside_a_word(self):
+        self.assertEqual({k[0] for k in KEYS if "cause" in k[3]}, {"coordinator_rearm.py", "self_open.py", "scheduled_trigger.py"})
+        source = (COLD / "owner_wire.py").read_text()
+        self.assertIn("def cause(exc):v=getattr(exc,'cause',None);return {'cause':v} if v else {}", source)
+        self.assertIn("self.cause=str(cause)[:60]", source)
+
+    def test_it_changes_nothing(self):
+        def said(word, **more):
+            x = json.loads(coordinator(word).split(" ", 1)[1])
+            return "ZBM_BACKUP " + json.dumps({**x, **more}, sort_keys=True)
+        ev = self.opened(CONTROL)
+        for cause in self.CAUSES:
+            cases = [(cause, act.more_lines(ev, "coordinator", said(word, cause=cause, **more)), code) for word, more, code in (
+                ("STAYS_SHUT_OWNER_DOES_NOT_ANSWER", {"member": "legal,seo"}, "COORDINATOR_NOT_OPEN"), ("WAITS_FOR_AN_OWNER", {"member": "legal"}, "COORDINATOR_NOT_OPEN"),
+                ("NO_BACKUP_CAN_BEGIN_CONTROL_OUTCOME_UNAVAILABLE", {}, "NO_BACKUP_CAN_BEGIN"), ("BACKUP_REFUSED_CONTROL_OUTCOME_UNAVAILABLE", {"stage": "before", "due": 1}, "COORDINATOR_NOT_OPEN"),
+                ("STAYS_SHUT_A_COPY_WAS_BEGUN", {"command": "repair end-backup"}, "COORDINATOR_NOT_OPEN"))]
+            self.each(CONTROL, cases)
+            self.assertNotIn("cause", json.dumps(self.told))
+        for wrong in (1, None, ["x"], {}):
+            self.each(CONTROL, [(str(wrong), act.more_lines(ev, "coordinator", said("FOUND_OPEN", cause=wrong)), "SUPERVISOR_LOG_LINE:coordinator")])
+        names = [said("STAYS_SHUT_OWNER_FENCED_DEPLOY_IT_AGAIN_FIRST", member=m, cause="response deadline") for m in ("legal", "legal,seo")]  # the same word anew with other names
+        self.each(CONTROL, [("two services", act.more_lines(ev, "coordinator", *names), "COORDINATOR_NOT_OPEN")])
+        self.assertEqual(self.told[0]["service"], '"legal,seo":NOT_OUR_WORDS')
+        self.assertIsNone(self.close(CONTROL, act.more_lines(ev, "coordinator", *names, said("WAITS_FOR_AN_OWNER", cause="response deadline"), said("FOUND_OPEN"))))
+
+
 class EveryWord(unittest.TestCase):
     def test_every_way_to_word_the_log_is_judged(self):
         self.assertEqual(worded(), set(JUDGED), "the programs say something that nobody judged: decide whether a close may accept it, here and in sitting_runner.py")
@@ -135,7 +166,7 @@ class EveryWord(unittest.TestCase):
         fixed = fixed_words()
         self.assertGreater(len(fixed), 100)
         could = {n.value for n in ast.walk(ast.parse((COLD / "could_book.py").read_text())) if isinstance(n, ast.Constant) and type(n.value) is str and n.value.count("_") > 2 and n.value.isupper()}
-        self.assertEqual(len(could), 16)  # INTERFACE.md 4d, the row "The words", and round 6: THE_DUE_IS_TOO_FAR_AHEAD, THE_COORDINATOR_CANNOT_WRITE
+        self.assertEqual(len(could), 17)  # INTERFACE.md 4d, the row "The words", and round 6: THE_DUE_IS_TOO_FAR_AHEAD, THE_COORDINATOR_CANNOT_WRITE, and round 7: ..._HAS_NO_ROOM_FOR_A_BACKUP_AND_ITS_WAY_BACK
         self.assertLess({"ALL_ARE_OPENED_BUT_ONE_HAS_NOT_SAID_SO_YET", "THE_FIRST_DUE_IS_TOO_FAR_AHEAD"}, set(fixed))
         plain = {*could, *fixed, "UNCLASSIFIED_REFUSAL", "UNEXPECTED", "A_WORD_OF_TOMORROW", "opened", "OPENED ", "", "RUN_NOT_IDLE", "WAITS_FOR_AN_OWNER", "FIRST_START", "START_OVER", "FINE", "SETTLES", "REOPENS", "BUSY", "REOPEN_BY_PERSON", "REOPEN_BY_ITSELF",
                  "BACKUP_ENDED_COMPLETE", "BOOKING_TAKEN_BACK", "HAND_OVER_FINISHED", "WAITS_FOR_AN_APPLICATION", "BACKUP_REFUSED_COORDINATOR_NOT_READY", "INTERRUPTED_WRITE_PUT_ASIDE", "NEW", "LEFT_IN_ORDER", "STOP", "CHILD_ENDED", "DEPENDENCY_CALL_IN_DOUBT", *(a.upper() for a in ACTIONS - {"publish"})}
@@ -557,6 +588,7 @@ class TheRealLines(act.Base):
             ("a service was killed", act.more_lines(ev, "observer", *told["a service was killed"][1]), "THE_OBSERVER_TOLD_A_TROUBLE:LOCKED"),
             ("nobody reports", act.more_lines(ev, "observer", *told["nobody reports"][1]), "THE_OBSERVER_TOLD_A_TROUBLE:NOT_HEARD"),
             ("no backup", act.more_lines(ev, "observer", *told["no backup"][1]), "THE_OBSERVER_TOLD_A_TROUBLE:MISSING_TRIGGER"),
+            ("its volume is armed already", act.only(ev, "observer", ['ZBM_BACKUP {"member": null, "phase": "REFUSED", "reason": "THE_OBSERVER_IS_ARMED_FOR_ANOTHER_FIRST_DUE", "who": "observer"}']), "OBSERVER_VOLUME_KEEPS_ANOTHER_FIRST_DUE"),
             ("it does not start", act.more_lines(ev, "observer", 'ZBM_BACKUP {"member": null, "phase": "REFUSED", "reason": "THE_FIRST_DUE_IS_TOO_FAR_AHEAD", "who": "observer"}'), "SUPERVISOR_DID_NOT_START:observer"),
             ("an earlier start sent the mail", act.more_lines(ev, "observer", lines[0]), FAILED),
             ("a mail of which no line says when it began", act.more_lines(ev, "observer", lines[-1].replace("test-0001", "0" * 16)), "THE_OBSERVER_TOLD_A_TROUBLE:UNKNOWN"),
@@ -608,9 +640,9 @@ class TheTroubles(act.Base):
         t = "THE_OBSERVER_TOLD_A_TROUBLE:"
         for n, want in enumerate((["STORAGE:finance"], ["STORAGE:finance", "START:ledger"], t + "STORAGE", t + "STORAGE", t + "STORAGE", t + "STORAGE", t + "START_AT_RISK", ["STORAGE:finance", "START:ledger"], ["START:ledger"], []), 1):
             got = self.judged(*lines[:n])
-            self.assertEqual(got, want if type(want) is str else [k + " (half full)" for k in want], n)
+            self.assertEqual(got, want if type(want) is str else [k + " (at half of its limit)" for k in want], n)
         mail = {"event": "STORAGE:finance", "primary": "ACCEPTED", "reason": "ALERT"}
-        self.assertEqual(self.judged(lines[0], mail, mail), ["STORAGE:finance (half full)"])  # its daily mail says nothing of the level
+        self.assertEqual(self.judged(lines[0], mail, mail), ["STORAGE:finance (at half of its limit)"])  # its daily mail says nothing of the level
         self.assertEqual(self.judged(*lines[:4]), t + "STORAGE")
         self.assertEqual([x["subject_of_its_mail"] for x in self.more], ["STORAGE", "START AT RISK"])  # every one is named
         self.assertEqual([x["line"] for x in self.more], [4, 5])
@@ -619,7 +651,7 @@ class TheTroubles(act.Base):
         self.each(CONTROL, [("no mail about it yet", act.more_lines(ev, "observer", *half), "THE_LAST_MAIL_DID_NOT_REACH_YOU")])
         self.assertEqual(self.told, [{"line": 3, "no_mail_was_taken_since_for": '"STORAGE:finance":NOT_OUR_WORDS'}])
         self.assertIsNone(self.close(CONTROL, act.more_lines(ev, "observer", *half, mail)))
-        self.assertIn("LOOK, the observer also told: STORAGE:finance (half full). What each asks of you stands in its mail", self.chain()[-1]["note"])
+        self.assertIn("LOOK, the observer also told: STORAGE:finance (at half of its limit). What each asks of you stands in its mail", self.chain()[-1]["note"])
 
     def test_the_note_says_when_no_line_had_a_time(self):
         """An owner's close and the last one; control-activation is in the test above."""
@@ -653,7 +685,7 @@ class TheTroubles(act.Base):
         self.assertIsNone(self.close(SCHEDULE, good))
         note = self.chain()[-1]["note"]
         self.assertIn("that of the observer tells no trouble that stands", note)
-        self.assertIn("LOOK, the observer also told: STORAGE:finance (half full)", note)
+        self.assertIn("LOOK, the observer also told: STORAGE:finance (at half of its limit)", note)
 
     def judged(self, *lines):
         self.more = None
@@ -667,10 +699,10 @@ class TheTroubles(act.Base):
     def test_the_own_volumes_of_the_two(self):
         """Round 35 (rt-counterfeit R35-CF4): no store of a client; the words of their mail."""
         program = (COLD / "schedule_state.py").read_text()
-        for name, words in (("coordinator", "nothing can be written there: no backup, and no reopening"), ("observer", "nobody can be mailed")):
+        for name, words, more in (("coordinator", "nothing can be written there: no backup, and no reopening", ". The mail may also name the time that a copy takes: at its limit every backup fails"), ("observer", "nobody can be mailed", "")):
             self.assertIn("When it is full " + words, program)
             self.assertEqual(self.judged({"event": "STORAGE:" + name, "level": "URGENT", "reason": "TROUBLE"}), "THE_OBSERVER_TOLD_A_TROUBLE:STORAGE")
-            self.assertEqual(self.more[0]["what_to_do"], "contact the coordinator of this project: the own volume of that service fills up. When it is full, " + words)
+            self.assertEqual(self.more[0]["what_to_do"], "contact the coordinator of this project: the own volume of that service fills up. When it is full, " + words + more)
         self.judged({"event": "STORAGE:legal", "level": "URGENT", "reason": "TROUBLE"})
         self.assertIn("no client before the storage release", self.more[0]["what_to_do"])
 
@@ -702,7 +734,7 @@ class TheTroubles(act.Base):
                 self.assertEqual(self.judged(*lines), [], (key, lines))
             for level in ("HALF", "URGENT", "FULL", "half", 1):
                 half = level == "HALF" and word in ("STORAGE", "START_AT_RISK") and not key.startswith("STORAGE_NOT")
-                self.assertEqual(self.judged({**begins, "level": level}), [key + " (half full)"] if half else t + word, (key, level))
+                self.assertEqual(self.judged({**begins, "level": level}), [key + " (at half of its limit)"] if half else t + word, (key, level))
             heads.add(str(key).partition(":")[0])
         self.assertEqual(self.judged({"event": "test-0001", "reason": "ALERT"}), [])
         self.assertEqual(self.judged({"event": "OPENED_BY_ITSELF:20815", "level": None, "reason": "TROUBLE"}), t + "UNKNOWN")  # the programs say no such line
@@ -720,6 +752,11 @@ class TheMails(unittest.TestCase):
         text = (ROOT / "docs/deploy/gate5-sitting-checklist.md").read_text()
         part = text[text.index("- **Which mails come in a normal sitting**"):]
         part = part[:part.index("\n- **", 5)]
+        waits = {t.id: x for n in ast.walk(tree) if isinstance(n, ast.Assign) for t, x in [(n.targets[0], ast.unparse(n.value))] if isinstance(t, ast.Name)}
+        for name, value, words in (("WHOLE", "4 * 3600", "`OVERDUE` four hours after the first due (15:00 UTC)"), ("WAY_OPEN", "WHOLE", "four hours while the business is open"), ("WAY_SHUT", "1800", "30 minutes while it is shut"),
+                                   ("QUIET", "900", "the coordinator has not reported for 15 minutes")):
+            self.assertEqual(waits[name], value)
+            self.assertIn(words, part)
         for word in by_hand - {"FAILED", "MISSING", "STORAGE_HALF"}:
             self.assertIn("`" + word + "`", part)
         for name in sr.CANNOT_RUN:

@@ -21,12 +21,11 @@ class Tests(unittest.TestCase):
  def test_restore_before_owner_and_no_second_effect(self):
   b,base,loc,seen=self.fixture();b.dispatch('/submit',dict(base,locator=loc));b.worker.join(1)
   self.assertEqual(seen,['restore','prerequisites','front-stop','owner']);self.assertEqual(b.dispatch('/status',base)['state'],'DONE')
-  with self.assertRaises(Exception):b.dispatch('/submit',dict(base,locator=loc))
+  self.assertEqual(b.dispatch('/submit',dict(base,locator=loc))['state'],'DONE') # the same order once more only hears how far it is
   self.assertEqual(seen.count('restore'),1)
  def test_unknown_never_constructs_owner_or_retries(self):
   b,base,loc,seen=self.fixture(True);b.dispatch('/submit',dict(base,locator=loc));b.worker.join(1)
-  self.assertEqual(b.dispatch('/status',base)['state'],'UNKNOWN');self.assertEqual(seen,['restore'])
-  with self.assertRaises(Exception):b.dispatch('/submit',dict(base,locator=loc))
+  self.assertEqual(b.dispatch('/status',base)['state'],'UNKNOWN');self.assertEqual(b.dispatch('/submit',dict(base,locator=loc))['state'],'UNKNOWN');self.assertEqual(seen,['restore'])
  def test_boot_and_locator_refusal_before_effect(self):
   b,base,loc,seen=self.fixture()
   with self.assertRaises(Exception):b.dispatch('/submit',dict(base,boot='wrong',locator=loc))
@@ -34,15 +33,17 @@ class Tests(unittest.TestCase):
   self.assertEqual(seen,[])
 
 class GroupTests(unittest.TestCase):
- def test_all5_same_selection_and_lost_ack_status_only(self):
+ def test_all5_same_selection_and_a_lost_answer(self):
   from recovery_controller import restore_group
-  from owner_wire import MEMBERS,Refused
+  from owner_wire import MEMBERS,NoAnswer
   _,_,loc,_=Tests().fixture();seen=[]
   class Client:
    def __init__(self,m):self.m=m;self.op=None
    def call(self,path,b):
     if b['boot']=='discover':return {'member':self.m,'boot':'a'*32,'phase':'RESTORE_WAIT'}
-    if path=='/submit':self.op=b['operation'];seen.append(self.m);raise Refused('lost reply')
+    if path=='/submit':
+     if self.op is None:self.op=b['operation'];seen.append(self.m);raise NoAnswer('TimeoutError')
+     return {'state':'PENDING','operation':self.op}
     return {'state':'DONE','operation':self.op,'receipt':{'schema':'member-restore-v1','member':self.m,'set_id':loc['set_id'],'catalog_snapshot':loc['snapshot'],'catalog_sha256':loc['catalog_sha256'],'manifest_sha256':'b'*64,'application_start':'NOT_PERFORMED'}}
   v={'schema':'fixed-b2-data-restore-v1','password':'ignored by transport','credentials':{},'selection':{'locator':loc,'cutoff_utc':'2026-11-03T00:00:00Z'}}
   r=restore_group(v,'a'*64,client_factory=Client);self.assertEqual(seen,list(MEMBERS));self.assertEqual(set(r['data']['members']),set(MEMBERS));self.assertEqual(r['business_admission'],'NOT_OPENED')

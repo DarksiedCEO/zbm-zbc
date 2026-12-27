@@ -6,6 +6,7 @@ from standing import Standing
 from recovery_gateway import Inbox
 from leftover import publish,mark,sweep
 import recovery_controller as controller
+from recovery_operator import WHOLE
 
 def construct_coordinator(root,cfg):
  from coordinator import Coordinator
@@ -55,7 +56,7 @@ class Service:
   # a permit callback while the coordinator is waiting for that same owner.
   with self.lock:
    if path=='/status' and body=={'kind':'recovery_status'}:return self.status()
-   delegate=(path=='/status' and body.get('kind')=='recovery-bootstrap-permit' and self.state=='RUNNING' and self.co is not None)
+   delegate=(path=='/status' and body.get('kind')in ('recovery-bootstrap-permit','order-permit') and self.state=='RUNNING' and self.co is not None)
    if path!='/submit' or body.get('kind')!='recover':
     if not delegate and not (self.state=='OPEN' and self.co is not None):raise Refused('fixed recovery control')
     co=self.co
@@ -91,7 +92,7 @@ class Service:
    yield body,signature # execute sends unchanged signature, then waits exact DONE
    self.inbox.done(eid);missing.discard(eid)
  def work(self):
-  timer=threading.Timer(900,self.fail);timer.daemon=True;timer.start()
+  timer=threading.Timer(WHOLE,self.fail);timer.daemon=True;timer.start()
   try:
    co=construct_coordinator(self.root,self.cfg)
    with self.lock:
