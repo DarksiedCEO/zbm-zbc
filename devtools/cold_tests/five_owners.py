@@ -231,7 +231,8 @@ class Owner:
 class World:
     """All five open since a first start."""
 
-    def __init__(self, base, first_due=1900000000):
+    def __init__(self, base, first_due=None):
+        first_due = first_due or int(time.time()) + 7200
         self.base, self.owners, self.b2 = Path(base), {}, None
         ops = {m: {RUN + ":" + m + ":" + a + ":1": {"run": RUN, "action": a, "phase": "DONE"} for a in ("start", "verify", "publish")} for m in MEMBERS}
         for m in MEMBERS:
@@ -310,7 +311,7 @@ class InAWorld(unittest.TestCase):
             self.enterContext(patch.object(thing, name, value))
         self.enterContext(contextlib.redirect_stdout(io.StringIO()))
         self.shift, clock = 0, NS(time=lambda: time.time() + self.shift, monotonic=time.monotonic, sleep=time.sleep)
-        for module in ("observer_control", "scheduled_trigger"):
+        for module in ("observer_control", "scheduled_trigger", "could_book"):
             self.enterContext(patch(module + ".time", clock))
 
     def on(self, due):

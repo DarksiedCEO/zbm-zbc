@@ -8,6 +8,7 @@ import _runtime_path  # noqa: F401
 from observer_control import Control
 from owner_wire import Refused
 
+FIRST = int(time.time()) + 7200
 BODY = {"action": "recovery-locked", "run": "cold-" + "b" * 32, "identity": "c" * 64}
 FINE = {"action": "state", "run": BODY["run"], "kind": "fine", "word": "FINE", "member": None, "command": None, "open": True, "opened": None, "notices": [], "refusal": None}
 
@@ -17,7 +18,7 @@ class RecoveryAlert(unittest.TestCase):
         self.path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "monitor.sqlite"
 
     def control(self):
-        return Control(self.path, "a" * 64, first_due=2000000000, cadence=86400, grace=900)
+        return Control(self.path, "a" * 64, first_due=FIRST, cadence=86400, grace=900)
 
     def keys(self, c):
         with c.store() as s:

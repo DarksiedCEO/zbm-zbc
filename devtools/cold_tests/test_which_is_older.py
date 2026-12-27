@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 import _runtime_path  # noqa: F401
 import coordinator_rearm as rearm
+import could_book
 import idle_rearm
 import test_every_shut_state as walk
 from owner_wire import MEMBERS, Refused
@@ -185,6 +186,41 @@ class SixVolumes(walk.Everything):
             self.assertEqual(w.reopen(), "OPENED")
         self.assertEqual([m for m, a in seen if a == "lock"], ["seo", "finance", "compliance", "legal", "ledger"])
         self.assertEqual([m for m, a in seen if a == "start"][0], "ledger")
+
+    def test_an_owner_older_than_the_beginning_of_a_broken_chain(self):
+        """The coordinator came back at 1, all five stood at 5, and a reopening by a person (6) broke off. Then one volume of 3 comes: newer than the coordinator's file, older than the five were."""
+        last = {"phase": "UNKNOWN", "floor": 5, "number": 6}
+        for number, fits in ((5, True), (6, True), (3, False), (1, False), (7, False)):
+            with self.subTest(number=number):
+                numbers = {**{m: 5 for m in MEMBERS}, "seo": number}
+                if fits:
+                    self.assertEqual(idle_rearm.floor({"number": 1}, last, numbers, "PERSON"), 5)
+                else:
+                    with self.assertRaises(Refused) as e:
+                        idle_rearm.floor({"number": 1}, last, numbers, "PERSON")
+                    self.assertEqual(str(e.exception), idle_rearm.OLDER if number < 5 else idle_rearm.FIT)
+
+    def test_a_coordinator_of_before_a_reopening_for_which_nobody_was_deployed(self):
+        """R34-REV-1: the boots still fit, only the numbers do not. It is not taken for well, and a person's reopen opens."""
+        w = self.begin()
+        old = {p: p.read_bytes() for p in w.c.root.rglob("*") if p.is_file() and p.name != "coordinator.lock"}
+        self.assertEqual(w.reopen(), "OPENED")
+        w.end()
+        for p in [p for p in w.c.root.rglob("*") if p.is_file() and p.name != "coordinator.lock"]:
+            p.unlink()
+        for p, raw in old.items():
+            p.write_bytes(raw)
+        w.c = None
+        word = "THE_VOLUME_OF_THE_COORDINATOR_IS_OLDER_THAN_THE_SERVICES_REPAIR_REOPEN"
+        self.assertEqual((w.coordinate(), w.c.last_word), (False, "STAYS_SHUT_" + word))
+        w.c.front.open()
+        states = {m: o.view() for m, o in w.owners.items()}
+        with w.observer.store() as s:
+            view = {"monitoring": s.monitoring(), "current": s.current()}
+        self.assertEqual(could_book.could_book(w.c, states, view), (word, None))
+        self.assertEqual((w.due() == "ACCEPTED", w.all_open()), (False, True))
+        self.assertEqual((self.command(w), w.all_open()), ("OPENED", True))
+        self.assertIsNone(could_book.could_book(w.c, {m: o.view() for m, o in w.owners.items()}, view))
 
     def test_the_old_commands_are_gone(self):
         w = self.begin()

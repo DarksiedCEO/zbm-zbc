@@ -528,8 +528,8 @@ class TheTrigger(told.TheSecondVoice):
         self.assertIn(said[0], ("BUSY", "SETTLES", "FINE"))
 
     def test_a_due_further_ahead_than_a_day(self):
-        self.begin(due_in=3 * DAY)
-        self.assertEqual(self.trigger()[0], 0)  # before a first backup it may be any day
+        self.begin(due_in=2 * DAY - 60)
+        self.assertEqual(self.trigger()[0], 0)  # before a first backup it may be tomorrow's
         w = self.begin(due_in=0)
         self.assertEqual(self.trigger()[0], 0)
         v = w.observer.schedule.current()

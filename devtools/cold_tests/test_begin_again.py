@@ -6,6 +6,7 @@ import json
 import os
 import tempfile
 import threading
+import time
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
@@ -216,7 +217,7 @@ class ACoordinator(Folder):
 
     def test_a_restart_that_finds_all_as_it_left_it_opens_its_own_gate_only(self):
         for doc in (self.idle(), self.idle(receipts={}, last_success={"run": OTHER}, number=5, schedule=None)):
-            c = self.coordinator(doc, {m: {**v, "last_success": doc.get("last_success")} for m, v in self.five().items()})
+            c = self.coordinator(doc, {m: {**v, "last_success": doc.get("last_success"), "number": doc.get("number", 0)} for m, v in self.five().items()})
             ok, lines = self.begin(c)
             self.assertEqual((ok, c.front.opened, lines[-1]["reason"], lines[-1]["open"]), (True, True, "FOUND_OPEN", True))
             self.assertEqual({path for _, path in c.asked}, {"/status"})
@@ -377,7 +378,7 @@ class TheLog(unittest.TestCase):
 
 class ATestAlert(Folder):
     def control(self):
-        c = Control(self.d / "monitor.sqlite", TOKEN, first_due=4_000_000_000, cadence=86400, grace=900)
+        c = Control(self.d / "monitor.sqlite", TOKEN, first_due=int(time.time()) + 7200, cadence=86400, grace=900)
         self.addCleanup(c.close)
         return c
 

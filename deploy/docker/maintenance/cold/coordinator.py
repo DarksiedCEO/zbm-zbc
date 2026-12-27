@@ -96,7 +96,7 @@ class Coordinator:
   except Refused:pass
   end=time.monotonic()+(110 if action in ('seal','upload','verify_remote','cleanup') else 50)
   while time.monotonic()<end:
-   v=self.status(m,op);record=v['operations'].get(op)
+   v=self.status(m,op,max(5,end-time.monotonic()));record=v['operations'].get(op)
    if record and record.get('phase')=='FAILED':
     exc=Refused('backup operation failed; retained');exc.owner_says=re.sub('[^A-Z0-9]+','_',str((v.get('backup_failure')or{}).get('refusal_code')or 'UNCLASSIFIED_REFUSAL').upper())[:80];raise exc
    if record and record.get('phase')=='DONE':
@@ -145,19 +145,24 @@ class Coordinator:
   if d['phase']!='OPEN':return 'PHASE_'+d['phase'] if d['phase'].replace('_','').isalpha() else 'PHASE'
   if set(d)-KEYS or d.get('schedule')is not None or d['barrier']is not None or d['seals']!={} or set(d['boots'])!=set(MEMBERS):return 'RUN_NOT_IDLE'
   if any(v.get('phase')!='DONE' for v in d['receipts'].values()):return 'OPERATION_NOT_DONE'
-  from coordinator_rearm import before
-  last=before(self)
+  from coordinator_rearm import before,ended
+  from idle_rearm import floor,of
+  last=before(self);numbers={}
   if marked(self.root):return 'INTERRUPTED_WRITE'
-  if last and last['phase']!='DONE':return 'REARM_NOT_DONE'
+  if not ended(self,last):return 'REARM_NOT_DONE'
   from schedule_advance import require_no_pending,settle
   try:settle(self);require_no_pending(self)
   except (Refused,KeyError,TypeError,AttributeError):return 'ADVANCE_NOT_DONE'
   for m in MEMBERS:
    try:v=self.status(m,patience=30)
    except Refused as exc:return 'OWNER_'+m.upper()+'_'+word(exc)
+   numbers[m]=of(v)
    if v.get('last_success')!=d.get('last_success'):return 'OWNER_'+m.upper()+'_KNOWS_ANOTHER_LAST_BACKUP'
    if v['phase']!='OPEN' or type(v['child_pid'])is not int or v['run']not in (None,d['run']) or any(x.get('phase')!='DONE' for x in v['operations'].values()):return 'OWNER_'+m.upper()+'_NOT_OPEN_AND_IDLE'
-  self.about=None;return None
+  self.about=None
+  try:floor(d,last,numbers,'ITSELF')
+  except Refused as exc:self.about=getattr(exc,'member',None);return word(exc)
+  return None
  @exclusive
  def start(self):
   from schedule_advance import require_no_pending
@@ -170,30 +175,29 @@ class Coordinator:
  def publish(self):
   # Central external front remains closed throughout individual owner publication.
   for m in MEMBERS:
-   v=self.status(m)
+   v=self.status(m,patience=60)
    if v['phase']!='VERIFIED_CLOSED' or type(v['child_pid'])is not int:raise Refused('not all owners currently ready')
   self.update(phase='PUBLISHING')
-  for m in MEMBERS:self.command(m,'publish')
-  for m in MEMBERS:
-   if self.status(m)['phase']!='OPEN':raise Refused('owner not open')
-  self.update(phase='OPEN');self.front.open()
+  for m in MEMBERS:self.command(m,'publish') # each has said that it is open
+  self.front.open();self.update(phase='OPEN') # a write that fails now shuts nobody
  def require_stopped(self):
   for m in MEMBERS:
-   v=self.status(m)
+   v=self.status(m,patience=60)
    if v['phase']not in ('STOPPED_LOCKED','SEALED_LOCKED') or v['child_pid']is not None:raise Refused('stopped owner barrier changed')
  @exclusive
  def cycle(self):
   from schedule_advance import require_no_pending
   from condition import WORKING
   require_no_pending(self)
-  for m in MEMBERS:
-   self.about=m;end=time.monotonic()+480
-   while True: # all five are open: the end of a scheduled run is waited for
-    try:v=self.clients[m].call('/status',{'member':m,'boot':self.doc['boots'][m],'inspect':'capacity'});break
-    except Refused as exc:
-     if str(exc)!=WORKING or time.monotonic()>end:raise
-    time.sleep(2)
+  began=time.monotonic();asked=[]
+  while asked!=list(MEMBERS): # all five are open: the end of a scheduled run is waited for, and an answer. After a wait all five are asked anew
+   m=self.about=MEMBERS[len(asked)]
+   try:v=self.clients[m].call('/status',{'member':m,'boot':self.doc['boots'][m],'inspect':'capacity'})
+   except Refused as exc:
+    if time.monotonic()-began>{WORKING:480,'control outcome unavailable':60}.get(str(exc),-1):raise
+    asked=[];time.sleep(2);continue
    if v.get('phase')!='OPEN' or v.get('fenced') is not False or v.get('boot')!=self.doc['boots'][m]:raise Refused('preflight owner binding')
+   asked.append(m)
   self.update(phase='CLOSING');started=time.monotonic();self.front.close()
   for m in MEMBERS:self.command(m,'close')
   stopped={}

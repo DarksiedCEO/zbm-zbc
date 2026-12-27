@@ -49,6 +49,7 @@ def operator_reopen(client):
   except Refused:
    time.sleep(.2);continue
   if v['number']>seen['number'] and v['last']['phase']=='DONE' and not v['active']:return v['last'] # the gate opens after the record
+  if v['number']>seen['number'] and v['last']['phase']=='VERIFIED':patience=300 # all are published; the next look of the coordinator asks them once more
   # Ended without DONE, or refused before anything was touched: the coordinator's log line has the word.
   idle=0 if v['active'] else idle+1
   if idle>patience:

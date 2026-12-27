@@ -14,6 +14,7 @@ import given_up
 import last_good
 import schedule_advance
 import self_open
+import test_a_person_is_told as told
 import test_every_shut_state as walk
 from owner_wire import MEMBERS, Refused, canonical
 
@@ -218,6 +219,53 @@ class TheLastWrite(Days):
         (folder / "repaired-retirement.json").write_bytes(canonical({"phase": "ACKNOWLEDGED", "new": {"run": "cold-" + "7" * 32}}))
         w.coordinate()
         self.assertEqual(json.loads((folder / "repaired-retirement.json").read_text())["phase"], "ACKNOWLEDGED")
+
+
+class TheEndOfAWholeBackup(told.Sitting):
+    """R34-SPL-3, BLA-3: the copy is proved. Its last steps are asked again until they are done; nobody has to end it."""
+
+    def test_a_silence_or_a_write_that_fails_right_after_it_is_retired(self):
+        for fault in ("silence", "write"):
+            with self.subTest(fault):
+                w = self.begin(due_in=60)
+                self.now += 60
+                publish, away, real = w.c.completion.publish, [True], w.c.clients["seo"].call
+                if fault == "silence":
+                    w.c.completion.publish = lambda *a: (_ for _ in ()).throw(Refused("control outcome unavailable")) if away else publish(*a)
+                else:
+                    import scheduled_completion
+                    write = scheduled_completion.publish
+                    self.enterContext(patch.object(scheduled_completion, "publish", lambda *a, **k: (_ for _ in ()).throw(OSError(5, "disk")) if away else write(*a, **k)))
+                self.assertEqual(w.due(), "ACCEPTED")
+                self.assertEqual(w.c.doc["phase"], "RETIRED")
+                self.look.look()
+                away.clear()
+                self.now += 60
+                self.look.look()
+                self.look.look()
+                with w.observer.store() as s:
+                    self.assertEqual((s.current()["phase"], self.look.said, w.c.doc["phase"]), ("COMPLETE", "FINE", "OPEN"))
+                self.assertTrue(real and w.c.doc["last_success"])
+
+    def test_its_due_gets_another_date_meanwhile(self):
+        """Made under a clock three days ahead; one service is away for longer than the observer waits before it puts the date right."""
+        w = self.begin(due_in=60)
+        right = self.now
+        self.now += 3 * 86400
+        self.now = self.due()
+        real, away = w.c.clients["seo"].call, [True]
+
+        def call(path, body):
+            if away and body.get("action") == "metadata-retire":
+                raise Refused("control outcome unavailable")
+            return real(path, body)
+        w.c.clients["seo"].call = call
+        self.assertEqual(w.due(), "ACCEPTED")
+        self.now = right + 300
+        self.go(3600)
+        away.clear()
+        self.go(1800)
+        self.assertEqual((self.look.said, w.c.doc["phase"]), ("FINE", "OPEN"))
 
 
 class AVolumeThatWasPutBack(Days):

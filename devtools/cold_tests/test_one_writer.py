@@ -28,6 +28,7 @@ COLD = Path(leftover.__file__).parent
 # Who else may replace or create a file, and why. Everything else is a control file and goes through publish().
 OTHERS = {
     "leftover.py": "publish itself, the folder of the leftovers, the mark",
+    "could_book.py": "the trial whether anything can be written at all; it is removed at once and never read",
     "child_log.py": "the text of an application: losing it is allowed, stopping for it is not",
     "gate3_guardrails.py": "the repository server that restic writes the sealed copy to",
     "gate3_restic.py": "the plain copy that is sealed, into a new empty folder, and thrown away",

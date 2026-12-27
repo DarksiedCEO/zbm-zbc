@@ -359,7 +359,7 @@ class TheCoordinator(Folder):
         c.doc = doc or WhoMayBeTaken().run_doc()
         c.update = lambda **kw: c.doc.update(kw)
         c.save, c.catalog, c.completion = lambda doc: setattr(c, "doc", doc), NS(proof=1), NS(published=1)
-        c.tell = lambda reason, member=None, **more: c.said.append(reason)
+        c.tell = lambda reason, member=None, **more: (setattr(c, "last_word", reason), c.said.append(reason))
         c.observer = NS(call=lambda *a: {"monitoring": {"state": "ARMED", "expected_due": 200}, "current": None})
         c.states = {m: {"member": m, "boot": BOOT, "run": RUN, "last_success": c.doc.get("last_success"), "phase": "OPEN", "in_doubt": False, "left_in_order": False, "fenced": False, "child_pid": 7} for m in MEMBERS}
         c.states["seo"].update(boot=NEXT, phase="RECOVERY_REQUIRED", left_in_order=True, child_pid=None)
@@ -381,6 +381,8 @@ class TheCoordinator(Folder):
 
     def stage(self, c, fails=None):
         def call(c_, m, action, v):
+            if action == "bind":
+                c.states[m]["run"] = None  # as the real one: it has a new run in front of it
             if (m, action) == fails:
                 raise Refused("owner rearm unknown; restore required")
             if action == "bind":
@@ -451,7 +453,7 @@ class TheCoordinator(Folder):
                 c = self.make()
                 with self.stage(c, fails), self.assertRaises(Refused):
                     rearm.run(c, "ITSELF")
-                self.assertEqual((c.front.opened, rearm.load(c)["phase"], c.fenced, c.doc["run"]), (False, "UNKNOWN", fenced, RUN))
+                self.assertEqual((c.front.opened, rearm.load(c)["phase"], c.fenced, c.doc["run"] == RUN), (False, "UNKNOWN", fenced, not fenced))  # run.json is written before the first publication
                 with self.stage(c), self.assertRaises(Refused):
                     rearm.run(c, "ITSELF")
                 with self.stage(c):

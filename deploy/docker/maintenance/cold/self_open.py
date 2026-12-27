@@ -14,9 +14,15 @@ from could_book import could_book
 from schedule_advance import settle
 from last_good import missing
 from standing import Standing
-from coordinator_rearm import ask_all,before,begin,give_up,observer_binding
+from coordinator_rearm import ask_all,before,begin,ended,finish,give_up,observer_binding
 from condition import Condition,silent,working,unheard
 from scheduled_trigger import refusal
+HELPS={ # words that no command ends
+ 'ORIGINAL_STORE_MISSING_RESTORE_REQUIRED':'contact the coordinator of this project first. The store of %(who)s is not on its volume, the right volume or the full recovery brings it back',
+ 'MEMBER_SERVICE_TOKEN_MISSING':'set the missing service token of %(who)s in Railway, deploy %(who)s again, then repair reopen',
+ 'OWNER_CAPACITY_POLICY_MISMATCH':'give %(who)s the same BACKUP_CAPACITY_POLICY as the coordinator and deploy it again',
+ 'THE_DUE_IS_TOO_FAR_AHEAD':'contact the coordinator of this project first. BACKUP_FIRST_DUE_UTC_SECONDS of the observer or a clock is wrong',
+ 'THE_COORDINATOR_CANNOT_WRITE':'contact the coordinator of this project first. The volume of the coordinator is full or broken'}
 EVERY=5;HOUR=3600;MOST=3;PATIENCE=900
 class SelfOpen:
  def __init__(self,c,now=time.time,opens=True):
@@ -43,11 +49,12 @@ class SelfOpen:
    if self.busy():result='BUSY'
    else:self.count();result=self.judge()
   except Exception as exc:self.why=word(exc);result=('NO_BACKUP_CAN_BEGIN_' if self.all_open() else 'STAYS_SHUT_')+self.why
-  if result!=self.said and result!='BUSY':
-   self.said=result;end={'command':command(self.c.doc)} if to_end(self.c.doc) else {}
-   if result not in ('FINE','SETTLES','REOPENS'):self.c.tell(result,self.about if self.about in MEMBERS else None,**end)
-  if result=='FINE' and self.c.last_word not in (None,'OPENED','FOUND_OPEN'):self.c.tell('FOUND_OPEN') # the last line says how it stands
+  self.said=result
   if result!='BUSY':
+   # The last line of the log says how it stands, whoever wrote the one before.
+   says='FOUND_OPEN' if result=='FINE' else result
+   if result not in ('SETTLES','REOPENS') and self.c.last_word!=says and not (result=='FINE' and self.c.last_word=='OPENED'):
+    self.c.tell(says,self.about if self.about in MEMBERS else None,**({'command':command(self.c.doc)} if to_end(self.c.doc) else {}))
    try:self.condition.measure(int(self.now()));self.notices=self.condition.notices(self.states,int(self.now()))
    except Exception:pass # it decides nothing
   try:self.report(result)
@@ -67,12 +74,16 @@ class SelfOpen:
   if result=='FINE':kind='fine'
   broke=(before(c) or {}).get('broke') if reason=='REARM_NOT_DONE' else None
   if broke:member,reason=broke['member'],broke['reason']
+  doubt=[m for m,v in self.states.items() if v.get('in_doubt',True)]
+  if kind=='shut' and doubt:member=','.join(doubt) # every one of them has to be deployed again, and they are named at once
   if kind=='fine' and missing(c.root,c.doc):kind='shut';reason='GOOD_LOCATOR_NOT_KNOWN';member=None
   if reason.startswith('THE_LEDGER_IS_TOO_LARGE'):ends=['contact the coordinator of this project first, and deploy no service until then']
+  elif reason in HELPS:ends=[HELPS[reason]%{'who':member or 'that service'}]
   elif reason.endswith('_CONTACT_THE_COORDINATOR_OF_THIS_PROJECT_FIRST'):ends=['contact the coordinator of this project first. Then the newer volume of %s back, or all six of one moment, or the full recovery'%(member or 'that service')]
   elif kind in ('shut','blocked') and reason!='GOOD_LOCATOR_NOT_KNOWN':
-   ends=['deploy %s again'%(member or 'that service').replace(',',' and ')] if reason.endswith('DEPLOY_IT_AGAIN_FIRST') or reason in ('OWNER_DOES_NOT_ANSWER','THE_SERVICE_IS_IN_DOUBT','ITS_TIMETABLE_DOES_NOT_ANSWER') else ['end the open ssh session of %s or deploy it again'%(member or 'that service')] if reason.startswith('ANOTHER_PROCESS_') else []
-   ends+=([command(c.doc)] if to_end(c.doc) else [])+([] if reason=='OWNER_CAPACITY_POLICY_MISMATCH' else ['repair reopen'])
+   ends=['deploy %s again'%(member or 'that service').replace(',',' and ')] if reason.endswith('DEPLOY_IT_AGAIN_FIRST') or reason in ('OWNER_DOES_NOT_ANSWER','THE_SERVICE_IS_IN_DOUBT','ITS_TIMETABLE_DOES_NOT_ANSWER','ITS_SCHEDULED_WORK_IS_UNDER_WAY') or kind=='shut' and doubt else ['end the open ssh session of %s or deploy it again'%(member or 'that service')] if reason.startswith('ANOTHER_PROCESS_') else []
+   ends+=([command(c.doc)] if to_end(c.doc) else [])+['repair reopen']
+  elif reason=='WAITS_FOR_AN_APPLICATION':ends=['deploy %s again, then repair reopen'%(member or 'that service').replace(',',' and ')]
   else:ends=[]
   days=[d for d in self.record()['days'] if d[0]<int(now)//86400]
   self.standing.say({'run':c.doc['run'],'kind':kind,'word':reason[:96],'member':member,'command':', then '.join(ends) or None,'open':bool(c.front.opened),
@@ -92,7 +103,7 @@ class SelfOpen:
   except (Refused,OSError,ValueError,KeyError,TypeError):pass # asked again
   return None
  def judge(self):
-  c=self.c;self.about=None;self.states=states={}
+  c=self.c;self.about=None;self.states=states={};seen=c.doc
   for m in MEMBERS:
    try:states[m]=c.clients[m].call('/status',{'member':m,'boot':'discover'})
    except Refused:pass
@@ -102,7 +113,8 @@ class SelfOpen:
   self.missing=None
   with c.control_lock: # booking and worker are one step under it; nothing begins while this is judged
    if self.busy():return 'BUSY'
-   view=c.observer.call('/status',{'kind':'monitor_status'});why=could_book(c,states,view)
+   if c.doc is not seen:return 'SETTLES' # something ended while they were asked: old answers are not measured against a new run.json
+   finish(c,states);view=c.observer.call('/status',{'kind':'monitor_status'});why=could_book(c,states,view)
    if why is None:return 'FINE'
    done=self.mend(view)
    if done:return done
@@ -116,7 +128,7 @@ class SelfOpen:
     c.front.open();return 'FOUND_OPEN'
   if marked(c.root):return 'STAYS_SHUT_INTERRUPTED_WRITE'
   last=before(c)
-  if last is not None and last['phase']!='DONE':return 'STAYS_SHUT_REARM_NOT_DONE'
+  if not ended(c,last):return 'STAYS_SHUT_REARM_NOT_DONE'
   wait=silent(states)or working(states)or unheard(states)
   if wait:self.about=','.join(wait);return 'WAITS_FOR_AN_APPLICATION'
   try:ask_all(c,states,'ITSELF')

@@ -249,8 +249,8 @@ COMPARES = {
     "at_the_commit": 3, "shown_ids_of": 1, "same_moment": 2, "capture_gate": 1,  # every field of EVIDENCE_KINDS: the begin, the last record, the last commit
     "deployment_rule": 5, "not_older": 2, "newest_seen": 1, "made_after": 2,  # the deployments of rows and exports
     "repoint_check": 5, "replaced_rows": 2, "same_compliance": 2, "every_compliance_row": 1, "since_sitting1": 2, "health_read_before": 1,  # two files, or a file and a record
-    "supervisor_lines": 2, "line_times": 1, "in_the_order_of_a_log": 2, "read_in_their_order": 4, "after_the_trigger": 1,  # whose log it is, that it was read after that deployment (option B), and the coordinator's last of all (round 31)
-    "close_export_check": 5, "Rehearsal.closing": 1,  # the trigger's deployment and the export after it (round 31)
+    "supervisor_lines": 2, "line_times": 1, "in_the_order_of_a_log": 2, "read_in_their_order": 5, "after_the_trigger": 1,  # whose log it is, that it was read after that deployment (option B), and the coordinator's last of all (round 31)
+    "close_export_check": 9, "Rehearsal.closing": 1,  # the trigger's deployment and the export after it (round 31)
     "trigger_runs": 2,  # the deployment that took cron and launch over: after their readback
     "_verify_kind": 5,  # the crash: two pairs; schedule-activation: its readback is its commit, and is judged before the deployment that follows it
     "_baseline_check": 1, "export_for": 2, "converge_values": 2, "verify_facts": 1,  # older limits of single exports; the health instant recorded

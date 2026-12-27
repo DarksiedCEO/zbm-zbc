@@ -7,7 +7,7 @@ from observer_link import Link
 from metadata_retirement import read,save
 from owner_wire import decode
 from supervisor_log import word
-from could_book import ask_all,could_book,document,observer
+from could_book import ask_all,could_book,document,observer,CANNOT
 
 def alive(c):
  worker=getattr(c,'scheduled_worker',None)
@@ -24,6 +24,7 @@ def observed(c):
 
 def refusal(c):
  path=c.root/'last-refusal.json'
+ if getattr(c,'refusal',None):return c.refusal # this program knows it, also if it could not be written
  if not path.exists():return None
  try:v=decode(read(path,4096));shape(v);return v
  except (Refused,ValueError):aside(path,c.root);return None
@@ -32,6 +33,7 @@ def refused(c,due,stage,exc,member=None,said=None):
  """Why the last due has no backup: a word, the step and the service, in the log and for the daily mail. It decides nothing."""
  value={'due':due,'stage':stage,'member':member if member in MEMBERS else None,'word':said or getattr(exc,'owner_says',None)or word(exc)}
  if refusal(c)==value:return
+ c.refusal=value
  c.tell('BACKUP_REFUSED_'+value['word'],value['member'],stage=stage,due=due)
  try:save(c.root/'last-refusal.json',value)
  except (Refused,OSError):pass
@@ -55,8 +57,10 @@ def control(c,path,body):
    states=ask_all(c)
    why=could_book(c,states,view);c.about=why[1] if why else None # asked first, booked last: a booking on a shut business would keep it shut
    if why:exc=Refused('no backup can begin now');exc.owner_says=why[0];raise exc
-  except Refused as exc:refused(c,due,'before',exc,c.about);raise
-  run=c.doc['run'];c.bind_schedule(due) # durable reservation before thread/effect
+   run=c.doc['run'];c.bind_schedule(due) # durable reservation before thread/effect
+  except Exception as exc:
+   if isinstance(exc,OSError):c.wrote=-61 # the next look tries it itself
+   refused(c,due,'before',exc,c.about,CANNOT if isinstance(exc,OSError) else None);raise
   def execute():
    link=None;stage='notify_started';c.about=None;c.refused=None
    try:
@@ -72,7 +76,7 @@ def control(c,path,body):
     said=getattr(c,'refused',None)or{};refused(c,due,said.get('stage',stage),exc,said['member'] if said else c.about if stage in ('capture','retire') else None,said.get('word'))
     failure={'due':due,'run':run,'stage':stage,'type':type(exc).__name__,'alert_confirmed':False}
     try:
-     if link is not None and stage not in ('notify_complete','advance'):link.send('failed');failure['alert_confirmed']=True
+     if link is not None and c.doc['phase']!='RETIRED':link.send('failed');failure['alert_confirmed']=True # else the copy is proved, and its last steps are asked again (hand_over)
     except BaseException:pass # Independent overdue observer remains authoritative.
     try:
      c.update(trigger_failure=failure)

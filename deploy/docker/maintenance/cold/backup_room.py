@@ -11,13 +11,21 @@ from quota_capture import ENTRIES,RESERVE
 READY=35;CHECK=30;START=('seconds to start','seconds to check','bytes that every service reads at its start') # not a matter of the backup
 ROOM=16384 # between the look and the seal the application still writes for some seconds: the look keeps this much below the true limit, which the seal keeps
 def room(o):
- from incident_archive import CONTROL_BYTES,CONTROL_ENTRIES,CONTROL_HEADROOM
  p=limits(o.member);size,n=sizes(o.source);backup=o.layout.backup;need=size+ROOM+65536+p['repository']+p['control_reserve']
  copies=disk_bytes(backup) if backup.is_dir() else 0;kept=sum(1 for _ in backup.rglob('*')) if backup.is_dir() else 0
- fs=os.statvfs(o.root);control=[x.lstat().st_size for x in o.root.rglob('*')]
- out={'bytes':[size,p['source']-ROOM],'files':[n,SOURCE_FILES],'copies':[copies,max(0,capture_bytes(o.member)-need)],'free space':[max(need+RESERVE,CONTROL_HEADROOM),fs.f_bavail*fs.f_frsize],
-  'free files':[1024,fs.f_favail],'entries':[kept+512,ENTRIES],'records':[sum(control),CONTROL_BYTES],'record files':[len(control),CONTROL_ENTRIES]}
+ out={'bytes':[size,p['source']-ROOM],'files':[n,SOURCE_FILES],'copies':[copies,max(0,capture_bytes(o.member)-need)],'entries':[kept+512,ENTRIES],**own(o.root)}
+ out['free space'][0]=max(need+RESERVE,out['free space'][0])
  return {**out,**start(o,size)}
+def own(root):
+ """The volume of a control folder: of each service, of the coordinator and of the observer."""
+ from incident_archive import CONTROL_BYTES,CONTROL_ENTRIES,CONTROL_HEADROOM
+ fs=os.statvfs(root);control=[x.lstat().st_size for x in root.rglob('*')]
+ return {'free space':[CONTROL_HEADROOM,fs.f_bavail*fs.f_frsize],'free files':[1024,fs.f_favail],'records':[sum(control),CONTROL_BYTES],'record files':[len(control),CONTROL_ENTRIES]}
+def level(m,rows,start=False):
+ """The fullest of these rows, from the half on."""
+ from condition import HALF,URGENT
+ what,(used,limit)=max(rows.items(),key=lambda x:x[1][0]/max(1,x[1][1]),default=('',(0,1)));percent=100*used//max(1,limit)
+ return {'word':'START_AT_RISK' if start else 'STORAGE_URGENT' if percent>=URGENT else 'STORAGE_HALF','member':m,'what':what,'used':used,'limit':limit} if percent>=HALF else None
 def start(o,size):
  """What the next start needs, whatever becomes of a backup. The seconds are those of the last start."""
  from dependency_relay import MAX_LEDGER

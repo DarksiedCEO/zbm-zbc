@@ -23,7 +23,7 @@ def valid_run(run):check(type(run)is str and re.fullmatch('cold-[0-9a-f]{32}',ru
 def natural(v):return type(v)is int and 0<=v<2**60
 def notices(rows):
  check(type(rows)is list and len(rows)<=32)
- for n in rows:check(type(n)is dict and set(n)=={'word','member','what','used','limit'} and n['word']in NOTICES and n['member']in MEMBERS and (n['what']is None or type(n['what'])is str and re.fullmatch('[a-z ]{1,64}',n['what'])is not None) and natural(n['used']) and natural(n['limit']))
+ for n in rows:check(type(n)is dict and set(n)=={'word','member','what','used','limit'} and n['word']in NOTICES and n['member']in (*MEMBERS,'coordinator') and (n['what']is None or type(n['what'])is str and re.fullmatch('[a-z ]{1,64}',n['what'])is not None) and natural(n['used']) and natural(n['limit']))
 def refusal(r):check(r is None or type(r)is dict and set(r)=={'due','stage','member','word'} and natural(r['due']) and type(r['stage'])is str and re.fullmatch('[a-z_]{1,32}',r['stage'])is not None and (r['member']is None or r['member']in MEMBERS) and type(r['word'])is str and re.fullmatch('[A-Z0-9_]{1,96}',r['word'])is not None)
 def digest(v):return hashlib.sha256(canonical(v)).hexdigest()
 class Schedule:
@@ -34,7 +34,7 @@ class Schedule:
   self.db.execute('PRAGMA journal_mode=DELETE');self.db.execute('PRAGMA synchronous=FULL');self.db.execute('PRAGMA page_size=4096');self.db.execute('PRAGMA max_page_count=256')
   check(self.db.execute('PRAGMA quick_check').fetchone()==('ok',))
   self.db.executescript('CREATE TABLE IF NOT EXISTS schedule (id INTEGER PRIMARY KEY CHECK(id=1), body TEXT NOT NULL); CREATE TABLE IF NOT EXISTS current (id INTEGER PRIMARY KEY CHECK(id=1), body TEXT NOT NULL); CREATE TABLE IF NOT EXISTS meta (name TEXT PRIMARY KEY, body TEXT NOT NULL);')
-  self.awake=None;self.quiet=self.meta('quiet',0)
+  self.own={};self.awake=None;self.quiet=self.meta('quiet',0)
  def meta(self,name,default=None):
   row=self.db.execute('SELECT body FROM meta WHERE name=?',(name,)).fetchone()
   return default if row is None else decode(row[0].encode())
@@ -149,7 +149,7 @@ class Schedule:
  def report(self,b,now):
   """What the coordinator says of itself. It clears no due and opens nothing. A word on the way (busy, settling, waiting) ends no trouble, and is none unless it lasts."""
   check(b['kind']in ('fine','shut','way','blocked') and type(b['open'])is bool and type(b['word'])is str and re.fullmatch('[A-Z0-9_]{1,96}',b['word'])is not None)
-  check(b['member']is None or type(b['member'])is str and set(b['member'].split(','))<=set(MEMBERS));check(b['command']is None or type(b['command'])is str and re.fullmatch('[A-Za-z0-9 ,.-]{1,200}',b['command'])is not None)
+  check(b['member']is None or type(b['member'])is str and set(b['member'].split(','))<=set(MEMBERS));check(b['command']is None or type(b['command'])is str and re.fullmatch('[A-Za-z0-9 ,._-]{1,200}',b['command'])is not None)
   notices(b['notices']);refusal(b['refusal'])
   valid_run(b['run']);valid_due(now);o=b['opened'];check(o is None or type(o)is dict and set(o)=={'day','times'} and all(type(o[k])is int and 0<o[k]<10**6 for k in o));check(type(b['start'])is int and type(b['count'])is int)
   self.transaction()
@@ -219,6 +219,7 @@ class Schedule:
   if r is None or r['due']!=due:return ['why: not known to the observer; the coordinator did not say it',command or 'what to do: look at the logs of backup-trigger and of the coordinator at that time. If the cause stays, the next one is refused as well']
   who=r['member'] or 'coordinator';why='why: %s, at %s, %s'%(r['word'],who,STAGES.get(r['stage'],'at the step '+r['stage']))
   more={'STORE_OVER_ITS_BACKUP_LIMIT':'no more clients until the storage release is in; call the coordinator. Until then every backup is refused, of all five',
+   'THE_COORDINATOR_CANNOT_WRITE':'call the coordinator of this project: the volume of the coordinator is full or broken. Until then every backup is refused, of all five',
    'NO_ROOM_FOR_A_BACKUP':'call the coordinator: the volume of %s has no room for a backup. Until then every backup is refused, of all five'%who,
    'OWNER_CAPACITY_POLICY_MISMATCH':'give %s the same BACKUP_CAPACITY_POLICY as the coordinator and deploy it again. Until then every backup is refused, of all five'%who}.get(r['word'])
   return [why,command if command and ('end-backup'in command or not more) else 'what to do: '+more if more else 'what to do: look at the line BACKUP_REFUSED in the log of the coordinator. If the cause stays, the next one is refused as well']
@@ -228,6 +229,7 @@ class Schedule:
   w,m,since=n['word'],n['member'],'since: '+when(n['since'])
   if w in ('STORAGE_HALF','STORAGE_URGENT'):
    full=n['used']>n['limit']
+   if m in ('coordinator','observer'):return add('STORAGE:'+m,w+(':FULL' if full else ''),'STORAGE' if w=='STORAGE_HALF' else 'URGENT STORAGE','what: the own volume of the %s is %d %% full: %s, %d of %d.'%(m,100*n['used']//max(1,n['limit']),n['what'],n['used'],n['limit']),'When it is full nothing can be written there: no backup, and no reopening.' if m=='coordinator' else 'When it is full nobody can be mailed.',since,'what to do: call the coordinator of this project')
    add('STORAGE:'+m,w+(':FULL' if full else ''),'STORAGE' if w=='STORAGE_HALF' else 'URGENT STORAGE','what: %s has used %d %% of what a backup allows: %s, %d of %d.'%(m,100*n['used']//max(1,n['limit']),n['what'],n['used'],n['limit']),
     'No backup of any service is possible now. The services stay open.' if full else 'At the limit no backup of any service is possible any more. The services stay open.',since,
     'what to do: no more clients until the storage release is in; call the coordinator')
@@ -248,8 +250,8 @@ class Schedule:
   blocked=k and not t and not (w and w['word']=='BUSY') and not 0<=now-k['since']<WAY
   if blocked:
    who=k['member'] or 'the coordinator'
-   add('BLOCKED',s['epoch'],'NO_BACKUP_POSSIBLE','what: no backup can begin: %s, at %s. The business is open.'%(k['word'],who),'since: '+when(k['since']),'what to do: give %s the same BACKUP_CAPACITY_POLICY as the coordinator and deploy it again'%who if k['word']=='OWNER_CAPACITY_POLICY_MISMATCH' else command)
-  if w and not 0<=now-w['since']<=(WAY if w['word']!='BUSY' else WAY_OPEN if w['open'] else WAY_SHUT):add('NOT_SETTLED:'+w['word'],s['epoch'],'NOT_SETTLED','what: the coordinator does not come to an end: '+w['word'],gate,'since: '+when(w['since']),'what to do: look at its log; deploy it again')
+   add('BLOCKED',s['epoch'],'NO_BACKUP_POSSIBLE','what: no backup can begin: %s, at %s. The business is open.'%(k['word'],who),'since: '+when(k['since']),command)
+  if w and not 0<=now-w['since']<=(WAY if w['word']!='BUSY' else WAY_OPEN if w['open'] else WAY_SHUT):add('NOT_SETTLED:'+w['word'],s['epoch'],'NOT_SETTLED','what: the coordinator does not come to an end: '+w['word'],gate,'since: '+when(w['since']),command if s['command'] else 'what to do: look at its log; deploy it again')
   if self.quiet>=QUIET:add('NOT_HEARD',s['heard'],'NOT_HEARD','what: the coordinator does not report. Nobody knows whether the business is open.','last heard: '+(when(s['heard']) if s['heard'] else 'never'),'what to do: look at the coordinator in Railway and deploy it again')
   x=self.day_without(now)
   if x and not (blocked and (x[2]is None or x[0]!=x[2]['due'])): # as long as no backup can begin, that state is told every day, and not each day by itself as well
@@ -258,7 +260,7 @@ class Schedule:
     {'FAILED':'It failed'+(', and no other backup is begun until a person has ended it.' if blocks else '.'),'OVERDUE':'It was begun and has not ended.','MISSING':'None was begun.' if (s.get('refusal')or{}).get('due')==due else 'None was begun: backup-trigger did not come, or the coordinator did not hear it.'}[what],
     *(['The one that has to be ended first is that of '+when(v['due'])] if blocks and v['due']!=due else []),
     *self.reason(s.get('refusal'),due,command if blocks or s['command'] or t else None),once=True)
-  for key,n in sorted(s.get('notices',{}).items()):self.notice(add,key,n)
+  for key,n in sorted({**s.get('notices',{}),**self.own}.items()):self.notice(add,key,n)
   for key,n in sorted(self.meta('notes',{}).items()):
    if key!='RECOVERY_LOCKED':
     if n['at']>done:add(key,n['identity'],'ARCHIVE_FULL','what: the four incident slots of %s are full; no backup until they are looked at'%key.split(':')[1],'since: '+when(n['at']),'what to do: see the runbook, finite incidents')

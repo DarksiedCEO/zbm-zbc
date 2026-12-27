@@ -10,6 +10,8 @@ from contextlib import contextmanager
 from owner_wire import Client,Refused,Server
 from schedule_state import Schedule,valid_due,valid_run
 
+from could_book import AHEAD
+FAR='the first due is too far ahead'
 class Control:
  def __init__(self,path,token,*,first_due,cadence,grace):
   self._token=token
@@ -23,10 +25,11 @@ class Control:
    st=os.fstat(self.fd)
    if not stat.S_ISREG(st.st_mode):raise Refused('observer lock type')
    fcntl.flock(self.fd,fcntl.LOCK_EX|fcntl.LOCK_NB);self.lock_id=(st.st_dev,st.st_ino)
-   self.schedule=Schedule(self.path,check_same_thread=False)
+   self.schedule=Schedule(self.path,check_same_thread=False);self.measured=None
+   if self.schedule.configuration()is None and first_due>time.time()+AHEAD:raise Refused(FAR) # a new volume: typed wrong, no backup would ever come
    self.schedule.arm(first_due,cadence,grace=grace)
-  except BaseException:
-   self.close();raise Refused('observer ownership/configuration refused') from None
+  except BaseException as exc:
+   self.close();raise Refused(FAR if str(exc)==FAR else 'observer ownership/configuration refused') from None
  def server(self,address=('0.0.0.0',27003)):
   return Server(address,self._token,self.dispatch)
  def close(self):
@@ -45,7 +48,13 @@ class Control:
    if not stat.S_ISREG(st.st_mode) or (st.st_dev,st.st_ino)!=self.lock_id:raise Refused('observer lock replaced')
    yield self.schedule
  def tick(self):
-  with self.store() as s:return s.observe(int(time.time()))
+  now=int(time.time())
+  if self.measured is None or not 0<=now-self.measured<3600:
+   from backup_room import own,level
+   self.measured=now
+   try:n=level('observer',own(self.path.parent));self.schedule.own={n['word']+':observer':dict(n,since=now)} if n else {}
+   except OSError:pass # a file of the database came or went: in an hour again
+  with self.store() as s:return s.observe(now)
  def delivery(self,number):
   with self.store() as s:asked=s.asked(number)
   return {'number':number,'delivery':'NOT_ASKED' if not asked else self.teller.delivery('test-%04d'%number) if self.teller else 'PENDING'}

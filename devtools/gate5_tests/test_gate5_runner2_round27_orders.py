@@ -230,12 +230,12 @@ FIRST_WORD = re.compile(r"[^A-Za-z]*(?:(?:but|then|and|so|first|now|also) )*([A-
 # What a clause may order, and how many clauses do so in all sources. A count that changes: read the new clause ("change", "exchange" and "touch" are always "nothing").
 ACTIONS = """
     activate:2 add:5 adopt:1 apply:2 approve:5 begin:17 change:54 close:22 commit:12 confirm:1 connect:1 correct:14 create:2 delete:6 deploy:25 discard:6 enable:1 enter:1 exchange:3 freeze:2 init:2
-    install:2 launch:2 merge:2 move:3 open:29 press:23 publish:1 put:18 redeploy:10 remove:2 replace:1 restart:1 restore:1 reuse:1 revert:1 run:4 set:4 squash:1 stage:16 start:2 stop:13 take:22 touch:2
+    install:2 launch:2 merge:2 move:3 open:31 press:23 publish:1 put:18 redeploy:10 remove:2 replace:1 restart:1 restore:1 reuse:1 revert:1 run:4 set:4 squash:1 stage:16 start:2 stop:13 take:22 touch:2
     turn:1 type:11 unlock:2 use:2 write:6
 """
 # Every other first word of a clause: no order that changes anything on Railway, on this Mac or in the record.
 OTHER_FIRST_WORDS = """
-    good other over scheduled stay boot cold comes during exit folders owner repair itself kill member pending phase shut started stays supervisor test their through unknown
+    good other over scheduled stay those boot cold comes during exit folders owner repair itself kill member pending phase shut started stays supervisor test their through unknown
     a accept acceptance additional admin admission adopted after again against ago alert all always an and andre another answer any anything approval approved asked asking at authenticated authority b
     backup baseline before binding both bound branch but by call capacity capture captured chain changed changes check checked checklist client closed committed committing compare compared compliance
     config contact control converge converged coordinator copy crashed created credential credentialplan cron custody d darksiedceo decision decisions dedicated default deferred deployed deploying

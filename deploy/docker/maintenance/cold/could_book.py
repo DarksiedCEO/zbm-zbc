@@ -2,10 +2,13 @@
 
 The answer is None, or a word and the service it is about. It asks only what is known without shutting or copying anything. Whether a store fits into a
 backup is asked by the backup itself, right after it is booked (backup_room.py); that is told as STORAGE, LIMITS and by the day without a backup."""
-from owner_wire import MEMBERS,Refused
+import os,time
+from owner_wire import MEMBERS,Refused,canonical
 from capacity_policy import configured,fingerprint
 from condition import working,unheard
+CANNOT='THE_COORDINATOR_CANNOT_WRITE'
 FAILED='A_BACKUP_FAILED_AND_BLOCKS_ALL_OTHERS' # only a person ends it: end-backup, then reopen
+AHEAD=2*86400 # the sitting needs up to 28 hours; no due is ever further away
 LAST='THE_LAST_STEP_OF_THE_LAST_BACKUP_IS_NOT_DONE'
 def document(c):
  """run.json and the files beside it."""
@@ -23,6 +26,7 @@ def observer(view):
  """What the observer waits for."""
  m=view['monitoring'];v=view['current']
  if m['state']!='ARMED' or type(m['expected_due'])is not int:return 'THE_OBSERVER_IS_NOT_ARMED'
+ if m['expected_due']>time.time()+AHEAD:return 'THE_DUE_IS_TOO_FAR_AHEAD'
  if v is not None and v['phase']in ('BOUND','DISPATCHED','FAILED'):return 'THE_OBSERVER_WAITS_FOR_ANOTHER_BACKUP'
 def services(c,states):
  if not c.front.opened:return 'THE_ENTRANCE_IS_SHUT',None
@@ -34,6 +38,29 @@ def services(c,states):
   if unheard({m:v}):return 'ITS_TIMETABLE_DOES_NOT_ANSWER',m
   if working({m:v}):return 'ITS_SCHEDULED_WORK_IS_UNDER_WAY',m
   if configured() and v.get('capacity_policy_sha256')!=fingerprint():return 'OWNER_CAPACITY_POLICY_MISMATCH',m
+def number(c,states):
+ """All six are of the same reopening."""
+ from coordinator_rearm import before
+ from idle_rearm import floor,of
+ from supervisor_log import word
+ try:floor(c.doc,before(c),{m:of(states[m]) for m in MEMBERS},'ITSELF')
+ except Refused as exc:return word(exc),getattr(exc,'member',None)
+ return None,None
+def writes(c):
+ """A booking has to be written first: can this volume take run.json at this moment? Tried once a minute, and at every look as long as it cannot."""
+ if 0<=time.monotonic()-getattr(c,'wrote',-61)<60:return None
+ path=c.root/'room-to-write'
+ try:
+  try:
+   fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_TRUNC|os.O_NOFOLLOW,0o600)
+   try:
+    raw=canonical(c.doc)
+    if os.write(fd,raw)!=len(raw):return CANNOT
+    os.fsync(fd)
+   finally:os.close(fd)
+  finally:path.unlink(missing_ok=True)
+ except OSError:return CANNOT
+ c.wrote=time.monotonic()
 def ask_all(c):
  """What the five say of themselves, whatever their boots are; asked at the same moment, so that several that are away take no longer than one. The trigger asks again after 15 s."""
  import threading
@@ -50,4 +77,7 @@ def ask_all(c):
  return out
 def could_book(c,states,view):
  word=document(c) or observer(view)
- return (word,None) if word else services(c,states)
+ if word:return word,None
+ word,m=services(c,states) or number(c,states)
+ if word is None:word=writes(c)
+ return (word,m) if word else None

@@ -220,14 +220,14 @@ class Operator:
     def close_file(self, step, again=False):
         self.merged = self.merged or step == "merge"
         ev = by_the_macs_clock(self.production.file_of_close(step, self.chain(), again), self.clock_ahead)
-        self.read_then = self.log_read(ev)
+        self.read_then, self.watched_then = self.log_read(ev), self.log_read(ev, "observer")
         return ev
 
     @staticmethod
-    def log_read(ev):
-        """When the log of the coordinator was read, by the file."""
+    def log_read(ev, name="coordinator"):
+        """When the log of the coordinator (or the observer) was read, by the file."""
         logs = ev.get("supervisor_logs") if type(ev) is dict else None
-        row = logs.get("coordinator") if type(logs) is dict else None
+        row = logs.get(name) if type(logs) is dict else None
         return row.get("captured_at") if type(row) is dict else None
 
     def given(self, x):
@@ -259,7 +259,9 @@ class Operator:
             export = self.close_export() if export is None else export
             if type(export) is dict and self.log_read(ev) is not None and self.log_read(ev) == getattr(self, "read_then", None):  # as the step says: the export, and then that log; a test that gives its own time keeps it
                 ev = copy.deepcopy(ev)
-                ev["supervisor_logs"]["coordinator"]["captured_at"] = max(self.read_then, moved(export["captured_at"], 0.001), key=sr.canonical_instant)
+                for n in ("observer", "coordinator") if step == "schedule-activation" else ("coordinator",):
+                    if self.log_read(ev, n) == (self.read_then if n == "coordinator" else getattr(self, "watched_then", None)) is not None:
+                        ev["supervisor_logs"][n]["captured_at"] = max(self.read_then, moved(export["captured_at"], 0.001), key=sr.canonical_instant)
             more = ["--production-export", self.given(export)]
         return self.command("close", step, "--result", result, *(["--evidence", self.given(ev)] if ev is not None else []), *more, **where)
 

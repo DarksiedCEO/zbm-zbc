@@ -109,9 +109,9 @@ def main(env=None,argv=None):
     if type(due)is not int:raise Refused('armed schedule unavailable')
     blocked=status.get('blocked');ahead=due-int(time.time())
     if ahead>0 and blocked is None:
-     if ahead<=86400+900 or status['observer'].get('current')is None:return 0 # before a first backup it may be any day
+     if ahead<=86400+900 or status['observer'].get('current')is None:return 0 # two days at most: could_book
      blocked='THE_DUE_IS_FURTHER_AHEAD_THAN_A_DAY' # some clock is or was wrong
-    if blocked in ('A_BACKUP_FAILED_AND_BLOCKS_ALL_OTHERS','THE_DUE_IS_FURTHER_AHEAD_THAN_A_DAY') or blocked and time.monotonic()>end:print('BACKUP_TRIGGER_DUE_IS_BLOCKED '+blocked,file=sys.stderr);return 3
+    if blocked in ('A_BACKUP_FAILED_AND_BLOCKS_ALL_OTHERS','THE_DUE_IS_TOO_FAR_AHEAD','THE_DUE_IS_FURTHER_AHEAD_THAN_A_DAY') or blocked and time.monotonic()>end:print('BACKUP_TRIGGER_DUE_IS_BLOCKED '+blocked,file=sys.stderr);return 3
     if ahead>0:time.sleep(15);continue # the coordinator may still end it by itself
     answer=client.call('/submit',{'kind':'scheduled_backup','due':due})
     if answer.get('accepted') or answer.get('completed') or answer.get('active'):return 0

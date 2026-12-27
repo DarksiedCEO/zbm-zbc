@@ -1421,8 +1421,9 @@ def with_converge_evidence(argv, frozen_path, write):
             ev = sr.strict_json(_data(argv[i]), "EVIDENCE")[1]
             if set(ev) == {"cron", "trigger_launch_enabled", "first_due_utc_seconds", "captured_at"}:
                 runs = trigger_runs(ev)
-                log = {**activation_logs()["coordinator"], "captured_at": captured_at(), **opened_by(argv)}
-                argv = argv[:i] + [write({**ev, "trigger_runs": runs, "supervisor_logs": {"coordinator": log}})] + argv[i + 1:]
+                all_logs = activation_logs(due=ev["first_due_utc_seconds"])
+                logs = {n: {**all_logs[n], "captured_at": captured_at(), **opened_by(argv, n)} for n in ("observer", "coordinator")}
+                argv = argv[:i] + [write({**ev, "trigger_runs": runs, "supervisor_logs": logs})] + argv[i + 1:]
         except Exception:  # noqa: BLE001 - a file the test broke: the runner says so itself
             return argv
     if argv[:1] == ["close"] and argv[1] in TWO_FILES and "--evidence" in argv and "--run" in argv and "--production-export" not in argv and "FAIL" not in argv:
@@ -1430,7 +1431,8 @@ def with_converge_evidence(argv, frozen_path, write):
             ev = sr.strict_json(_data(argv[argv.index("--evidence") + 1]), "EVIDENCE")[1]
             argv = [*argv, "--production-export", write(close_export(_json.loads(_text(frozen_path)), argv[argv.index("--run") + 1], argv[1], ev))]
             if "coordinator" in (ev.get("supervisor_logs") or {}):  # read after the export (round 32)
-                ev["supervisor_logs"]["coordinator"]["captured_at"] = captured_at()
+                for n in ("observer", "coordinator") if argv[1] == "schedule-activation" else ("coordinator",):
+                    ev["supervisor_logs"][n]["captured_at"] = captured_at()
                 argv[argv.index("--evidence") + 1] = write(ev)
         except Exception:  # noqa: BLE001 - a file or a run the test broke: the runner says so itself
             return argv
@@ -1461,12 +1463,12 @@ def activation_logs(owner=None, due=None, receipt="receipt-synthetic-0001"):
     return out
 
 
-def opened_by(argv):
-    """The deployment of the coordinator that the run was shown at control-activation: nobody deployed it since."""
+def opened_by(argv, name):
+    """The deployment of the coordinator or the observer that the run was shown at control-activation: nobody deployed it since."""
     from pathlib import Path
     d = Path(argv[argv.index("--run") + 1])
     facts = [r["facts"] for r in sr._load_chain(d, *sr.load_manifest(d)) if (r["step"], r["status"]) == ("control-activation", "PASS")]
-    i, at = facts[-1]["ids"]["deployment"]["coordinator"][:2]
+    i, at = facts[-1]["ids"]["deployment"][name][:2]
     return {"deployment_id": i, "deployment_created_at": at}
 
 

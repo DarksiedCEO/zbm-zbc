@@ -49,7 +49,7 @@ class Composition(unittest.TestCase):
     j=Journal(c.root/(m+'.json'),m,'boot-'+m);journals[m]=j
     for action,i in [('start',1),('verify',1),('verify',2)]:
      op=f'{OLD}:{m}:{action}:{i}';b={'member':m,'boot':'boot-'+m,'run':OLD,'action':action,'operation':op};r={k:b[k] for k in ('member','boot','run','action')};r['result']={'public':'CLOSED'};j.begin(OLD,op,action);j.finish(op,r);c.doc['receipts'][op]={'phase':'DONE','body':b,'receipt':r};c.counts[(m,action)]=i
-   def status(m,op=None):return {'member':m,'boot':'boot-'+m,'phase':phases[m],'run':journals[m].doc['run'],'child_pid':123,'fenced':False,'operations':copy.deepcopy(journals[m].doc['operations'])}
+   def status(m,op=None,patience=5):return {'member':m,'boot':'boot-'+m,'phase':phases[m],'run':journals[m].doc['run'],'child_pid':123,'fenced':False,'operations':copy.deepcopy(journals[m].doc['operations'])}
    c.status=status
    class Client:
     def __init__(self,m):self.m=m

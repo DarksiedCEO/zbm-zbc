@@ -8,7 +8,7 @@ from pathlib import Path
 from owner_wire import Refused
 PART=131072;LINE=16384;MARKS=16;KEPT=3
 # The supervisor's own question every 15 s would push an application's error out of these files within a day.
-ASKED=re.compile(rb'[^\n]*127\.0\.0\.1:[0-9]+ - "GET (/health|/seo/v1/status|/seo/v1/pricing|/ledger/verify) HTTP/1\.[01]" 200[^\n]*\n')
+ASKED=re.compile(rb'.{0,200}?127\.0\.0\.1:[0-9]{1,5} - "GET (/health|/seo/v1/status|/seo/v1/pricing|/ledger/verify) HTTP/1\.[01]" 200')
 MARK=re.compile(rb'ledger-rust: (INSTANCE|CLEAN_SHUTDOWN) |PYTHON_(CLEAN_SHUTDOWN|NATIVE_READY) ')
 def prune(root,keep=KEPT):
  """The logs of the last few applications stay; older ones go by name."""
@@ -45,7 +45,7 @@ class ChildLog:
  def keep(self,data):
   data=self.rest+data;i=data.rfind(b'\n')+1;self.rest=data[i:]
   if len(self.rest)>1024:i=len(data);self.rest=b''
-  self.write_out(ASKED.sub(b'',data[:i]))
+  self.write_out(b'\n'.join(x for x in data[:i].split(b'\n') if len(x)>512 or not ASKED.match(x)))
  def write_out(self,data):
   if not data:return
   if self.size+len(data)>PART:

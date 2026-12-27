@@ -16,6 +16,7 @@ import application_watch
 import backup_room
 import cold_capture
 import condition
+import coordinator_rearm as rearm
 import dependency_relay
 import last_good
 import metadata_retirement
@@ -180,6 +181,97 @@ class ItsOwnTimetable(Sitting):
         self.assertEqual((len(calls), gates, w.all_open(), w.c.doc["phase"]), (4, [[True] * 5] * 3, True, "OPEN"))
         self.assertTrue(w.c.doc["last_success"])
         self.assertFalse(o.fenced)
+
+    def test_no_clear_answer_just_before_shuts_nobody(self):
+        """At the last question before a reopening and before a backup: a run is under way, or nobody can say."""
+        for answer in (True, None):
+            with self.subTest(answer=answer):
+                w = self.begin()
+                o = w.owners["compliance"]
+                o.application.look()
+                o.scheduler_control = NS(working=lambda limit, answer=answer: answer, command=lambda c: None, close=lambda: None)
+                self.assertFalse(o.application.says()["working"])  # what is remembered knows nothing of it
+                self.assertEqual(w.reopen(), condition.WORKING)
+                self.assertEqual((w.c.about, self.gates()), ("compliance", [True] * 5))
+                with self.assertRaisesRegex(Refused, condition.WORKING):
+                    w.c.clients["compliance"].call("/status", {"member": "compliance", "boot": o.boot, "inspect": "capacity"})
+                o.scheduler_control.working = lambda limit: False
+                o.application.look()
+                self.assertEqual(w.reopen(), "OPENED")
+
+    def test_by_itself_it_never_waits_in_the_middle(self):
+        w = self.begin()
+        self.works()
+        w.deploy("seo", clean=True)
+        with patch("coordinator_rearm.time", NS(time=time.time, monotonic=time.monotonic, sleep=lambda s: self.fail("it waits"))):
+            self.assertEqual(w.reopen("ITSELF"), condition.WORKING)
+
+    def test_its_timetable_is_paused_before_it_is_stopped(self):
+        w = self.begin()
+        o, asked = w.owners["compliance"], []
+        real = o.stop
+
+        def command(c):
+            asked.append(c)
+            if self.broken:
+                raise scheduler_channel.Refused("scheduler outcome unknown")
+        o.scheduler_control = NS(working=lambda limit: False, command=command, close=lambda: None)
+        o.stop = lambda *a, **k: asked.append("stop") or real(*a, **k)
+        self.broken = False
+        self.assertEqual(w.reopen(), "OPENED")
+        self.assertEqual(asked[:2], ["pause", "stop"])
+        self.broken = True
+        self.assertNotEqual(w.reopen(), "OPENED")
+        self.assertEqual(w.c.about, "compliance")
+        self.assertEqual(rearm.before(w.c)["broke"], {"member": "compliance", "reason": "SCHEDULED_WORK_DID_NOT_END_DEPLOY_IT_AGAIN_FIRST"})
+
+    def test_a_service_that_is_deployed_while_the_backup_waits(self):
+        """R34-SPL-2: after a wait all five are asked anew. The day is lost, and nobody is shut by the backup."""
+        for who in ("ledger", "finance", "legal", "seo"):
+            with self.subTest(who):
+                w = self.begin(due_in=60)
+                self.now += 60
+                real, waited = w.c.clients["compliance"].call, []
+
+                def call(path, body):
+                    if body.get("inspect") == "capacity" and not waited:
+                        waited.append(1)
+                        w.deploy(who, clean=True)
+                        raise Refused(condition.WORKING)
+                    return real(path, body)
+                w.c.clients["compliance"].call = call
+                self.assertEqual(w.due(), "ACCEPTED")
+                self.assertEqual((self.gates().count(True), w.c.doc["phase"], w.c.doc.get("schedule")), (4, "OPEN", None))
+                for _ in range(3):
+                    self.look.look()
+                w.c.repair_worker.join()
+                self.assertTrue(w.all_open())
+
+    def test_one_lost_answer_before_a_backup_costs_no_day(self):
+        for who in ("ledger", "seo"):
+            w = self.begin(due_in=60)
+            self.now += 60
+            real, lost = w.c.clients[who].call, []
+
+            def call(path, body, real=real, lost=lost):
+                if body.get("inspect") == "capacity" and not lost:
+                    lost.append(1)
+                    raise Refused("control outcome unavailable")
+                return real(path, body)
+            w.c.clients[who].call = call
+            self.assertEqual(w.due(), "ACCEPTED")
+            self.assertTrue(lost and w.c.doc["last_success"] and w.all_open())
+
+    def test_a_run_that_never_ends_and_what_helps(self):
+        """R34-NEM-2."""
+        w = self.begin(due_in=3600)
+        self.works()
+        self.go(DAY)
+        self.assertTrue(self.taken("NO_BACKUP_POSSIBLE", "ITS_SCHEDULED_WORK_IS_UNDER_WAY, at compliance", "deploy compliance again, then repair reopen"))
+        w.deploy("seo", clean=True)
+        self.mails.clear()
+        self.go(DAY)
+        self.assertTrue(self.taken("NOT_SETTLED", "WAITS_FOR_AN_APPLICATION", "deploy compliance again, then repair reopen"))
 
     def test_two_services_away_take_no_longer_than_one(self):
         """The trigger waits 8 s for its answer; the control question of a service that is away takes 3."""
@@ -432,6 +524,14 @@ class TheirOwnQuestion(Folder):
         self.assertEqual((self.d / "child-1.log").read_text(), kept + "last words, no end")
         self.assertFalse((self.d / "child-1.old.log").exists())
 
+    def test_a_long_line_holds_nobody_up(self):
+        """R34-NEM-3, BLA-4: 64,000 digits took 36 s."""
+        for text in (b"1" * 64000, b"127.0.0.1:" * 6400, b'127.0.0.1:1 - "GET /health' * 2500):
+            began = time.monotonic()
+            self.log(text + b"\nend\n")
+            self.assertLess(time.monotonic() - began, 1)
+            self.assertTrue((self.d / "child-1.log").read_bytes().endswith(text + b"\nend\n"))
+
 
 class WhatTheLogSays(Sitting):
     """For whoever reads only the log of the present deployment."""
@@ -467,6 +567,20 @@ class WhatTheLogSays(Sitting):
             (o.source / "log.jsonl").write_bytes(b"x" * size)
             said += [x for x in self.seen(lambda: self.go(3700)) if x[1] == "STORAGE:finance"]
         self.assertEqual(said, [("TROUBLE", "STORAGE:finance", "HALF"), ("TROUBLE", "STORAGE:finance", "URGENT"), ("TROUBLE", "STORAGE:finance", "FULL"), ("OVER", "STORAGE:finance", None)])
+
+    def test_the_volumes_of_the_coordinator_and_of_the_observer(self):
+        """R34-NEM-4: nobody measured them."""
+        real = backup_room.own
+        for who in ("coordinator", "observer"):
+            for used, word in ((49, None), (50, "HALF"), (80, "URGENT"), (101, "FULL")):
+                with self.subTest(who, used=used):
+                    w = self.begin()
+                    folder = w.c.root if who == "coordinator" else w.observer.path.parent
+                    with patch("condition.own" if who == "coordinator" else "backup_room.own", lambda root, folder=folder, used=used: {"records": [used, 100]} if root == folder else real(root)):
+                        said = self.seen(lambda: self.go(1200))
+                    self.assertEqual(said, [("TROUBLE", "STORAGE:" + who, word)] if word else [])
+                    self.assertEqual(len(self.taken("STORAGE", "the own volume of the %s is %d %% full" % (who, used), "call the coordinator of this project")), 1 if word else 0)
+                    self.assertTrue(w.all_open())
 
     def test_the_last_line_after_a_refused_backup(self):
         """All five are open and well before and after it."""

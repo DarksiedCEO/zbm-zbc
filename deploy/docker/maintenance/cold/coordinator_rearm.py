@@ -16,13 +16,20 @@ def permit(c,b):
  if v['identity']!=b['identity'] or v['boots'].get(b['member'])!=b['boot'] or v['phase'] not in ('PREPARED','LOCKED','VERIFIED'):raise Refused('rearm permit unavailable')
  return v
 
+SILENCE='all are opened, but one has not said so yet'
+class NoAnswer(Refused):
+ """Nobody said no. It is no reason to shut what is open."""
 def call(c,m,action,v):
  c.about=m;body={'member':m,'boot':v['boots'][m],'identity':v['identity'],'action':action}
  try:c.clients[m].call('/rearm',body)
  except Refused as exc:
   if str(exc)!='control outcome unavailable':raise # it said no, and began nothing
- end=time.monotonic()+55
+ end=time.monotonic()+55;again=time.monotonic()+5
  while time.monotonic()<end:
+  if time.monotonic()>again: # it may never have heard of it; one that did only says how far it is
+   again=time.monotonic()+5
+   try:c.clients[m].call('/rearm',body)
+   except Refused:pass
   try:state=c.clients[m].call('/rearm-status',body)
   except Refused:
    time.sleep(.1);continue # a question without an answer moves nothing
@@ -33,7 +40,18 @@ def call(c,m,action,v):
    if record['phase']!='PENDING':
     exc=Refused('owner rearm unknown; restore required');exc.owner_says=record.get('reason');raise exc
   time.sleep(.05)
- raise Refused('owner rearm deadline; restore required')
+ raise NoAnswer('owner rearm deadline; restore required')
+
+def ended(c,last):
+ """The last reopening is over. VERIFIED with the number of run.json: all was written before the first publication, only its last word is missing (finish)."""
+ return last is None or last['phase']=='DONE' or last['phase']=='VERIFIED' and last['number']==of(c.doc)
+def finish(c,states):
+ """Its last word, as soon as all five say that they are open. Asked by every look."""
+ last=before(c)
+ if last is None or last['phase']=='DONE' or not ended(c,last):return
+ if all(m in states and states[m].get('boot')==last['boots'][m] and states[m].get('phase')=='OPEN' and not states[m].get('in_doubt',True) for m in MEMBERS):
+  save(c.root/'idle-rearm.json',dict(last,phase='DONE'))
+  if last['by']=='PERSON':settled(c.root)
 
 def before(c):
  """The rearm of last time, or None: one file, written over by the next one."""
@@ -49,7 +67,6 @@ def acceptable(c,m,state,by):
  """What an owner says before anything is touched. in_doubt is what its supervisor knows itself: then it has to be deployed again first, and a person looks."""
  if state.get('member')!=m:raise Refused('owner not idle retired')
  if state.get('run')not in (None,c.doc['run']) or state.get('last_success')not in (successes(c.doc)[0] if by=='PERSON' else [c.doc.get('last_success')]):raise Refused(FIT)
- if state.get('in_doubt',True):raise Refused('owner fenced; deploy it again first')
  says=state.get('application')or{}
  if says.get('bad'):raise Refused('application says its store is damaged; deploy it again first')
  if says.get('silent',0)>=SILENT:raise Refused('application does not answer; deploy it again first')
@@ -85,6 +102,8 @@ def ask_all(c,states,by):
  c.about=None
  try:floor(c.doc,before(c),{m:of(v) for m,v in states.items()},by)
  except Refused as exc:c.about=getattr(exc,'member',None);raise
+ doubt=[m for m in MEMBERS if states[m].get('in_doubt',True)]
+ if doubt:c.about=','.join(doubt);raise Refused('owner fenced; deploy it again first') # all of them at once
  for m in MEMBERS:c.about=m;acceptable(c,m,states[m],by)
  c.about=None
 def run(c,by):
@@ -93,7 +112,7 @@ def run(c,by):
  from schedule_advance import settle
  from incident_archive import control_capacity
  path=c.root/'idle-rearm.json';last=before(c);settle(c)
- if by=='ITSELF' and last is not None and last['phase']!='DONE':raise Refused('existing rearm; restore fallback required')
+ if by=='ITSELF' and not ended(c,last):raise Refused('existing rearm; restore fallback required')
  if by=='ITSELF' and marked(c.root):raise Refused('interrupted write')
  end=time.monotonic()+480
  while True:
@@ -117,7 +136,7 @@ def run(c,by):
   if last is None:path.unlink(missing_ok=True);sync(c.root)
   else:save(path,last)
   raise
- c.front.close()
+ c.front.close();published=False
  try:
   for m in MEMBERS:call(c,m,'close',v)
   locks={m:call(c,m,'lock',v) for m in STOP}
@@ -126,31 +145,33 @@ def run(c,by):
   for m in START:call(c,m,'start',v)
   verified={m:call(c,m,'verify',v) for m in MEMBERS}
   v=dict(v,phase='VERIFIED',verified=verified);save(path,v)
-  for m in MEMBERS:call(c,m,'publish',v)
-  for m in MEMBERS:
-   s=c.clients[m].call('/status',{'member':m,'boot':boots[m]})
-   if s.get('boot')!=boots[m] or s.get('phase')!='OPEN' or s.get('fenced')is not False or type(s.get('child_pid'))is not int:raise Refused('current owner publication refusal')
-  # Preserve the existing next-run identity and observer due. No fake backup
-  # completion or observer acknowledgment is produced by this transaction.
-  # The due itself may have moved on meanwhile: that is no reason to shut five open owners.
-  observer_binding(c,by);old=copy.deepcopy(c.doc)
+  # Everything is written before the first of them opens. After that only a clear no of a service shuts; the look asks the rest, and writes the last word (finish).
+  old=copy.deepcopy(c.doc)
   save(c.root/'run-before-rearm.json',old) # one of them, written over
   if v['next_run']!=old['run']:put_aside(c.root,good=v['last_success'])
   new={'schema':1,'run':v['next_run'],'phase':'OPEN','boots':boots,'receipts':{},'barrier':None,'seals':{},'number':v['number']}
   if v['last_success']:new['last_success']=v['last_success']
-  c.counts={};c.save(new);c.catalog.proof=None;c.completion.published=None
-  v=dict(v,phase='DONE');save(path,v)
-  if by=='PERSON':settled(c.root)
-  c.front.open();return v
+  c.counts={};c.save(new);c.catalog.proof=None;c.completion.published=None;published=True;silent=None
+  for m in MEMBERS:
+   try:call(c,m,'publish',v)
+   except NoAnswer:silent=silent or m
+  c.about=silent;c.front.open()
  except BaseException as exc:
-  reached=v['phase'];c.front.close();v=dict(v,phase='UNKNOWN',broke={'member':c.about,'reason':getattr(exc,'owner_says',None)or word(exc)},fallback='reopen');save(path,v)
+  c.front.close();v=dict(v,phase='UNKNOWN',broke={'member':c.about,'reason':getattr(exc,'owner_says',None)or word(exc)},fallback='reopen')
+  try:save(path,v)
+  except (Refused,OSError):pass # it says how far it came, and that is not its end
   # Fail closed across direct per-owner fronts, too. No guessed stop/adoption.
   # Before the publications none of them is open: then only an owner that
   # failed is fenced, and a person can reopen without deploying all five.
-  for m in MEMBERS if reached=='VERIFIED' else ():
+  for m in MEMBERS if published else ():
    try:c.clients[m].call('/rearm-close',{'member':m,'boot':boots[m],'identity':v['identity']})
    except BaseException:pass
   raise
+ if silent:raise NoAnswer(SILENCE)
+ v=dict(v,phase='DONE')
+ try:save(path,v);settled(c.root) if by=='PERSON' else None
+ except (Refused,OSError):pass # they are open, and the next look writes it
+ return v
 
 def number(c):
  """The number of the last rearm, 0 without one: a command names the one it saw, so a lost answer never makes two of it."""
@@ -173,7 +194,7 @@ def begin(c,by):
   try:
    c.why_shut=c.about=None;c.tell('REOPEN_BY_'+by);run(c,by);c.tell('OPENED')
   except BaseException as exc:
-   c.why_shut={'reason':getattr(exc,'owner_says',None)or word(exc),'member':c.about};c.tell('STAYS_SHUT_'+c.why_shut['reason'],c.about,**({'command':end_command(c.doc)} if str(exc)==FIRST else {}))
+   c.why_shut={'reason':getattr(exc,'owner_says',None)or word(exc),'member':c.about};c.tell(c.why_shut['reason'] if str(exc)==SILENCE else 'STAYS_SHUT_'+c.why_shut['reason'],c.about,**({'command':end_command(c.doc)} if str(exc)==FIRST else {}))
   finally:
    with c.control_lock:c.normal_active=False
  c.repair_worker=threading.Thread(target=work,daemon=True);c.repair_worker.start()

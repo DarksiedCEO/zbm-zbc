@@ -14,11 +14,11 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                     'REOPEN': 'one command opens all five again: in the container of the coordinator /opt/venv/bin/python -I '
                               '-B /opt/zbm-maintenance/admin_launcher.py repair reopen. Exit 0: all five are open. Otherwise '
                               'the line before says why: OWNER_FENCED_DEPLOY_IT_AGAIN_FIRST with a member: deploy that service '
-                              'once more, then the same command; so also for every other word that ends with '
-                              'DEPLOY_IT_AGAIN_FIRST. A word that ends with TRY_AGAIN_IN_A_FEW_MINUTES: wait, then the same '
-                              'command. comes_first with a command: a backup had broken off; contact the coordinator of this '
-                              'project before you give that one. Any other word: change nothing, contact the coordinator of '
-                              'this project',
+                              'once more (each of them, if several are named), then the same command; so also for every other '
+                              'word that ends with DEPLOY_IT_AGAIN_FIRST. A word that ends with TRY_AGAIN_IN_A_FEW_MINUTES: '
+                              'wait, then the same command. comes_first with a command: a backup had broken off; contact the '
+                              'coordinator of this project before you give that one. Any other word: change nothing, contact '
+                              'the coordinator of this project',
                     'DIGEST': {'re': '"[A-Za-z_]*(?:sha256|[Dd]igest)"\\s*:\\s*"(?:sha256:)?[0-9a-f]{64}"', 'flags': 32},
                     'SEED_SHA256': 'bc6d371aa2703a231e03180b1c09907fc25a20dc09f44cdeb5a82f854df070f5',
                     'SEO_KILLED': {'set': ['ai_probe', 'audit', 'fetch', 'render']},
@@ -708,13 +708,13 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                              '/opt/zbm-maintenance/admin_launcher.py repair reopen. Exit 0: '
                                                              'all five are open. Otherwise the line before says why: '
                                                              'OWNER_FENCED_DEPLOY_IT_AGAIN_FIRST with a member: deploy that '
-                                                             'service once more, then the same command; so also for every '
-                                                             'other word that ends with DEPLOY_IT_AGAIN_FIRST. A word that '
-                                                             'ends with TRY_AGAIN_IN_A_FEW_MINUTES: wait, then the same '
-                                                             'command. comes_first with a command: a backup had broken off; '
-                                                             'contact the coordinator of this project before you give that '
-                                                             'one. Any other word: change nothing, contact the coordinator of '
-                                                             'this project',
+                                                             'service once more (each of them, if several are named), then the '
+                                                             'same command; so also for every other word that ends with '
+                                                             'DEPLOY_IT_AGAIN_FIRST. A word that ends with '
+                                                             'TRY_AGAIN_IN_A_FEW_MINUTES: wait, then the same command. '
+                                                             'comes_first with a command: a backup had broken off; contact the '
+                                                             'coordinator of this project before you give that one. Any other '
+                                                             'word: change nothing, contact the coordinator of this project',
                                                              'Then one authorized request through the coordinator: GET '
                                                              'http://coordinator.railway.internal:27001/seo/v1/status, sent '
                                                              'from the container of seo (the command stands in the checklist). '
@@ -804,24 +804,26 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                              'That the business is open is said by the coordinator alone: open '
                                                              'its log when the 13 minutes are over and the export is taken. '
                                                              'Its last line must say phase OPEN, open true, reason OPENED or '
-                                                             'FOUND_OPEN. Close evidence: supervisor_logs of coordinator, with '
-                                                             'deployment_id, deployment_created_at, captured_at (when you read '
-                                                             'it) and lines: every line with ZBM_BACKUP in the log of that '
-                                                             'deployment, from its start on, the oldest first, each copied '
-                                                             'whole, with the time and zone that stand before it (all lines '
-                                                             'with a time, or none). If it says anything else, one command '
-                                                             'opens all five again: in the container of the coordinator '
-                                                             '/opt/venv/bin/python -I -B '
-                                                             '/opt/zbm-maintenance/admin_launcher.py repair reopen. Exit 0: '
-                                                             'all five are open. Otherwise the line before says why: '
+                                                             'FOUND_OPEN. What is wrong although all are open is told by the '
+                                                             'observer alone: open its log after the export and before that of '
+                                                             'the coordinator. Close evidence: supervisor_logs of observer and '
+                                                             'coordinator, each with deployment_id, deployment_created_at, '
+                                                             'captured_at (when you read it) and lines: every line with '
+                                                             'ZBM_BACKUP in the log of that deployment, from its start on, the '
+                                                             'oldest first, each copied whole, with the time and zone that '
+                                                             'stand before it (all lines with a time, or none). If the '
+                                                             'coordinator says anything else, one command opens all five '
+                                                             'again: in the container of the coordinator /opt/venv/bin/python '
+                                                             '-I -B /opt/zbm-maintenance/admin_launcher.py repair reopen. Exit '
+                                                             '0: all five are open. Otherwise the line before says why: '
                                                              'OWNER_FENCED_DEPLOY_IT_AGAIN_FIRST with a member: deploy that '
-                                                             'service once more, then the same command; so also for every '
-                                                             'other word that ends with DEPLOY_IT_AGAIN_FIRST. A word that '
-                                                             'ends with TRY_AGAIN_IN_A_FEW_MINUTES: wait, then the same '
-                                                             'command. comes_first with a command: a backup had broken off; '
-                                                             'contact the coordinator of this project before you give that '
-                                                             'one. Any other word: change nothing, contact the coordinator of '
-                                                             'this project']}],
+                                                             'service once more (each of them, if several are named), then the '
+                                                             'same command; so also for every other word that ends with '
+                                                             'DEPLOY_IT_AGAIN_FIRST. A word that ends with '
+                                                             'TRY_AGAIN_IN_A_FEW_MINUTES: wait, then the same command. '
+                                                             'comes_first with a command: a backup had broken off; contact the '
+                                                             'coordinator of this project before you give that one. Any other '
+                                                             'word: change nothing, contact the coordinator of this project']}],
                                                  ['rollback',
                                                   'Stage the trigger cron cleared and BACKUP_LAUNCH_ENABLED=0 on '
                                                   'backup-trigger, then press Deploy for that: without it the running trigger '
@@ -1494,13 +1496,14 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                                 '/opt/zbm-maintenance/admin_launcher.py repair reopen. Exit 0: '
                                                                 'all five are open. Otherwise the line before says why: '
                                                                 'OWNER_FENCED_DEPLOY_IT_AGAIN_FIRST with a member: deploy that '
-                                                                'service once more, then the same command; so also for every '
-                                                                'other word that ends with DEPLOY_IT_AGAIN_FIRST. A word that '
-                                                                'ends with TRY_AGAIN_IN_A_FEW_MINUTES: wait, then the same '
-                                                                'command. comes_first with a command: a backup had broken off; '
-                                                                'contact the coordinator of this project before you give that '
-                                                                'one. Any other word: change nothing, contact the coordinator '
-                                                                'of this project',
+                                                                'service once more (each of them, if several are named), then '
+                                                                'the same command; so also for every other word that ends with '
+                                                                'DEPLOY_IT_AGAIN_FIRST. A word that ends with '
+                                                                'TRY_AGAIN_IN_A_FEW_MINUTES: wait, then the same command. '
+                                                                'comes_first with a command: a backup had broken off; contact '
+                                                                'the coordinator of this project before you give that one. Any '
+                                                                'other word: change nothing, contact the coordinator of this '
+                                                                'project',
                                                                 'Then one authorized request through the coordinator: GET '
                                                                 'http://coordinator.railway.internal:27001/seo/v1/status, sent '
                                                                 'from the container of seo (the command stands in the '
@@ -1597,24 +1600,28 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                                 'That the business is open is said by the coordinator alone: '
                                                                 'open its log when the 13 minutes are over and the export is '
                                                                 'taken. Its last line must say phase OPEN, open true, reason '
-                                                                'OPENED or FOUND_OPEN. Close evidence: supervisor_logs of '
-                                                                'coordinator, with deployment_id, deployment_created_at, '
-                                                                'captured_at (when you read it) and lines: every line with '
-                                                                'ZBM_BACKUP in the log of that deployment, from its start on, '
-                                                                'the oldest first, each copied whole, with the time and zone '
-                                                                'that stand before it (all lines with a time, or none). If it '
-                                                                'says anything else, one command opens all five again: in the '
+                                                                'OPENED or FOUND_OPEN. What is wrong although all are open is '
+                                                                'told by the observer alone: open its log after the export and '
+                                                                'before that of the coordinator. Close evidence: '
+                                                                'supervisor_logs of observer and coordinator, each with '
+                                                                'deployment_id, deployment_created_at, captured_at (when you '
+                                                                'read it) and lines: every line with ZBM_BACKUP in the log of '
+                                                                'that deployment, from its start on, the oldest first, each '
+                                                                'copied whole, with the time and zone that stand before it '
+                                                                '(all lines with a time, or none). If the coordinator says '
+                                                                'anything else, one command opens all five again: in the '
                                                                 'container of the coordinator /opt/venv/bin/python -I -B '
                                                                 '/opt/zbm-maintenance/admin_launcher.py repair reopen. Exit 0: '
                                                                 'all five are open. Otherwise the line before says why: '
                                                                 'OWNER_FENCED_DEPLOY_IT_AGAIN_FIRST with a member: deploy that '
-                                                                'service once more, then the same command; so also for every '
-                                                                'other word that ends with DEPLOY_IT_AGAIN_FIRST. A word that '
-                                                                'ends with TRY_AGAIN_IN_A_FEW_MINUTES: wait, then the same '
-                                                                'command. comes_first with a command: a backup had broken off; '
-                                                                'contact the coordinator of this project before you give that '
-                                                                'one. Any other word: change nothing, contact the coordinator '
-                                                                'of this project']}],
+                                                                'service once more (each of them, if several are named), then '
+                                                                'the same command; so also for every other word that ends with '
+                                                                'DEPLOY_IT_AGAIN_FIRST. A word that ends with '
+                                                                'TRY_AGAIN_IN_A_FEW_MINUTES: wait, then the same command. '
+                                                                'comes_first with a command: a backup had broken off; contact '
+                                                                'the coordinator of this project before you give that one. Any '
+                                                                'other word: change nothing, contact the coordinator of this '
+                                                                'project']}],
                                                     ['rollback',
                                                      'Stage the trigger cron cleared and BACKUP_LAUNCH_ENABLED=0 on '
                                                      'backup-trigger, then press Deploy for that: without it the running '
@@ -1878,7 +1885,7 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                               'flags': 32}],
                                             ['observer', {'re': 'ARMED', 'flags': 32}],
                                             ['coordinator',
-                                             {'re': 'INTERRUPTED_WRITE_PUT_ASIDE|FIRST_START|START_OVER|FOUND_OPEN|REOPEN_BY_PERSON|BACKUP_ENDED_.*|BACKUP_REFUSED_.*|STAYS_SHUT_(PHASE.*|RUN_NOT_IDLE|OPERATION_NOT_DONE|INTERRUPTED_WRITE|REARM_NOT_DONE|ADVANCE_NOT_DONE|OWNER_(LEDGER|LEGAL|COMPLIANCE|FINANCE|SEO)_.*)',
+                                             {'re': 'INTERRUPTED_WRITE_PUT_ASIDE|FIRST_START|START_OVER|FOUND_OPEN|REOPEN_BY_PERSON|BACKUP_ENDED_.*|BACKUP_REFUSED_.*|STAYS_SHUT_(PHASE.*|RUN_NOT_IDLE|OPERATION_NOT_DONE|INTERRUPTED_WRITE|REARM_NOT_DONE|ADVANCE_NOT_DONE|THE_VOLUMES?_.*|OWNER_(LEDGER|LEGAL|COMPLIANCE|FINANCE|SEO)_.*)',
                                               'flags': 32}]]},
                     'LOG_FIELDS': {'dict': [['owner',
                                              {'tuple': [{'set': ['boot', 'fenced', 'member', 'phase', 'reason', 'who']},
@@ -1926,7 +1933,8 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                           ['SHUT', {'tuple': ['LOCKED', 'the command that stands in the mail']}],
                                           ['NOT_SETTLED',
                                            {'tuple': ['NOT_SETTLED',
-                                                      'look at the log of the coordinator, and deploy it again']}],
+                                                      'what the mail says: a command, or look at the log of the coordinator, '
+                                                      'and deploy it again']}],
                                           ['NOT_HEARD',
                                            {'tuple': ['NOT_HEARD', 'look at the log of the coordinator, and deploy it again']}],
                                           ['BLOCKED',
@@ -2208,11 +2216,11 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                      'opens all five again: in the container of the coordinator /opt/venv/bin/python -I -B '
                                      '/opt/zbm-maintenance/admin_launcher.py repair reopen. Exit 0: all five are open. '
                                      'Otherwise the line before says why: OWNER_FENCED_DEPLOY_IT_AGAIN_FIRST with a member: '
-                                     'deploy that service once more, then the same command; so also for every other word that '
-                                     'ends with DEPLOY_IT_AGAIN_FIRST. A word that ends with TRY_AGAIN_IN_A_FEW_MINUTES: wait, '
-                                     'then the same command. comes_first with a command: a backup had broken off; contact the '
-                                     'coordinator of this project before you give that one. Any other word: change nothing, '
-                                     'contact the coordinator of this project',
+                                     'deploy that service once more (each of them, if several are named), then the same '
+                                     'command; so also for every other word that ends with DEPLOY_IT_AGAIN_FIRST. A word that '
+                                     'ends with TRY_AGAIN_IN_A_FEW_MINUTES: wait, then the same command. comes_first with a '
+                                     'command: a backup had broken off; contact the coordinator of this project before you '
+                                     'give that one. Any other word: change nothing, contact the coordinator of this project',
                     'DEPLOY_AGAIN': {'tuple': ['DEPLOYMENT_NOT_AFTER_THE_COMMIT:', 'DEPLOYMENT_NOT_AFTER_BEGIN:',
                                                'NOT_DEPLOYED_SINCE:', 'NOT_DEPLOYED:', 'DEPLOYMENT_GONE:', 'READBACK_REPLAYED:',
                                                'DEPLOYMENT_NOT_THE_ONE_SEEN_LAST:', 'DEPLOYMENT_OLDER_THAN_THE_ONE_SEEN_LAST:',
@@ -2618,8 +2626,9 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                             '/opt/zbm-maintenance/admin_launcher.py repair reopen. Exit 0: all '
                                                             'five are open. Otherwise the line before says why: '
                                                             'OWNER_FENCED_DEPLOY_IT_AGAIN_FIRST with a member: deploy that '
-                                                            'service once more, then the same command; so also for every other '
-                                                            'word that ends with DEPLOY_IT_AGAIN_FIRST. A word that ends with '
+                                                            'service once more (each of them, if several are named), then the '
+                                                            'same command; so also for every other word that ends with '
+                                                            'DEPLOY_IT_AGAIN_FIRST. A word that ends with '
                                                             'TRY_AGAIN_IN_A_FEW_MINUTES: wait, then the same command. '
                                                             'comes_first with a command: a backup had broken off; contact the '
                                                             'coordinator of this project before you give that one. Any other '
@@ -2646,13 +2655,13 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                             '/opt/venv/bin/python -I -B /opt/zbm-maintenance/admin_launcher.py '
                                                             'repair reopen. Exit 0: all five are open. Otherwise the line '
                                                             'before says why: OWNER_FENCED_DEPLOY_IT_AGAIN_FIRST with a '
-                                                            'member: deploy that service once more, then the same command; so '
-                                                            'also for every other word that ends with DEPLOY_IT_AGAIN_FIRST. A '
-                                                            'word that ends with TRY_AGAIN_IN_A_FEW_MINUTES: wait, then the '
-                                                            'same command. comes_first with a command: a backup had broken '
-                                                            'off; contact the coordinator of this project before you give that '
-                                                            'one. Any other word: change nothing, contact the coordinator of '
-                                                            'this project']}],
+                                                            'member: deploy that service once more (each of them, if several '
+                                                            'are named), then the same command; so also for every other word '
+                                                            'that ends with DEPLOY_IT_AGAIN_FIRST. A word that ends with '
+                                                            'TRY_AGAIN_IN_A_FEW_MINUTES: wait, then the same command. '
+                                                            'comes_first with a command: a backup had broken off; contact the '
+                                                            'coordinator of this project before you give that one. Any other '
+                                                            'word: change nothing, contact the coordinator of this project']}],
                                                 ['admission', {'tuple': [{'tuple': []}, '']}]]},
                     'STARTS_ONLY_ONCE': 'this step can be begun only once for this project, in this run or any other. Once it '
                                         'is begun, nothing gives a second start: not a new run, not `stop`, not a FAIL. If it '

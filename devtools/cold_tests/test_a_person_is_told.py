@@ -37,10 +37,13 @@ class Sitting(walk.Everything):
         self.now, self.mails, self.away, self.answer = 1_900_000_000 // DAY * DAY + 40_000, [], False, "accepted"
         clock = NS(time=lambda: self.now, monotonic=time.monotonic, sleep=lambda s: None)
         self.enterContext(patch("coordinator.time", NS(time=time.time, monotonic=lambda: time.monotonic() * 50, sleep=lambda s: time.sleep(s / 50))))  # who does not answer is waited for in quick time
-        for module in ("observer_control", "scheduled_trigger"):
+        for module in ("observer_control", "scheduled_trigger", "could_book"):
             self.enterContext(patch(module + ".time", clock))
 
-    def begin(self, due_in=7200):
+    def begin(self, due_in=7200, rule=False):
+        if due_in > 2 * DAY and not rule:  # a test that wants weeks without a due: the rule about a due that is too far ahead is not its matter
+            for module in ("could_book", "observer_control"):
+                self.enterContext(patch(module + ".AHEAD", 10 ** 8))
         w = self.world(first_due=self.now + due_in)
         w.b2, self.w = {}, w
         self.start()
