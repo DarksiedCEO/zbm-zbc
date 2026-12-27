@@ -47,36 +47,6 @@ class OwnerRepairs:
   if command=='retry-upload':
    from typed_upload_repair import submit
    return submit(self,body)
-  if command in ('quiesce-originals','verify-sealed','resume-originals','publish-originals'):
-   return self.originals(body)
   raise Refused('legacy transfer repair unsupported for member-v1')
- def originals(self,body):
-  o=self.owner;command=body['command'];operation=body['incident']
-  incident=o.journal.doc['operations'].get(operation)
-  if incident is None or digest(incident)!=body['incident_sha256']:raise Refused('original incident mismatch')
-  if (o.worker and o.worker.is_alive()) or (self.worker and self.worker.is_alive()):raise Refused('owner effect active')
-  require_quiescent()
-  r=self.record(operation,command);state=r.read()
-  if state['repair'] is not None:return self.wire(state)
-  if command!='quiesce-originals':
-   previous='quiesce-originals' if command in ('resume-originals','verify-sealed') else 'resume-originals'
-   prior=self.status(operation,previous)['repair']
-   if prior is None or prior['phase']!='RESOLVED' or prior['boot']!=o.boot:raise Refused('prior current-boot recovery stage missing')
-  prepared=r.prepare(command,{'owner_boot':o.boot,'original_journal_sha256':digest(o.journal.doc)},o.boot);r.begin(prepared['repair_id'])
-  def execute():
-   try:
-    from original_repair import quiesce,resume,publish,verify_sealed
-    result={'quiesce-originals':quiesce,'verify-sealed':verify_sealed,'resume-originals':resume,'publish-originals':publish}[command](o)
-    with o.mutex:r.finish(prepared['repair_id'],result)
-   except BaseException:
-    # Unlike sealed transfer failure, original ownership/integrity failure is
-    # business-critical and must keep this owner's ingress closed.
-    o.fenced=True
-    try:o.front.close()
-    except BaseException:pass
-    with o.mutex:
-     try:r.fail(prepared['repair_id'],'ORIGINAL_RECOVERY_UNRESOLVED')
-     except BaseException:pass
-  self.worker=threading.Thread(target=execute,name='cold-original-repair',daemon=False);self.worker.start();return self.wire(r.read())
  def close(self):
   for r in self.records.values():r.close()

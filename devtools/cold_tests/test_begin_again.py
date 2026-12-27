@@ -66,7 +66,7 @@ class TheOwnersControlFile(Folder):
 
     def test_everything_else_is_an_earlier_run(self):
         proof = {"run": RUN, "catalog_sha256": "d" * 64, "catalog_snapshot": "e" * 64}
-        for more in ({"run": RUN}, {"operations": {"x": operation("start")}}, {"last_success": proof}, {"last_retirement": {}}, {"last_recovery": {}}, {"rearm_identity": "f" * 64}, {"schema": 2}, {"unknown": 1}):
+        for more in ({"run": RUN}, {"operations": {"x": operation("start")}}, {"last_success": proof}, {"last_retirement": {}}, {"last_recovery": {}}, {"number": 5}, {"schema": 2}, {"unknown": 1}):
             with self.subTest(more):
                 j = self.journal(self.doc(**more), keep=False)
                 self.assertEqual((j.recovered, j.doc["boot"]), (True, BOOT))
@@ -215,7 +215,7 @@ class ACoordinator(Folder):
             return quiet(c.begin, True)
 
     def test_a_restart_that_finds_all_as_it_left_it_opens_its_own_gate_only(self):
-        for doc in (self.idle(), self.idle(receipts={}, last_success={"run": OTHER}, rearm_identity="x", schedule=None)):
+        for doc in (self.idle(), self.idle(receipts={}, last_success={"run": OTHER}, number=5, schedule=None)):
             c = self.coordinator(doc, {m: {**v, "last_success": doc.get("last_success")} for m, v in self.five().items()})
             ok, lines = self.begin(c)
             self.assertEqual((ok, c.front.opened, lines[-1]["reason"], lines[-1]["open"]), (True, True, "FOUND_OPEN", True))

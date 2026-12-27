@@ -4,8 +4,9 @@ from owner_wire import Refused,Client,canonical,decode
 from metadata_retirement import read,save
 from idle_rearm import current_journal
 from supervisor_log import word
+from condition import WORKING,NOW
+from backup_room import start
 from leftover import aside
-from incident_archive import Archive
 from backend_quiescence import require_quiescent,require_fresh_namespace
 ACTIONS=('close','lock','bind','start','verify','publish')
 def load(o):return decode(read(o.root/'idle-rearm.json'))
@@ -16,25 +17,27 @@ def permission(o,identity):
 
 def first(o,permit,action):
  """Everything that has to be true before this owner is touched."""
- if action!='close' or o.fenced or o.relay.unknown or o.relay.active and permit.get('by')is None:raise Refused('rearm first stage refusal')
- original=current_journal(o,permit)
- if permit.get('by')=='ITSELF' and (o.left_in_order()is None if o.journal.recovered else o.phase!='OPEN' or o.child is None):raise Refused('owner was not left in order')
- for record in o.repairs.records.values() if permit.get('by')!='PERSON' else ():
+ if action!='close' or o.fenced or o.relay.unknown :raise Refused('rearm first stage refusal')
+ current_journal(o,permit)
+ if permit['by']=='ITSELF' and (o.left_in_order()is None if o.journal.recovered else o.phase!='OPEN' or o.child is None):raise Refused('owner was not left in order')
+ for record in o.repairs.records.values() if permit['by']!='PERSON' else ():
   r=record.read()
-  if permit.get('by')=='ITSELF' and r['identity']['run']!=o.journal.doc['run']:continue # of a backup that was ended
+  if permit['by']=='ITSELF' and r['identity']['run']!=o.journal.doc['run']:continue # of a backup that was ended
   record.check()
   if r.get('repair') and r['repair']['phase']!='RESOLVED':raise Refused('unresolved repair remains')
- from incident_archive import checked_capacity,control_capacity
- if permit.get('by')is None:checked_capacity(o.root,o.member,Client('observer','observer.railway.internal',27003,o.token))
- else:control_capacity(o.root)
+ from incident_archive import control_capacity
+ control_capacity(o.root)
  if o.journal.recovered:require_fresh_namespace()
- return original
 def check(o,permit):
  """The same question before anybody is closed, and what the lock would find: a store that is there and that nobody else holds."""
  import fcntl
  from cold_capture import stored,entries,sizes
  from original_repair import LOCK
  first(o,permit,'close');require_quiescent();o.headers()
+ if o.child is not None and o.application.works(NOW)is not False:raise Refused(WORKING) # asked now, not what is remembered
+ if o.member=='ledger':
+  used,limit=start(o,sizes(o.source)[0])['bytes that every service reads at its start']
+  if used>limit:raise Refused('the Ledger is too large for a start; contact the coordinator of this project first')
  if not entries(o.source):raise Refused('original store missing; restore required')
  if o.child is None and o.guard is None:
   try:fd=os.open(o.source/LOCK[o.member],os.O_RDWR|os.O_NOFOLLOW)
@@ -58,9 +61,9 @@ def dispatch(o,path,body):
  if o.worker and o.worker.is_alive() or o.repairs.worker and o.repairs.worker.is_alive():raise Refused('owner active')
  permit=permission(o,body['identity']);action=body['action']
  if p.exists():
-  v=load(o);by=permit.get('by')
+  v=load(o);by=permit['by']
   ended=v['boot']!=o.boot or set(v['actions'])==set(ACTIONS) and all(r['phase']=='DONE' for r in v['actions'].values())
-  if v['identity']!=body['identity'] and by is not None and (ended or by=='PERSON'):v=None # the one of last time; this one is written over it
+  if v['identity']!=body['identity'] and (ended or by=='PERSON'):v=None # the one of last time; this one is written over it
  else:v=None
  if path=='/rearm-check':
   if v is not None:raise Refused('interrupted rearm requires restore')
@@ -72,8 +75,8 @@ def dispatch(o,path,body):
   # Canonical JSON key order is not lifecycle order.
   if set(previous)!=set(ACTIONS[:ACTIONS.index(action)]) or any(r['phase']!='DONE' for r in v['actions'].values()):raise Refused('rearm predecessor unresolved')
  else:
-  original=first(o,permit,action)
-  v={'schema':'owner-idle-rearm-v1','identity':body['identity'],'boot':o.boot,'original_sha256':original,'actions':{}}
+  first(o,permit,action)
+  v={'schema':'owner-idle-rearm-v2','identity':body['identity'],'boot':o.boot,'actions':{}}
  v=copy.deepcopy(v);v['actions'][action]={'phase':'PENDING'};save(p,v)
  def work():
   try:
@@ -96,17 +99,16 @@ def effect(o,action,p,v):
  if action=='close':
   current_journal(o,p);o.front.close()
   if o.child is not None:
-   if o.scheduler_control is not None:o.scheduler_control.command('pause')
-   o.relay_mode='DRAIN'
+   o.pause();o.relay_mode='DRAIN'
    end=time.monotonic()+20 # what this owner is still doing for another one ends first
-   while p.get('by')is not None and o.relay.active and time.monotonic()<end:time.sleep(.05)
-   if p.get('by')is not None and (o.relay.active or o.relay.unknown):raise Refused('dependency outcome unresolved')
+   while o.relay.active and time.monotonic()<end:time.sleep(.05)
+   if o.relay.active or o.relay.unknown:raise Refused('dependency outcome unresolved')
   o.phase='CLOSED';return {'public':'CLOSED'}
  if action=='lock':
   current_journal(o,p)
   from original_repair import quiesce
   left=o.left_in_order();result=quiesce(o)
-  if p.get('by')=='ITSELF' and o.journal.recovered and result['source_sha256']!=left:raise Refused('store is not as it was left')
+  if p['by']=='ITSELF' and o.journal.recovered and result['source_sha256']!=left:raise Refused('store is not as it was left')
   return result
  if action=='bind':
   current_journal(o,p);o.guard_identity()
@@ -115,18 +117,17 @@ def effect(o,action,p,v):
   if p['locks'][o.member]!=load(o)['actions']['lock']['result']:raise Refused('own lock barrier changed')
   from cold_capture import stored
   if stored(o.source,o.member)!=o.repair_source:raise Refused('locked source changed')
-  if p.get('by')is None:archive=Archive(o.root).append({'identity':p['identity'],'phase':'RESOLVED','evidence':{'kind':'retired-journal-before-rearm','journal':o.journal.doc,'permission':p}})
-  else:save(o.root/'journal-before-rearm.json',o.journal.doc);archive='journal-before-rearm.json' # one of them, written over
-  new=copy.deepcopy(o.journal.doc);new['boot']=o.boot;new['rearm_identity']=p['identity']
-  if p.get('by')is not None:new.update(run=None,operations={},rearm_base=p['original_sha256'],next_run=p['next_run']);new.pop('retired_resolution_sha256',None);new.pop('last_success',None);o.backup_failure=None # the coordinator goes on with this run number
-  if p.get('by')is not None and p['last_success']:new['last_success']=p['last_success']
-  if p.get('by')=='PERSON':aside(o.root/'metadata-retirement.json',o.root,'given-up',8)
+  save(o.root/'journal-before-rearm.json',o.journal.doc) # one of them, written over
+  new=copy.deepcopy(o.journal.doc);new.update(boot=o.boot,run=None,operations={},number=p['number'],next_run=p['next_run']);o.backup_failure=None # the coordinator goes on with this run number
+  for k in ('retired_resolution_sha256','last_success'):new.pop(k,None)
+  if p['last_success']:new['last_success']=p['last_success']
+  if p['by']=='PERSON':aside(o.root/'metadata-retirement.json',o.root,'given-up',8)
   # Durable new-boot linkage precedes enabling any constructor dependency.
   o.journal.persist(new);o.journal.doc=new;o.journal.recovered=False
   with o.relay.lock:
    if not o.relay.settled():raise Refused('relay not quiescent')
    o.relay.boots=None;o.relay.bind(p['boots'])
-  return {'archive':archive,'boot':o.boot,'public':'CLOSED'}
+  return {'archive':'journal-before-rearm.json','boot':o.boot,'public':'CLOSED'}
  if action=='start':
   o.guard_identity()
   from cold_capture import stored
@@ -134,7 +135,7 @@ def effect(o,action,p,v):
   o.release_guard();return o.start(initial=False)
  if action=='verify':
   proof=o.effect('verify',p['run'])
-  if p.get('by')=='PERSON':
+  if p['by']=='PERSON':
    from given_up import tidy
    tidy(o.layout.backup) # after the originals are proved
   return proof

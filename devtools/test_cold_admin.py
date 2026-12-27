@@ -31,8 +31,8 @@ class Config(unittest.TestCase):
   with self.assertRaises(Refused):configuration(dict(env,BACKUP_RESTIC_PASSWORD='key'),['coordinator'])
  def test_repair_fixed_command_without_provider_credentials(self):
   env={'BACKUP_LAUNCH_ENABLED':'1','BACKUP_COORD_TOKEN':'a'*64}
-  self.assertEqual(configuration(env,['repair','rearm-idle'])['command'],'rearm-idle')
-  for command in ('force-unlock','/bin/sh','latest',''):
+  self.assertEqual(configuration(env,['repair','finish-cleanup'])['command'],'finish-cleanup')
+  for command in ('rearm-idle','resume-originals','resume-sealed','finish-advance','force-unlock','/bin/sh','latest',''):
    with self.assertRaises(Refused):configuration(env,['repair',command])
   for key in ('BACKUP_RESTIC_PASSWORD','BACKUP_B2_KEY_ID','BACKUP_B2_APPLICATION_KEY','BACKUP_RESEND_API_KEY'):
    with self.assertRaises(Refused):configuration(dict(env,**{key:'not-needed'}),['repair','inspect'])
@@ -41,12 +41,21 @@ class Config(unittest.TestCase):
   env={'BACKUP_LAUNCH_ENABLED':'1','BACKUP_COORD_TOKEN':'a'*64,**{k:'not-needed' for k in ('BACKUP_RESTIC_PASSWORD','BACKUP_B2_KEY_ID','BACKUP_B2_APPLICATION_KEY','BACKUP_RESEND_API_KEY')}}
   self.assertEqual(configuration(env,['repair','reopen']),{'role':'repair','token':'a'*64,'command':'reopen'})
   self.assertEqual(configuration(env,['test-alert','3']),{'role':'test-alert','token':'a'*64,'number':3})
+ def at_once(self,env,status):
+  """Before a first backup the due may be any day; afterwards a due more than a day ahead means that a clock is or was wrong."""
+  from unittest.mock import patch,Mock
+  import admin_entrypoint
+  for due,current,blocked,ends in ((100+10*86400,None,None,0),(100+10*86400,{'due':1},None,3),(100+86400,{'due':1},None,0),(100+3600,{'due':1},'A_BACKUP_FAILED_AND_BLOCKS_ALL_OTHERS',3),(100+10*86400,None,'A_BACKUP_FAILED_AND_BLOCKS_ALL_OTHERS',3)):
+   client=Mock();client.call.return_value={'observer':{'monitoring':{'expected_due':due},'current':current},'blocked':blocked}
+   with self.subTest(due=due,current=current,blocked=blocked),patch('owner_wire.Client',return_value=client),patch.object(admin_entrypoint,'time',Mock(time=lambda:100,monotonic=lambda:0.0)):
+    self.assertEqual(admin_entrypoint.main(env,['trigger']),ends);client.call.assert_called_once()
  def test_the_trigger_waits_for_a_business_that_opens_again(self):
   from unittest.mock import patch,Mock
   import admin_entrypoint
   from owner_wire import Refused as Told
   env={'BACKUP_LAUNCH_ENABLED':'1','BACKUP_COORD_TOKEN':'a'*64};status={'observer':{'monitoring':{'expected_due':1}}}
-  for answers,times,ends in (([status,{'accepted':True}],0,0),([status,Told('no'),status,Told('no'),status,{'active':True}],2,0),([status,{'completed':True}],0,0),([dict(status,failure={'stage':'upload'}),{'accepted':False,'recovery_required':True}],0,3),([dict(status,failure=None),{'accepted':False,'recovery_required':True},status,{'accepted':True}],1,0),([Told('no')]*99,41,None)):
+  self.at_once(env,status)
+  for answers,times,ends in (([status,{'accepted':True}],0,0),([status,Told('no'),status,Told('no'),status,{'active':True}],2,0),([status,{'completed':True}],0,0),([dict(status,blocked='A_BACKUP_FAILED_AND_BLOCKS_ALL_OTHERS')],0,3),([dict(status,blocked='A_BOOKING_HAS_NOT_ENDED'),{'accepted':True}],0,0),([dict(status,blocked='A_BOOKING_HAS_NOT_ENDED'),{'accepted':False}]*42,41,3),([dict(status,failure=None),{'accepted':False,'recovery_required':True},status,{'accepted':True}],1,0),([Told('no')]*99,41,None)):
    client=Mock();client.call.side_effect=answers;clock=[0.0];slept=[]
    def sleep(s,clock=clock,slept=slept):clock[0]+=s;slept.append(s)
    with patch('owner_wire.Client',return_value=client),patch.object(admin_entrypoint,'time',Mock(time=lambda:100,monotonic=lambda clock=clock:clock[0],sleep=sleep)):
@@ -62,9 +71,9 @@ class Config(unittest.TestCase):
   env={'BACKUP_LAUNCH_ENABLED':'1','BACKUP_COORD_TOKEN':'a'*64}
   client=Mock();out=io.StringIO()
   with patch('owner_wire.Client',return_value=client) as factory,patch('repair_cli.operator_command',return_value={'phase':'RESOLVED'}) as operation,redirect_stdout(out):
-   self.assertEqual(main(env,['repair','rearm-idle']),0)
+   self.assertEqual(main(env,['repair','finish-cleanup']),0)
   factory.assert_called_once_with('coordinator','coordinator.railway.internal',27002,'a'*64)
-  operation.assert_called_once_with(client,'rearm-idle')
+  operation.assert_called_once_with(client,'finish-cleanup')
   self.assertNotIn('a'*64,out.getvalue())
   self.assertIn('RESOLVED',out.getvalue())
  def recovery_env(self):

@@ -3,9 +3,9 @@ import os,sys,signal,threading,time,re
 from pathlib import Path
 from datetime import datetime,timezone
 ROLES={'coordinator','observer','trigger','repair','recover','recover-trigger','test-alert'}
-REPAIRS={'inspect','retry-upload','resume-originals','resume-sealed','finish-cleanup','recover-catalog','finish-advance','finish-repaired-run','rearm-idle','reopen','end-backup'}
+REPAIRS={'inspect','retry-upload','finish-cleanup','recover-catalog','finish-repaired-run','reopen','end-backup'}
 ROOT={'coordinator','observer','recover'} # they own the volume's control folder
-OPENS={'reopen','end-backup','resume-originals','resume-sealed'} # typed by a person, wherever that person is
+OPENS={'reopen','end-backup'} # typed by a person, wherever that person is
 class Refused(ValueError):pass
 
 def give_up_root(argv):
@@ -101,17 +101,21 @@ def main(env=None,argv=None):
   print(canonical(operator_command(client,c['command'],*([c['run']] if 'run' in c else []))).decode(),flush=True)
   return 0
  if c['role']=='trigger':
-  client=Client('coordinator','coordinator.railway.internal',27002,c['token'])
+  client=Client('coordinator','coordinator.railway.internal',27002,c['token'],8) # the coordinator asks the observer and the five for it
   end=time.monotonic()+600 # an owner that restarts at this moment is back in a minute; the observer tells after 15
   while True:
    try:
     status=client.call('/status',{'kind':'scheduled_backup'});due=status['observer']['monitoring']['expected_due']
     if type(due)is not int:raise Refused('armed schedule unavailable')
-    if due>int(time.time())+86400+900:print('BACKUP_TRIGGER_DUE_IS_BLOCKED',file=sys.stderr);return 3 # further ahead than a day: some clock is or was wrong
-    if due>int(time.time()):return 0
+    blocked=status.get('blocked');ahead=due-int(time.time())
+    if ahead>0 and blocked is None:
+     if ahead<=86400+900 or status['observer'].get('current')is None:return 0 # before a first backup it may be any day
+     blocked='THE_DUE_IS_FURTHER_AHEAD_THAN_A_DAY' # some clock is or was wrong
+    if blocked in ('A_BACKUP_FAILED_AND_BLOCKS_ALL_OTHERS','THE_DUE_IS_FURTHER_AHEAD_THAN_A_DAY') or blocked and time.monotonic()>end:print('BACKUP_TRIGGER_DUE_IS_BLOCKED '+blocked,file=sys.stderr);return 3
+    if ahead>0:time.sleep(15);continue # the coordinator may still end it by itself
     answer=client.call('/submit',{'kind':'scheduled_backup','due':due})
     if answer.get('accepted') or answer.get('completed') or answer.get('active'):return 0
-    if status.get('failure')is None and time.monotonic()<=end:time.sleep(15);continue # booked, and the coordinator was cut off: it takes that back by itself
+    if time.monotonic()<=end:time.sleep(15);continue # booked, and the coordinator was cut off: it takes that back by itself
     print('BACKUP_TRIGGER_DUE_IS_BLOCKED',file=sys.stderr);return 3 # an earlier backup failed or broke off; the observer tells every day which command ends it
    except RuntimeError:
     if time.monotonic()>end:raise

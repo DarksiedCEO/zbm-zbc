@@ -17,6 +17,7 @@ def load(root):
   if type(v)is not dict or set(v)!={'schema','run','due','locator','catalog_sha256','catalog_snapshot'} or v['due']is not None and type(v['due'])is not int:raise Refused('locator file')
   return v
  except (Refused,ValueError):aside(path,Path(root));return None
+ except OSError:return None
 def value(doc):
  p=doc['catalog_proof'];return {'schema':1,'run':doc['run'],'due':(doc.get('schedule')or{}).get('due'),**{k:p[k] for k in ('locator','catalog_sha256','catalog_snapshot')}}
 def keep(root,doc):

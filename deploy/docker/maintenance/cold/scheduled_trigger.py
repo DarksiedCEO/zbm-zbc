@@ -7,6 +7,7 @@ from observer_link import Link
 from metadata_retirement import read,save
 from owner_wire import decode
 from supervisor_log import word
+from could_book import ask_all,could_book,document,observer
 
 def alive(c):
  worker=getattr(c,'scheduled_worker',None)
@@ -26,6 +27,7 @@ def refusal(c):
  if not path.exists():return None
  try:v=decode(read(path,4096));shape(v);return v
  except (Refused,ValueError):aside(path,c.root);return None
+ except OSError:return None # information only: it stops no report
 def refused(c,due,stage,exc,member=None,said=None):
  """Why the last due has no backup: a word, the step and the service, in the log and for the daily mail. It decides nothing."""
  value={'due':due,'stage':stage,'member':member if member in MEMBERS else None,'word':said or getattr(exc,'owner_says',None)or word(exc)}
@@ -35,29 +37,24 @@ def refused(c,due,stage,exc,member=None,said=None):
  except (Refused,OSError):pass
  try:c.observer.call('/submit',{'action':'refused','refusal':value}) # before the failure is announced: the first mail already says why
  except Refused:pass # the next report says it
-def all_open(c):
- if not c.front.opened:raise Refused('coordinator not ready')
- for m in MEMBERS:
-  v=c.status(m)
-  if v['phase']!='OPEN' or type(v.get('child_pid'))is not int:raise Refused('not all owners currently ready')
 def control(c,path,body):
  if path not in ('/submit','/status') or type(body)is not dict or set(body)!=({'kind','due'} if path=='/submit' else {'kind'}) or body['kind']!='scheduled_backup':raise Refused('fixed scheduled trigger')
  with c.control_lock:
   view=observed(c)
-  if path=='/status':return {'active':alive(c),'run':c.doc['run'],'phase':c.doc['phase'],'schedule':c.doc.get('schedule'),'observer':view,'failure':c.doc.get('trigger_failure')}
+  if path=='/status':return {'blocked':None if alive(c) else document(c) or observer(view),'active':alive(c),'run':c.doc['run'],'phase':c.doc['phase'],'schedule':c.doc.get('schedule'),'observer':view,'failure':c.doc.get('trigger_failure')}
   due=body['due'];valid_due(due);old=view['current']
   if old is not None and old.get('due')==due and old.get('phase') in ('COMPLETE','REPAIRED_COMPLETE'):
    return {'accepted':False,'completed':True,'due':due,'run':old['run']}
   if c.doc.get('schedule') is not None:
-   if c.doc['schedule']['due']!=due:raise Refused('scheduled incident pending')
+   if c.doc['schedule']['due']!=due:exc=Refused('scheduled incident pending');exc.owner_says=document(c);refused(c,due,'before',exc);raise exc
    return {'accepted':False,'completed':False,'due':due,'run':c.doc['run'],'active':alive(c),'recovery_required':not alive(c)}
   if due!=view['monitoring']['expected_due'] or due>int(time.time()):raise Refused('not expected due')
   c.about=None
   try:
-   if c.doc['phase']!='OPEN' or c.normal_active or alive(c) or c.repair_worker and c.repair_worker.is_alive():raise Refused('coordinator not ready')
-   from schedule_advance import require_no_pending
-   require_no_pending(c)
-   all_open(c) # asked first, booked last: a booking on a shut business would keep it shut
+   if c.normal_active or alive(c) or c.repair_worker and c.repair_worker.is_alive():raise Refused('coordinator busy')
+   states=ask_all(c)
+   why=could_book(c,states,view);c.about=why[1] if why else None # asked first, booked last: a booking on a shut business would keep it shut
+   if why:exc=Refused('no backup can begin now');exc.owner_says=why[0];raise exc
   except Refused as exc:refused(c,due,'before',exc,c.about);raise
   run=c.doc['run'];c.bind_schedule(due) # durable reservation before thread/effect
   def execute():

@@ -92,7 +92,7 @@ class OneOwner(Base):
                 ("a row for another service", {**ev, "supervisor_logs": {others: ev["supervisor_logs"][owner]}}, "SUPERVISOR_LOG_SERVICES"),
                 ("the log of an older deployment", {**ev, "supervisor_logs": {owner: {**ev["supervisor_logs"][owner], "deployment_id": "00000000-0000-4000-8000-00000000abcd"}}}, "THE_EXPORT_SHOWS_ANOTHER_DEPLOYMENT:" + owner),
             ])
-            self.assertIsNone(self.close(step, only(ev, owner, [interrupted(line), ev["supervisor_logs"][owner]["deployment_created_at"] + "  " + line + " "])))  # as Railway's page shows it, with its time before it
+            self.assertIsNone(self.close(step, only(ev, owner, [ev["supervisor_logs"][owner]["deployment_created_at"] + "  " + x + " " for x in (interrupted(line), line)])))  # as Railway's page shows it, with its time before it
             record = self.chain()[-1]
             boot = json.loads(line.split(" ", 1)[1])["boot"]
             self.assertEqual(record["facts"]["boots"], {owner: boot})
@@ -132,7 +132,7 @@ class AllOpen(Base):
             ("armed for the next day", said(ev, "observer", 0, expected_due=due + 86400), "OBSERVER_ARMED_FOR_ANOTHER_DUE"),
             ("no test alert", only(ev, "observer", ev["supervisor_logs"]["observer"]["lines"][:1]), "TEST_ALERT_NOT_ACCEPTED"),
             ("one of the two mails", said(ev, "observer", secondary="UNKNOWN"), "TEST_ALERT_NOT_ACCEPTED"),
-            ("a real alert is no test", said(ev, "observer", event="0" * 16), "TEST_ALERT_NOT_ACCEPTED"),
+            ("a real alert is no test", said(ev, "observer", event="0" * 16), "THE_OBSERVER_TOLD_A_TROUBLE:UNKNOWN"),
             ("the receipt of another mail", said(ev, "observer", provider_message_ids=["another", "one"]), "ALERT_RECEIPT_NOT_OF_THE_TEST_ALERT"),
             ("the receipt inside a word", said(ev, "observer", provider_message_ids=alert["provider_message_ids"][0] + "x"), "ALERT_RECEIPT_NOT_OF_THE_TEST_ALERT"),
             ("it cannot send any more", more_lines(ev, "observer", observer("ALERTS_REFUSED_CONTROL_OUTCOME_UNAVAILABLE")), "OBSERVER_CANNOT_TELL"),

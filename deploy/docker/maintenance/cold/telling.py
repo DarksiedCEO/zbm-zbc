@@ -37,6 +37,10 @@ def due(row,trouble,now):
  last=row['times'][-1] if row['times'] else None
  if row['told']==trouble['epoch'] and last is not None:return last>now or not trouble['once'] and last<=now-AGAIN # told in the future: the clock was wrong
  return today(row,now)<MOST
+def level(x):
+ """HALF, URGENT or FULL for what fills up; None for everything else."""
+ if not x['key'].startswith(('STORAGE:','START:')) or type(x['epoch'])is not str:return None
+ return 'FULL' if x['epoch'].endswith(':FULL') else 'URGENT' if 'URGENT' in x['epoch'] else 'HALF'
 def compose(profile,address,trouble,row,now):
  lines=['This is a test of the backup alert. Nothing is wrong.' if trouble['error']=='TEST' else 'ZBM backup requires attention.' if trouble['bad'] else 'ZBM backup: for your information.','',*trouble['lines']]
  if trouble['bad'] and not trouble['once'] and today(row,now)==MOST-1:lines+=['','This has ended and come back %d times within a day. To spare you a flood, the next mail about this same thing comes when a day has passed since the first of them, if it is so then.'%MOST]
@@ -48,10 +52,18 @@ def request(profile,o):
  body=o['body'].encode();first=datetime.fromtimestamp(o['first'],timezone.utc)
  return FrozenResendRequest('resend-receipt-v1','resend',profile.profile_id,profile.revision,body,hashlib.sha256(body).hexdigest(),o['key'],first,first+LIFE)
 class Teller:
- def __init__(self,root,profile,send):self.outbox=Outbox(root);self.profile=profile;self.send=send
+ def __init__(self,root,profile,send):self.outbox=Outbox(root);self.profile=profile;self.send=send;self.open={}
+ def lines(self,troubles):
+  """The log of this very deployment says what stands: a line for every trouble when it is first seen here or changes its level, and one when it is over."""
+  now={x['key']:level(x) for x in troubles if x['bad'] and x['error']!='TEST'}
+  for k,v in now.items():
+   if k not in self.open or self.open[k]!=v:say('observer',reason='TROUBLE',event=k,level=v)
+  for k in self.open:
+   if k not in now:say('observer',reason='OVER',event=k)
+  self.open=now
  def tick(self,troubles,now):
   """One look and at most one mail. Nothing here is kept in memory: whatever is cut off goes on after a restart."""
-  t=int(now.timestamp());rows=self.outbox.rows();current={x['key'] for x in troubles};jobs=[]
+  self.lines(troubles);t=int(now.timestamp());rows=self.outbox.rows();current={x['key'] for x in troubles};jobs=[]
   gone=sorted((row['touched'],a,k) for (a,k),row in rows.items() if k not in current and not k.startswith('test-'))
   for i,(touched,a,k) in enumerate(gone):
    if not t-2*DAY<touched<=t or i<len(rows)-ROWS:self.outbox.drop(a,k)

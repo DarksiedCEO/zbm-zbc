@@ -64,7 +64,7 @@ def before(name):
 
 def first_due(now=None):
     from zoneinfo import ZoneInfo
-    now = now or dt.datetime.now(dt.timezone.utc)
+    now = now or __import__("runner2_support").one_day()
     d = now.astimezone(ZoneInfo("America/Los_Angeles")).date() + dt.timedelta(days=1)
     return int(dt.datetime(d.year, d.month, d.day, 11, tzinfo=dt.timezone.utc).timestamp())
 

@@ -56,11 +56,11 @@ SELF_SHA256 = hashlib.sha256(_SELF_BYTES).hexdigest()
 PRIVATE_ROOT = Path.home() / '.codex' / 'private'
 DECISIONS = ROOT / 'open_decisions.json'
 OWNER_ORDER = ('ledger', 'legal', 'compliance', 'finance', 'seo')
-THE_LINES = 'every line with ZBM_BACKUP in the log of that deployment, from its start on, the oldest first, each copied whole, with the time that stands before it'
+THE_LINES = 'every line with ZBM_BACKUP in the log of that deployment, from its start on, the oldest first, each copied whole, with the time and zone that stand before it (all lines with a time, or none)'
 ADMIN_COMMAND = '/opt/venv/bin/python -I -B /opt/zbm-maintenance/admin_launcher.py'
 # The one way out of every shut state (docs/runbooks/cold-backup.md). A refusal of it shuts nobody, so it can be given again.
 REOPEN = ('one command opens all five again: in the container of the coordinator ' + ADMIN_COMMAND + ' repair reopen. Exit 0: all five are open. Otherwise the line before says why: OWNER_FENCED_DEPLOY_IT_AGAIN_FIRST with a member: deploy that '
-          'service once more, then the same command. comes_first with a command: a backup had broken off; contact the coordinator of this project before you give that one. Any other word: change nothing, contact the coordinator of this project')
+          'service once more, then the same command; so also for every other word that ends with DEPLOY_IT_AGAIN_FIRST. A word that ends with TRY_AGAIN_IN_A_FEW_MINUTES: wait, then the same command. comes_first with a command: a backup had broken off; contact the coordinator of this project before you give that one. Any other word: change nothing, contact the coordinator of this project')
 # Round 17 (class G): the credential filter (SECRETISH, url_credential, secretish) lives in freeze_plan and is the same
 # object here: what the freeze refuses in an export, the runner refuses in evidence, and the reverse.
 # Public digests: only under the documented digest keys (see _allowed_digest). DIGEST is the raw-text form of the
@@ -691,7 +691,8 @@ STEPS = [
            'It ends by itself then, until routing and ledger-switch are taken back too: it finds no Ledger. That is no new fault.'),
            'seo_activation' if o == 'seo' else 'staged') for i, o in enumerate(OWNER_ORDER)],
     step('control-activation', 'operator', ['owner-activation:seo'], ['Enable coordinator, then observer and alerts; deploy each after this begin (round 20: the end state must show it). The first start of the coordinator opens all five owners: '
-        'its log must end with phase OPEN, open true, reason OPENED or FOUND_OPEN, and the log of each owner with phase OPEN, fenced false',
+        'its log must say phase OPEN, open true, reason OPENED or FOUND_OPEN, and the log of each owner must end with phase OPEN, fenced false. While the observer does not run yet, NO_BACKUP_CAN_BEGIN_CONTROL_OUTCOME_UNAVAILABLE comes after it: that is right then, deploy the observer; '
+        'within a minute of its start the log of the coordinator ends with FOUND_OPEN, and only that closes the step',
         'Two ways, and capacity asks for no redeploy after either (round 22): commit both once without deploying, then deploy the coordinator, look at its log, then the observer '
         'with its alerts; or commit and deploy the coordinator, look at its log, then commit and deploy the observer with its alerts, and give committed_at for each: {service: time}',
         'If the coordinator ended before it opened anything: read the reason in its log and put the cause right. An owner whose log says fenced true: deploy that owner once more, first of all. Then deploy the coordinator once more: it begins again by itself. '
@@ -699,7 +700,7 @@ STEPS = [
         'Then one authorized request through the coordinator: GET http://coordinator.railway.internal:27001/seo/v1/status, sent from the container of seo (the command stands in the checklist). It must answer 200, and '
         'kill_switches.capabilities_by_env must include audit, fetch, render, ai_probe (D16). End that ssh session afterwards: while one is open an owner is not opened again (ANOTHER_PROCESS_IN_ITS_CONTAINER in the log of the coordinator)',
         'Then the test alert, in the container of the observer: ' + ADMIN_COMMAND + ' test-alert 1. It must say ACCEPTED, and both mails (subject "ZBM backup: TEST") must arrive. PENDING, UNKNOWN or FAILED: the observer '
-        'tries that mail again by itself for an hour, so give the same command again after some minutes: that begins nothing new. Still not ACCEPTED: look at the mail provider, then take the next number (eight in all). The next number also after the observer was deployed again: one that was accepted before writes no line any more. End that session too',
+        'tries that mail again by itself for an hour, so give the same command again after some minutes: that begins nothing new. Still not ACCEPTED: look at the mail provider, then take the next number (eight in all). The next number also after the observer was deployed again: one that was accepted before writes no line any more. Any other mail of the observer than TEST: do what that mail says first, another test alert does not end it, and the close names it. End that session too',
         'Close evidence: staged coordinator and observer; supervisor_logs of coordinator, observer and the five owners, each with the deployment_id and deployment_created_at of its newest deployment, captured_at (when you read it) and lines: ' + THE_LINES + '. Take the export first and read the log of the coordinator after it, last of all: only it says whether an owner was lost meanwhile. Then through_the_coordinator 200 and '
         'seo_capabilities_by_env as that request answered; alert_delivery_receipt_id: one of the provider_message_ids of the test alert'],
         'Stage observer alerts and coordinator launch off, then press Deploy for that. From then on no caller reaches the five: the coordinator is their only address.', 'staged'),
@@ -714,9 +715,9 @@ STEPS = [
         'Then wait two minutes, because the clock of your Mac may be ahead, and press Deploy for these staged changes (round 20): the latest deployment of backup-trigger is the one that crashed, and a Redeploy would repeat the start command of the crash. The end state must '
         'show a deployment created after captured_at (round 21)',
         'Close evidence: the readback, and trigger_runs: that new deployment on its own page (' + THE_PAGE + '): deployment_id, deployment_created_at (after captured_at), start_command as the page shows it, captured_at',
-        'Nothing is due yet, so the trigger ends at once, also when the business is shut. If the coordinator or the observer does not answer, it asks again for up to ten minutes and only then ends with an error (exit 2). So take the export 13 minutes after '
+        'Nothing is due yet, so the trigger ends at once, also when the business is shut. If the coordinator or the observer does not answer, it asks again for up to ten minutes and only then ends with an error (exit 2, or 3 with the reason). So take the export 13 minutes after '
         'that deployment was made, not before: the close compares the two times. Railway starts it again only by its cron (restart policy NEVER). If it ended with an error, look at the logs of coordinator and observer: what refused to start or is gone is put '
-        'right first, then Redeploy backup-trigger. If its log says BACKUP_TRIGGER_DUE_IS_BLOCKED (exit 3), a due has come already, or a clock is wrong by a day: change nothing, contact the coordinator of this project',
+        'right first, then Redeploy backup-trigger. If its log says BACKUP_TRIGGER_DUE_IS_BLOCKED with a word (exit 3), no backup can begin, and the word says why: change nothing, contact the coordinator of this project',
         'That the business is open is said by the coordinator alone: open its log when the 13 minutes are over and the export is taken. Its last line must say phase OPEN, open true, reason OPENED or FOUND_OPEN. Close evidence: supervisor_logs of coordinator, with '
         'deployment_id, deployment_created_at, captured_at (when you read it) and lines: ' + THE_LINES + '. If it says anything else, ' + REOPEN],
         'Stage the trigger cron cleared and BACKUP_LAUNCH_ENABLED=0 on backup-trigger, then press Deploy for that: without it the running trigger keeps both.', 'schedule'),
@@ -3629,7 +3630,8 @@ LOG_BEGINS = {'owner': re.compile('INTERRUPTED_WRITE_PUT_ASIDE|NEW|EARLIER_RUN(_
 LOG_FIELDS = {'owner': ({'boot', 'fenced', 'member', 'phase', 'reason', 'who'}, {'boot', 'files', 'member', 'reason', 'who'}),  # the second: INTERRUPTED_WRITE_PUT_ASIDE, never the last line of a start
               'coordinator': ({'member', 'open', 'phase', 'reason', 'run', 'who'}, {'command', 'member', 'open', 'phase', 'reason', 'run', 'who'},  # command: what a person has to give first
                               {'due', 'member', 'open', 'phase', 'reason', 'run', 'stage', 'who'}),  # why the backup of a due was refused (round 4 of the programs)
-              'observer': ({'expected_due', 'reason', 'who'}, {'reason', 'who'}, {'event', 'primary', 'provider_message_ids', 'reason', 'secondary', 'who'})}
+              'observer': ({'expected_due', 'reason', 'who'}, {'reason', 'who'}, {'event', 'primary', 'provider_message_ids', 'reason', 'secondary', 'who'},
+                           {'event', 'level', 'reason', 'who'}, {'event', 'reason', 'who'})}  # the last two: a trouble begins or changes its level, and it is over (round 5 of the programs)
 LOG_REFUSED = {'member', 'phase', 'reason', 'who'}  # a program that did not start
 BOOT = re.compile('[0-9a-f]{32}')
 TEST_EVENT = re.compile('test-[0-9]{4}')
@@ -3655,18 +3657,42 @@ def supervisor_lines(logs, services):
                 raise refused_with('SUPERVISOR_DID_NOT_START:' + name, [{'its_reason': credential_plan.outside(line['reason'])}])
             need(who != 'owner' or type(line['boot']) is str and BOOT.fullmatch(line['boot']) is not None and type(line.get('fenced', False)) is bool, 'SUPERVISOR_LOG_ROW:' + name)
             said.append(line)
-            times += [(number, instant(canonical_instant(t[0]))) for t in ISO_INSTANT.finditer(found[1]) if instant_of(t[0]) is not None][:1]
-        in_the_order_of_a_log(name, who, row, said, times)
+        in_the_order_of_a_log(name, who, row, said, line_times(name, row))
         out[name] = said
     return out
 
+LOG_TIME = re.compile(r'([0-9]{4}-[0-9]{2}-[0-9]{2})[T ]([0-9]{2}:[0-9]{2}:[0-9]{2})(?:[.,]([0-9]{1,9}))? ?(Z|[+-][0-9]{2}:?[0-9]{2})?')
+
+def line_times(name, row):
+    """The time before each line, or [] where no line has one. Round 33 (rt-counterfeit R33-CF1): what stands before a line is a time that is understood to the last digit, or nothing: one that could not be read was dropped without
+    a word, and then nobody looked at the order. Digits behind the microseconds are cut, never rounded."""
+    out = []
+    for number, text in enumerate(row['lines'], 1):
+        before = LOG_LINE.fullmatch(text)[1].strip()
+        m = LOG_TIME.fullmatch(before)
+        try:
+            at = instant(canonical_instant('%sT%s.%s%s' % (m[1], m[2], (m[3] or '0')[:6], m[4] if m[4] == 'Z' else m[4][:3] + ':' + m[4][-2:]))) if m is not None and m[4] is not None else None
+        except Refused:
+            at = None  # no such day or hour
+        need(not before or at is not None, 'SUPERVISOR_LOG_TIME:' + name, lambda number=number, before=before, m=m: [{
+            'line': number, 'before_it': credential_plan.outside(before), 'why': 'it is a time without a zone' if m is not None and m[4] is None else 'it is no time that can be read'}])
+        out.append(at)
+    bare = [n for n, at in enumerate(out, 1) if at is None]
+    need(not bare or len(bare) == len(out), 'SUPERVISOR_LOG_TIME:' + name, lambda: [{'line': bare[0], 'before_it': '', 'why': 'other lines of this log have a time'}])
+    return [] if bare else out
+
+def order_not_proven(logs):
+    """The end of the note of a close, for the logs that were given without the times of their lines."""
+    bare = sorted([n for n, row in logs.items() if not line_times(n, row)])
+    return '; NOT PROVEN for ' + ', '.join(bare) + ': the lines were given without their times, so nobody saw that they are in their order and of this deployment' if bare else ''
+
 def in_the_order_of_a_log(name, who, row, said, times):
-    """Oldest first and from the start on (round 32, rt-counterfeit R32-CF2). times: [(number of the line, the time that stands before it)], for the lines that have one; they belong to the life of this deployment."""
+    """Oldest first and from the start on (round 32, rt-counterfeit R32-CF2). times: line_times; they belong to the life of this deployment."""
     need(type(said[0]['reason']) is str and LOG_BEGINS[who].fullmatch(said[0]['reason']) is not None, 'SUPERVISOR_LOG_ORDER:' + name, lambda: [{'it_begins_with': credential_plan.outside(said[0]['reason'])}])
-    for (_, before), (number, at) in itertools.pairwise(times):
+    for number, (before, at) in enumerate(itertools.pairwise(times), 2):
         need(before <= at, 'SUPERVISOR_LOG_ORDER:' + name, lambda number=number: [{'older_than_the_line_before_it': number}])
     made, read = instant(canonical_instant(row['deployment_created_at'])), instant(canonical_instant(row['captured_at']))
-    for number, at in times:
+    for number, at in enumerate(times, 1):
         need(made - dt.timedelta(seconds=1) < at <= read + CAPTURE_SKEW, 'SUPERVISOR_LOG_OF_ANOTHER_DEPLOYMENT:' + name, lambda number=number, at=at: [{'line': number, 'its_time': stamp(at), 'this_deployment_was_made': stamp(made), 'you_read_it': stamp(read)}])
 
 def last_line(line):
@@ -3687,6 +3713,8 @@ def owner_is_closed(logs, owner):
 
 def coordinator_is_open(lines):
     line = lines[-1]
+    need(not (line['phase'] == 'OPEN' and line['open'] is True and type(line['reason']) is str and line['reason'].startswith('NO_BACKUP_CAN_BEGIN_')), 'NO_BACKUP_CAN_BEGIN',
+         lambda: [{**last_line(line)[0], 'service': credential_plan.outside(line['member']) if type(line['member']) is str else None}])  # all six are open, and yet the first backup would not come
     need(line['phase'] == 'OPEN' and line['open'] is True and line['reason'] in COORDINATOR_OPEN_WORDS, 'COORDINATOR_NOT_OPEN', lambda: last_line(line))
 
 def business_is_open(said):
@@ -3697,27 +3725,80 @@ def business_is_open(said):
         need(its.get('phase') == 'OPEN' and its['fenced'] is False and its['reason'] in OWNER_OPEN_WORDS, 'OWNER_NOT_OPEN:' + owner, lambda its=its: last_line(its))
     return {owner: said[owner][-1]['boot'] for owner in OWNER_ORDER}
 
-def observer_has_told(lines, due, receipt):
-    """The observer is armed for the recorded first due, and the last thing it told since then is a test alert that was accepted for both addresses."""
+# Round 33 (rt-counterfeit R33-CF2): what the observer can tell beside its tests (schedule_state.py, the keys of its mails) -> (the word in the subject of that mail, what the mail says to do).
+# Since round 5 of the programs the log says what stands: a line TROUBLE when it begins, when its level changes and when a deployment of the observer starts over it, and a line OVER when it ends. The last word on a key counts.
+TROUBLES = {
+    'APPLICATION_SAYS_ITS_STORE_IS_DAMAGED': ('DAMAGED', 'deploy that service again, then repair reopen: for that check all five are shut, and stay shut if the damage is real. If the business is in use, ask the coordinator of this project first'),
+    'APPLICATION_DOES_NOT_ANSWER': ('NO_ANSWER', 'deploy that service again. If it does not open by itself within a minute: repair reopen'),
+    'STORAGE_NOT_MEASURED': ('STORAGE', 'look at the log of that service, and deploy it again'),
+    'STORAGE': ('STORAGE', 'no client before the storage release. Contact the coordinator of this project: the mail says how full it is'),
+    'START': ('START AT RISK', 'deploy only what cannot wait. Contact the coordinator of this project: the mail says how full it is'),
+    'SHUT': ('LOCKED', 'the command that stands in the mail'), 'NOT_SETTLED': ('NOT_SETTLED', 'look at the log of the coordinator, and deploy it again'), 'NOT_HEARD': ('NOT_HEARD', 'look at the log of the coordinator, and deploy it again'),
+    'BLOCKED': ('NO_BACKUP_POSSIBLE', 'what the mail says: it names the reason and one command. The business is open, only the next backup cannot begin'),
+    'NO_BACKUP': ('BACKUP_FAILED', 'contact the coordinator of this project'), 'ARCHIVE_FULL': ('ARCHIVE_FULL', 'contact the coordinator of this project'),
+    'RECOVERY_LOCKED': ('LOCKED', 'contact the coordinator of this project')}
+FILLS_UP = ('STORAGE', 'START')  # their level is HALF, URGENT or FULL; at HALF the step may close, and the note names it
+
+def what_it_asks(key):
+    """(the word in the subject of the mail of this key, what that mail says to do)."""
+    head, _, rest = key.partition(':')
+    if rest.startswith('GOOD_LOCATOR_NOT_KNOWN'):
+        return 'LOCATOR', 'keep the volume of the coordinator; contact the coordinator of this project'
+    word, advice = TROUBLES.get(head, ('UNKNOWN', 'nobody has judged this word: contact the coordinator of this project'))
+    return {'OVERDUE': 'OVERDUE', 'MISSING': 'MISSING_TRIGGER'}.get(rest.rpartition(':')[2], word) if head == 'NO_BACKUP' else word, advice
+
+def observer_troubles(lines):
+    """[what the observer told beside its tests and what may stand], for the note. A trouble whose last word since the last ARMED is not OVER is a refusal with the word and the advice of its mail."""
+    stands, noted = {}, []
+    for n, x in list(enumerate(lines, 1))[armed_at(lines) + 1:]:
+        key, why = x.get('event'), x['reason']
+        if key is None or why == 'ALERT' and type(key) is str and TEST_EVENT.fullmatch(key) is not None:
+            continue
+        key = key if type(key) is str else repr(key)
+        if why == 'ALERT' and key.startswith('OPENED_BY_ITSELF:'):  # for information: it has neither line
+            noted.append(key)
+        elif why == 'OVER':
+            stands.pop(key, None)
+        elif why == 'TROUBLE' or key not in stands:  # a mail about something of which no line says that it began: it stands
+            stands[key] = (n, x.get('level'))
+    half = [k for k, (_, level) in stands.items() if level == 'HALF' and k.partition(':')[0] in FILLS_UP]
+    bad = [{'line': n, 'it_told': credential_plan.outside(k), 'subject_of_its_mail': what_it_asks(k)[0], 'what_to_do': what_it_asks(k)[1]} for k, (n, _) in stands.items() if k not in half]
+    if bad:
+        word = bad[0]['subject_of_its_mail'].replace(' ', '_')
+        raise refused_with('THE_OBSERVER_TOLD_A_TROUBLE:' + word, bad)
+    return [credential_plan.shortened(k, 80) for k in dict.fromkeys(noted)] + [k + ' (half full)' for k in half]
+
+def armed_at(lines):
+    """Where the last line ARMED stands: with it a start of the observer begins, and it tells anew what stands."""
     armed = [n for n, x in enumerate(lines) if x['reason'] == 'ARMED' and 'expected_due' in x]
     need(armed, 'OBSERVER_NOT_ARMED')
-    for_due = lines[armed[-1]]['expected_due']
+    return armed[-1]
+
+def observer_is_armed(lines, due):
+    for_due = lines[armed_at(lines)]['expected_due']
     need(for_due == due, 'OBSERVER_ARMED_FOR_ANOTHER_DUE', lambda: [{'armed_for': for_due if is_int(for_due) else None, 'recorded': due}])
-    since = lines[armed[-1] + 1:]
-    told = [x for x in since if 'event' in x]
-    need(told, 'TEST_ALERT_NOT_ACCEPTED')
-    alert = told[-1]
-    need(type(alert['event']) is str and TEST_EVENT.fullmatch(alert['event']) is not None and (alert['primary'], alert['secondary']) == ('ACCEPTED', 'ACCEPTED'), 'TEST_ALERT_NOT_ACCEPTED',
-         lambda: [{'its_last_alert': {k: credential_plan.outside(alert[k]) for k in ('event', 'primary', 'secondary')}}])
-    need(type(alert['provider_message_ids']) is list and receipt in alert['provider_message_ids'], 'ALERT_RECEIPT_NOT_OF_THE_TEST_ALERT')
-    need(since[-1]['reason'] in OBSERVER_LAST_WORDS, 'OBSERVER_CANNOT_TELL', lambda: [{'its_reason': credential_plan.outside(since[-1]['reason'])}])
+
+def observer_has_told(lines, receipt):
+    """Since the last ARMED a test alert was accepted for both addresses, and so was the last mail of all."""
+    since = lines[armed_at(lines) + 1:]
+    mails = [x for x in since if 'primary' in x]
+    tests = [x for x in mails if type(x['event']) is str and TEST_EVENT.fullmatch(x['event']) is not None]
+    need(tests, 'TEST_ALERT_NOT_ACCEPTED')
+    for alert in (tests[-1], mails[-1]):
+        need((alert['primary'], alert['secondary']) == ('ACCEPTED', 'ACCEPTED'), 'TEST_ALERT_NOT_ACCEPTED',
+             lambda alert=alert: [{'its_last_alert': {k: credential_plan.outside(alert[k]) for k in ('event', 'primary', 'secondary')}}])
+    need(type(tests[-1]['provider_message_ids']) is list and receipt in tests[-1]['provider_message_ids'], 'ALERT_RECEIPT_NOT_OF_THE_TEST_ALERT')
+    last = [x for x in since if 'primary' in x or 'event' not in x][-1]
+    need(last['reason'] in OBSERVER_LAST_WORDS, 'OBSERVER_CANNOT_TELL', lambda: [{'its_reason': credential_plan.outside(last['reason'])}])
 
 def all_are_open(logs, due, receipt):
-    """Coordinator and five owners are open, the observer is armed for the recorded first due, and the test alert was taken for both addresses. Returns {owner: its boot}."""
+    """Coordinator and five owners are open, the observer is armed for the recorded first due, and the test alert was taken for both addresses. Returns ({owner: its boot}, what else the observer told)."""
     said = supervisor_lines(logs, ('coordinator', 'observer', *OWNER_ORDER))
     boots = business_is_open(said)
-    observer_has_told(said['observer'], due, receipt)
-    return boots
+    observer_is_armed(said['observer'], due)
+    told = observer_troubles(said['observer'])
+    observer_has_told(said['observer'], receipt)
+    return boots, told
 
 def began(lines):
     """What the log of the coordinator began with, as a word that can be compared: it has no boot of its own."""
@@ -4988,16 +5069,6 @@ def first_due_ahead(run, now):
     need(left > 0, 'FIRST_DUE_IN_PAST')
     need(left >= FIRST_DUE_MARGIN.total_seconds(), 'FIRST_DUE_TOO_SOON')
 
-TRIGGER_LOOKS_AHEAD = dt.timedelta(days=1)  # cold/admin_entrypoint.py: a due further ahead than a day (and 15 minutes) is the word of a wrong clock for the trigger, and it ends with an error (exit 3)
-
-def due_within_a_day(run):
-    """From when on the trigger takes the recorded first due for a right one. A sitting between midnight and about three in the morning in Los Angeles has a first due that is up to 28 hours ahead (D12)."""
-    due = chain_facts(run.chain, 'closed-configuration')['first_due_utc_seconds']  # recorded: in_time has asked
-    return dt.datetime.fromtimestamp(due, dt.timezone.utc) - TRIGGER_LOOKS_AHEAD
-
-def not_more_than_a_day_ahead(run, now):
-    need(now >= due_within_a_day(run), 'FIRST_DUE_MORE_THAN_A_DAY_AHEAD', lambda: [{'begin_not_before': stamp(due_within_a_day(run)), 'in_los_angeles': due_within_a_day(run).astimezone(LA_TZ).strftime('%Y-%m-%d %H:%M')}])
-
 def image_source_files():
     out = list(IMAGE_SOURCE_FILES)
     for d in IMAGE_SOURCE_DIRS:
@@ -5168,7 +5239,7 @@ def after_the_trigger(read, made, what):
 def owner_activated(note, ev, step):
     owner = step.split(':')[1]
     boot = owner_is_closed(ev['supervisor_logs'], owner)
-    return note + '; the log of its supervisor says CLOSED, not fenced, NEW: it runs and is shut, its application has not started yet (boot ' + boot + ', recorded)', {'boots': {owner: boot}}
+    return note + '; the log of its supervisor says CLOSED, not fenced, NEW: it runs and is shut, its application has not started yet (boot ' + boot + ', recorded)' + order_not_proven(ev['supervisor_logs']), {'boots': {owner: boot}}
 
 def restarted(run, boots):
     """The owners that started anew since their activation: allowed, and said."""
@@ -5318,12 +5389,12 @@ def _verify_kind(kind, ev, d, frozen, step, ctx, evidence_sha, now):
             # Offline the runner cannot prove the receipt is new to the alert provider; that stays the operator's.
             need(rid.casefold() not in recorded_strings(run_of(d, ctx)), 'ALERT_RECEIPT_REUSED')  # and known_values, after the ids have been named (verify_facts)
             said = supervisor_lines(ev['supervisor_logs'], ('coordinator', 'observer', *OWNER_ORDER))
-            boots = all_are_open(ev['supervisor_logs'], (chain_facts(run_of(d, ctx).chain, 'closed-configuration') or {}).get('first_due_utc_seconds'), rid)
+            boots, told = all_are_open(ev['supervisor_logs'], (chain_facts(run_of(d, ctx).chain, 'closed-configuration') or {}).get('first_due_utc_seconds'), rid)
             logs_of_their_deployments(run_of(d, ctx), ev['supervisor_logs'], said)
             need(is_int(ev['through_the_coordinator']) and ev['through_the_coordinator'] == 200, 'COORDINATOR_DOES_NOT_ANSWER')
             seo_audits_are_off(ev['seo_capabilities_by_env'])
             return (note + '; the logs say: coordinator and all five owners OPEN, observer armed for the recorded first due, test alert ACCEPTED for both addresses; a request through the coordinator answered 200 and shows seo audits killed by env (D16), '
-                    'as read back' + restarted(run_of(d, ctx), boots) + '; alert delivery receipt id ' + json.dumps(rid) + ' (compare it with the alert '
+                    'as read back' + restarted(run_of(d, ctx), boots) + ('; LOOK, the observer also told: ' + ', '.join(told) + '. What each asks of you stands in its mail' if told else '') + order_not_proven(ev['supervisor_logs']) + '; alert delivery receipt id ' + json.dumps(rid) + ' (compare it with the alert '
                     'mail, not with a deployment) well-formed '
                     'and not one recorded earlier in this run (recorded; its delivery is the operator\'s readback, '
                     'not verified by the runner)', {'alert_delivery_receipt_id': rid, 'boots': boots, 'coordinator_log_began': began(said['coordinator'])})
@@ -5422,7 +5493,7 @@ def _verify_kind(kind, ev, d, frozen, step, ctx, evidence_sha, now):
             said = supervisor_lines(ev['supervisor_logs'], ('coordinator',))
             coordinator_is_open(said['coordinator'])
             logs_of_their_deployments(run_of(d, ctx), ev['supervisor_logs'], said)
-            runs += '; the log of the coordinator, read after that deployment, says that the business is open'
+            runs += '; the log of the coordinator, read after that deployment, says that the business is open' + order_not_proven(ev['supervisor_logs'])
         return ('schedule read back; first due equals the value recorded at closed-configuration (D12)' + runs,
                 {'committed_at': instant_of(ev['captured_at'])})  # round 21: deployed after this readback, not before it
     if kind == 'images_before':
@@ -7951,8 +8022,6 @@ def step_in_time(run, name, now):
     if run is not None:
         clock_goes_on(run, now)
     in_time(run, name, now)
-    if name == 'schedule-activation':
-        not_more_than_a_day_ahead(run, now)
     if holds_for('reserve', run, name) and run is not None:  # round 26 (rt-nemesis NEM-4): not spent for a run that can no longer be completed. Only the begin: what was started is closed as it is
         code = lost_by_time(run, now)
         if code is not None:
@@ -8713,8 +8782,6 @@ class Rehearsal:
         s, run, frozen = BY_NAME[name], self.run, self.frozen
         blockers = open_blockers(name)
         need(not blockers, 'OPEN_DECISIONS:' + ','.join(blockers))
-        if name == 'schedule-activation':
-            self.now = max(self.now, due_within_a_day(run))  # what the begin asks for: the operator waits
         self.tick()
         onetime_free(run, name)
         step_ready(run if run.chain else None, frozen, run.m['kind'], name, self.now)

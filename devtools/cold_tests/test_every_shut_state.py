@@ -120,7 +120,7 @@ def it_opened_by_itself_too_often(w):
 
 
 def an_old_resume_was_left(w):
-    """What `resume-originals` left behind before it became the same as `reopen`."""
+    """The coordinator stands at a recovery that nobody ended."""
     w.c.update(phase="RECOVERY_REQUIRED", original_recovery={"phase": "UNRESOLVED"})
     w.c.front.close()
 
@@ -152,12 +152,12 @@ class Everything(InAWorld):
         self.printed = [json.loads(x) for x in out.getvalue().splitlines() if x.startswith("{")]
         return said
 
-    def operator(self, w, word="reopen"):
+    def operator(self, w):
         """The text: give `reopen`. It refuses and names another command: give that one, exactly as it was printed. An owner says in_doubt: deploy it again. Then `reopen` once more."""
         for _ in range(4):
             for o in w.owners.values():  # a new deployment of the image removes old logs (Owner.__init__)
                 child_log.prune(o.root)
-            if self.command(w, word) == "OPENED":
+            if self.command(w) == "OPENED":
                 return True
             if self.printed:
                 _, name, run = self.printed[0]["comes_first"].split()
@@ -235,7 +235,11 @@ class Everything(InAWorld):
                 break
             everything_restarts(w)
             phases.add(w.c.doc["phase"])
-            self.assertEqual((w.all_open(), self_open.SelfOpen(w.c).look()[:11]), (False, "STAYS_SHUT_"))
+            look = self_open.SelfOpen(w.c)
+            said = look.look()
+            if said == "BOOKING_TAKEN_BACK":  # it had not reached the coordinator's own file: that is mended first, the next look tells the rest
+                said = look.look()
+            self.assertEqual((w.all_open(), said[:11]), (False, "STAYS_SHUT_"))
             self.assertTrue(self.operator(w), n)
             self.healthy(w, n)
         self.assertGreater(n, 200)
@@ -261,13 +265,6 @@ class Everything(InAWorld):
                 known = {canonical(d.get("last_success")) for d in (w.c.doc, *(o.journal.doc for o in w.owners.values()))}
                 self.assertEqual(known, {canonical(mine if phase in ("COMPLETE", "RETIRING", "RETIRED") else None)})
                 self.assertEqual(sorted(p.name.split("-", 1)[1] for p in (w.c.root / "given-up").iterdir()), sorted(["advance.json", "completion.json"] + ([] if phase in ("COMPLETE", "RETIRING", "RETIRED") else ["catalog-" + RUN + ".json"])))
-
-    def test_the_old_resume_commands_are_the_same_one(self):
-        for word in ("resume-originals", "resume-sealed"):
-            w = self.begin()
-            a_backup_breaks(w)
-            self.assertTrue(self.operator(w, word))
-            self.healthy(w, word)
 
     def test_while_a_backup_runs_nobody_reopens(self):
         w = self.begin()
@@ -301,7 +298,7 @@ class TheDue(Everything):
         self.assertTrue(self.operator(w))
 
 
-for name in ("test_one_by_one", "test_in_pairs", "test_a_kill_at_every_write_of_a_backup", "test_a_backup_that_was_complete_counts", "test_the_old_resume_commands_are_the_same_one", "test_while_a_backup_runs_nobody_reopens"):
+for name in ("test_one_by_one", "test_in_pairs", "test_a_kill_at_every_write_of_a_backup", "test_a_backup_that_was_complete_counts", "test_while_a_backup_runs_nobody_reopens"):
     setattr(TheDue, name, None)
 assert leftover.KEPT
 

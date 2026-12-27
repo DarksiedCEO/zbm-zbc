@@ -529,6 +529,8 @@ HOW=(
   'with the right file','SUPERVISOR_LOG_ROW SUPERVISOR_LOG_LINE SUPERVISOR_LOG_SERVICES'),
  ('the lines are not in the order in which they were written, or the first ones are missing. Copy the log of the service named here anew, from the start of its newest deployment on and the oldest line first, with the time that stands before each. Then give the '
   'same command with the right file','SUPERVISOR_LOG_ORDER'),
+ ('what stands before a line of this log is no time that can be read exactly. Good is a time with its zone, as 2026-12-28T10:00:02.123Z or 2026-12-28 02:00:02 -08:00. Add no zone by hand. If Railway shows none, '
+  'copy every line of that log from ZBM_BACKUP on, without what stands before it. Then the order is not proven, and the record says so. Never some lines with a time and some without','SUPERVISOR_LOG_TIME'),
  ('these lines are the log of another service. Open the log of the service named here and copy its own lines, then give the same command with the right file','SUPERVISOR_LOG_OF_ANOTHER'),
  ('these lines are not the log of the deployment named beside them: an earlier step recorded others for it, or recorded these for the deployment before. Open the newest deployment of the service named here, its own log and not that of an older one, and '
   'copy its id, its creation time and every line with ZBM_BACKUP from the start on anew. Then give the same command with the right file. The same again after that: change nothing and contact the coordinator','SUPERVISOR_LOG_OF_ANOTHER_DEPLOYMENT'),
@@ -542,10 +544,14 @@ HOW=(
  ('the supervisor of this owner runs, but it is not shut, new and unfenced, as it must be here. Do not deploy it again and activate no other owner: contact the coordinator with its_last_line','OWNER_NOT_CLOSED_AND_NEW'),
  ('the coordinator does not say that the business is open. A log that still grows: wait until it stands still, then make both files new. Any other last reason than the two good ones that the step names, also beside open true: give the '
   'command repair reopen as the step says, then make both files new. The same again after that: change nothing more and contact the coordinator of this project','COORDINATOR_NOT_OPEN'),
+ ('all are open, but the coordinator says that the next backup cannot begin; its_last_line ends with the reason. The observer does not run yet: go on with the step and deploy it. Scheduled work is under way: wait eight minutes. Anything else: do what the mail about it says; if none came, '
+  'give the command repair reopen. When one of the two good reasons of the step follows, make both files new. If not: change nothing more and contact the coordinator of this project','NO_BACKUP_CAN_BEGIN'),
  ('this owner does not say that it is open. A log that still grows: wait until it stands still. It says fenced true: deploy it once more, then the coordinator service once more. Anything else: give the command repair reopen as the step says. '
   'Then make both files new. The same again after that: change nothing more and contact the coordinator of this project','OWNER_NOT_OPEN'),
  ('the log of the observer must hold the line with ARMED: it says that the observer waits for the first backup. Copy its log again from the start. If that line is not there, contact the coordinator','OBSERVER_NOT_ARMED'),
  ('the observer waits for another first backup than the one this run recorded, and that cannot be changed by another deployment. Change nothing on Railway and contact the coordinator','OBSERVER_ARMED_FOR_ANOTHER_DUE'),
+ ('the observer told a trouble that is no test, and its log has no line OVER for it yet. Do what what_to_do says, it is the advice of its mail. When the line OVER has come, make both files new. The next number of the test alert does not end it, nor does a new deployment of the observer. It does not come, or you '
+  'are not sure: change nothing more on Railway and contact the coordinator of this project','THE_OBSERVER_TOLD_A_TROUBLE'),
  ('the observer could not send its alerts, and its log does not say that it can again. Wait a minute and copy its log anew. The same again: change nothing on Railway and contact the coordinator with its_reason','OBSERVER_CANNOT_TELL'),
  ('the last alert in this log is not a test alert that both addresses accepted. Give the command of the test alert: the same number once more if it did not say ACCEPTED yet, the next number if another alert came after it or the observer was deployed again since (an accepted number writes no second line). When it says ACCEPTED, copy the log of the observer again','TEST_ALERT_NOT_ACCEPTED'),
  ('the receipt must be one of the provider_message_ids that stand in the last line of the accepted test alert. Copy it from there and give the same command with the right file','ALERT_RECEIPT_NOT_OF_THE_TEST_ALERT'),
@@ -563,8 +569,6 @@ HOW=(
   'SCHEDULE_READBACK'),
  ('the first due time in the file is not the one this sitting recorded when closed-configuration was closed. `status` shows the deadline that follows from it, one hour earlier. Read the variable of '
   'observer on Railway again. If the file is wrong, correct it and give the same command again; if observer really has another value, call the coordinator','FIRST_DUE_INVALID'),
- ('the first backup is due in more than a day, and until it is less than a day the trigger takes that for a wrong clock and ends with an error. That comes of a sitting by night. Change nothing on Railway, wait until begin_not_before, then give the same '
-  'begin again','FIRST_DUE_MORE_THAN_A_DAY_AHEAD'),
  ('too little time is left before the first backup is due (at least 60 minutes are needed). Do not activate anything. Call the coordinator: this is on the list "How a run can still be lost"',
   'FIRST_DUE_IN_PAST FIRST_DUE_TOO_SOON'),
  # --- git and the merge

@@ -1,14 +1,13 @@
-"""One idle-retired rearm transaction. Interrupted stages require restore fallback."""
+"""One reopening of all five, by a person or by itself: closed, locked, bound, started, verified, published together. It can be repeated after any interruption."""
 import copy,time,threading
 from owner_wire import Refused,MEMBERS,decode
 from metadata_retirement import read,save,sync
-from idle_rearm import intent,intent_open
-from incident_archive import Archive
+from idle_rearm import FIT,floor,intent,of
 from supervisor_log import word
 from leftover import aside,mark,marked,settled
 from given_up import successes,put_aside,to_end,FIRST,command as end_command
 from scheduled_trigger import alive
-from condition import SILENT
+from condition import SILENT,WORKING,TIMETABLE,working
 
 def load(c):return decode(read(c.root/'idle-rearm.json'))
 def permit(c,b):
@@ -21,7 +20,7 @@ def call(c,m,action,v):
  c.about=m;body={'member':m,'boot':v['boots'][m],'identity':v['identity'],'action':action}
  try:c.clients[m].call('/rearm',body)
  except Refused as exc:
-  if v.get('by')is not None and str(exc)!='control outcome unavailable':raise # it said no, and began nothing
+  if str(exc)!='control outcome unavailable':raise # it said no, and began nothing
  end=time.monotonic()+55
  while time.monotonic()<end:
   try:state=c.clients[m].call('/rearm-status',body)
@@ -49,16 +48,17 @@ def before(c):
 def acceptable(c,m,state,by):
  """What an owner says before anything is touched. in_doubt is what its supervisor knows itself: then it has to be deployed again first, and a person looks."""
  if state.get('member')!=m:raise Refused('owner not idle retired')
- if state.get('run')not in (None,c.doc['run']) or state.get('last_success')not in (successes(c.doc)[0] if by=='PERSON' else [c.doc.get('last_success')]):raise Refused('the volumes do not fit together; contact the coordinator of this project first')
+ if state.get('run')not in (None,c.doc['run']) or state.get('last_success')not in (successes(c.doc)[0] if by=='PERSON' else [c.doc.get('last_success')]):raise Refused(FIT)
  if state.get('in_doubt',True):raise Refused('owner fenced; deploy it again first')
  says=state.get('application')or{}
  if says.get('bad'):raise Refused('application says its store is damaged; deploy it again first')
  if says.get('silent',0)>=SILENT:raise Refused('application does not answer; deploy it again first')
+ if says.get('unheard',0)>=SILENT:raise Refused(TIMETABLE)
  same=state['boot']==c.doc['boots'].get(m);phase=state.get('phase')
  if by=='ITSELF' and not (same and phase=='OPEN' and type(state.get('child_pid'))is int or not same and phase=='RECOVERY_REQUIRED' and state.get('left_in_order')is True):raise Refused('owner was not left in order')
 
 UNRESOLVED=('BOUND','DISPATCHED','FAILED')
-def observer_binding(c,by=None):
+def observer_binding(c,by):
  observed=c.observer.call('/status',{'kind':'monitor_status'});current=observed.get('current');monitor=observed.get('monitoring',{})
  if monitor.get('state')!='ARMED' or type(monitor.get('expected_due'))is not int:raise Refused('observer next due not established')
  if by=='PERSON':return observed # what it still waits for is given up; a new observer that knows nothing is as good
@@ -77,45 +77,46 @@ def observer_binding(c,by=None):
  return observed
 def give_up(c):
  """Whatever backup the observer still waits for is over, and it says so by mail. No backup runs here: this coordinator does them all, and it is not busy."""
- current=c.observer.call('/status',{'kind':'monitor_status'}).get('current')
+ current=c.observer.call('/status',{'kind':'monitor_status'})['current']
  if current is not None and current.get('phase')in UNRESOLVED:c.observer.call('/submit',{'action':'given-up','due':current['due'],'run':current['run']})
 
-def run(c,by=None):
- """by None: the command rearm-idle, once, after a finished backup. PERSON (the command reopen) and ITSELF may repeat it."""
+def ask_all(c,states,by):
+ """What can be said from the six control files and the five answers alone: first which volume is older, then each service. c.about names the service."""
+ c.about=None
+ try:floor(c.doc,before(c),{m:of(v) for m,v in states.items()},by)
+ except Refused as exc:c.about=getattr(exc,'member',None);raise
+ for m in MEMBERS:c.about=m;acceptable(c,m,states[m],by)
+ c.about=None
+def run(c,by):
+ """by: PERSON (the command reopen) or ITSELF. It may be repeated, whatever became of the last one."""
  from coordinator import START,STOP
  from schedule_advance import settle
- path=c.root/'idle-rearm.json';last=before(c)
- if by is not None:settle(c)
- if last is not None and (by is None or by=='ITSELF' and last['phase']!='DONE'):raise Refused('existing rearm; restore fallback required')
+ from incident_archive import control_capacity
+ path=c.root/'idle-rearm.json';last=before(c);settle(c)
+ if by=='ITSELF' and last is not None and last['phase']!='DONE':raise Refused('existing rearm; restore fallback required')
  if by=='ITSELF' and marked(c.root):raise Refused('interrupted write')
- boots={};bases=set()
- for m in MEMBERS:
-  c.about=m;state=c.clients[m].call('/status',{'member':m,'boot':'discover'})
-  if by is not None:acceptable(c,m,state,by)
-  elif state.get('member')!=m or state.get('run')is not None or state.get('last_success')!=c.doc.get('last_success'):raise Refused('owner not idle retired')
-  boots[m]=state['boot'];bases.add(state.get('rearm_base'))
- if by is None:v=intent(c.doc,boots)
- else:v=intent_open(c.doc,boots,by,(last or {}).get('number',0)+1,bases.pop() if len(bases)==1 else None)
- c.about=None
- v['observer']=observer_binding(c,by)
- from incident_archive import checked_capacity,control_capacity
- if by is None:checked_capacity(c.root,'coordinator',c.observer)
- else:control_capacity(c.root) # full incident slots are no reason to stay shut
+ end=time.monotonic()+480
+ while True:
+  states={}
+  for m in MEMBERS:c.about=m;states[m]=c.clients[m].call('/status',{'member':m,'boot':'discover'})
+  if not working(states):break
+  c.about=working(states)[0] # a person waits for its end; by itself it is not even begun (self_open.py)
+  if by!='PERSON' or time.monotonic()>end:raise Refused(WORKING)
+  time.sleep(2)
+ ask_all(c,states,by);v=intent(c.doc,last,states,by,time.time());boots=v['boots'];v['observer']=observer_binding(c,by);control_capacity(c.root)
  v['phase']='PREPARED'
- if by is None:save(path,v)
- else:
-  # Whatever can be known before is asked before: a reopening that is refused shuts nobody and is as if it had not been.
-  try:
-   save(path,v)
-   for m in MEMBERS:
-    c.about=m
-    if c.clients[m].call('/rearm-check',{'member':m,'boot':boots[m],'identity':v['identity'],'action':'close'})!={'member':m,'boot':boots[m],'ready':True}:raise Refused('owner uncertain')
-   c.about=None
-   if by=='PERSON':give_up(c)
-  except BaseException:
-   if last is None:path.unlink();sync(c.root)
-   else:save(path,last)
-   raise
+ # Whatever can be known before is asked before: a reopening that is refused shuts nobody and is as if it had not been.
+ try:
+  save(path,v)
+  for m in MEMBERS:
+   c.about=m
+   if c.clients[m].call('/rearm-check',{'member':m,'boot':boots[m],'identity':v['identity'],'action':'close'})!={'member':m,'boot':boots[m],'ready':True}:raise Refused('owner uncertain')
+  c.about=None
+  if by=='PERSON':give_up(c)
+ except BaseException:
+  if last is None:path.unlink(missing_ok=True);sync(c.root)
+  else:save(path,last)
+  raise
  c.front.close()
  try:
   for m in MEMBERS:call(c,m,'close',v)
@@ -132,26 +133,21 @@ def run(c,by=None):
   # Preserve the existing next-run identity and observer due. No fake backup
   # completion or observer acknowledgment is produced by this transaction.
   # The due itself may have moved on meanwhile: that is no reason to shut five open owners.
-  if observer_binding(c,by)!=v['observer'] and by is None:raise Refused('observer changed during rearm')
-  old=copy.deepcopy(c.doc)
-  if by is None:
-   Archive(c.root).append({'identity':v['identity'],'phase':'RESOLVED','evidence':{'kind':'idle-rearm-original','original':old,'locked':locks,'verified':verified}})
-   c.update(boots=boots,rearm_identity=v['identity'])
-  else:
-   save(c.root/'run-before-rearm.json',old) # one of them, written over
-   if v['next_run']!=old['run']:put_aside(c.root,good=v['last_success'])
-   new={'schema':1,'run':v['next_run'],'phase':'OPEN','boots':boots,'receipts':{},'barrier':None,'seals':{},'rearm_identity':v['identity']}
-   if v['last_success']:new['last_success']=v['last_success']
-   c.counts={};c.save(new);c.catalog.proof=None;c.completion.published=None
+  observer_binding(c,by);old=copy.deepcopy(c.doc)
+  save(c.root/'run-before-rearm.json',old) # one of them, written over
+  if v['next_run']!=old['run']:put_aside(c.root,good=v['last_success'])
+  new={'schema':1,'run':v['next_run'],'phase':'OPEN','boots':boots,'receipts':{},'barrier':None,'seals':{},'number':v['number']}
+  if v['last_success']:new['last_success']=v['last_success']
+  c.counts={};c.save(new);c.catalog.proof=None;c.completion.published=None
   v=dict(v,phase='DONE');save(path,v)
   if by=='PERSON':settled(c.root)
   c.front.open();return v
  except BaseException as exc:
-  reached=v['phase'];c.front.close();v=dict(v,phase='UNKNOWN',broke={'member':c.about,'reason':getattr(exc,'owner_says',None)or word(exc)},fallback='remote-restore' if by is None else 'reopen');save(path,v)
+  reached=v['phase'];c.front.close();v=dict(v,phase='UNKNOWN',broke={'member':c.about,'reason':getattr(exc,'owner_says',None)or word(exc)},fallback='reopen');save(path,v)
   # Fail closed across direct per-owner fronts, too. No guessed stop/adoption.
   # Before the publications none of them is open: then only an owner that
   # failed is fenced, and a person can reopen without deploying all five.
-  for m in MEMBERS if by is None or reached=='VERIFIED' else ():
+  for m in MEMBERS if reached=='VERIFIED' else ():
    try:c.clients[m].call('/rearm-close',{'member':m,'boot':boots[m],'identity':v['identity']})
    except BaseException:pass
   raise
@@ -181,17 +177,3 @@ def begin(c,by):
   finally:
    with c.control_lock:c.normal_active=False
  c.repair_worker=threading.Thread(target=work,daemon=True);c.repair_worker.start()
-def control(c,path,b):
- if b!={'command':'rearm-idle'}:raise Refused('fixed rearm command')
- if path=='/repair-status':return load(c) if c.front.opened or c.normal_active or load(c)['phase']!='DONE' else {'shut':True} # an old success says nothing of now
- if path!='/repair':raise Refused('rearm route')
- with c.control_lock:
-  if c.normal_active or alive(c) or c.repair_worker and c.repair_worker.is_alive():raise Refused('coordinator busy')
-  if (c.root/'idle-rearm.json').exists():return load(c)
-  c.normal_active=True
-  def work():
-   try:run(c)
-   finally:
-    with c.control_lock:c.normal_active=False
-  c.repair_worker=threading.Thread(target=work,daemon=True);c.repair_worker.start()
- return {'phase':'STARTING'}

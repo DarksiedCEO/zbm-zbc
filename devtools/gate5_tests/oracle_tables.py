@@ -8,14 +8,17 @@ rows of export_rows.py, oracle_facts.py and the rehearsal do that. Form: see tab
 
 TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compliance', 'finance', 'seo']},
                     'THE_LINES': 'every line with ZBM_BACKUP in the log of that deployment, from its start on, the oldest '
-                                 'first, each copied whole, with the time that stands before it',
+                                 'first, each copied whole, with the time and zone that stand before it (all lines with a '
+                                 'time, or none)',
                     'ADMIN_COMMAND': '/opt/venv/bin/python -I -B /opt/zbm-maintenance/admin_launcher.py',
                     'REOPEN': 'one command opens all five again: in the container of the coordinator /opt/venv/bin/python -I '
                               '-B /opt/zbm-maintenance/admin_launcher.py repair reopen. Exit 0: all five are open. Otherwise '
                               'the line before says why: OWNER_FENCED_DEPLOY_IT_AGAIN_FIRST with a member: deploy that service '
-                              'once more, then the same command. comes_first with a command: a backup had broken off; contact '
-                              'the coordinator of this project before you give that one. Any other word: change nothing, '
-                              'contact the coordinator of this project',
+                              'once more, then the same command; so also for every other word that ends with '
+                              'DEPLOY_IT_AGAIN_FIRST. A word that ends with TRY_AGAIN_IN_A_FEW_MINUTES: wait, then the same '
+                              'command. comes_first with a command: a backup had broken off; contact the coordinator of this '
+                              'project before you give that one. Any other word: change nothing, contact the coordinator of '
+                              'this project',
                     'DIGEST': {'re': '"[A-Za-z_]*(?:sha256|[Dd]igest)"\\s*:\\s*"(?:sha256:)?[0-9a-f]{64}"', 'flags': 32},
                     'SEED_SHA256': 'bc6d371aa2703a231e03180b1c09907fc25a20dc09f44cdeb5a82f854df070f5',
                     'SEO_KILLED': {'set': ['ai_probe', 'audit', 'fetch', 'render']},
@@ -561,7 +564,8 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                              'deployment_created_at of that deployment, captured_at (when you '
                                                              'read it) and lines: every line with ZBM_BACKUP in the log of '
                                                              'that deployment, from its start on, the oldest first, each '
-                                                             'copied whole, with the time that stands before it']}],
+                                                             'copied whole, with the time and zone that stand before it (all '
+                                                             'lines with a time, or none)']}],
                                                  ['rollback',
                                                   'Stage BACKUP_LAUNCH_ENABLED=0 on ledger, press Deploy for it; stop '
                                                   'activation order. It serves again then, at its own address.'],
@@ -585,8 +589,8 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                              'legal with the deployment_id and deployment_created_at of that '
                                                              'deployment, captured_at (when you read it) and lines: every line '
                                                              'with ZBM_BACKUP in the log of that deployment, from its start '
-                                                             'on, the oldest first, each copied whole, with the time that '
-                                                             'stands before it']}],
+                                                             'on, the oldest first, each copied whole, with the time and zone '
+                                                             'that stand before it (all lines with a time, or none)']}],
                                                  ['rollback',
                                                   'Stage BACKUP_LAUNCH_ENABLED=0 on legal, press Deploy for it; stop '
                                                   'activation order. It ends by itself then, until routing and ledger-switch '
@@ -613,7 +617,8 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                              'deployment_created_at of that deployment, captured_at (when you '
                                                              'read it) and lines: every line with ZBM_BACKUP in the log of '
                                                              'that deployment, from its start on, the oldest first, each '
-                                                             'copied whole, with the time that stands before it']}],
+                                                             'copied whole, with the time and zone that stand before it (all '
+                                                             'lines with a time, or none)']}],
                                                  ['rollback',
                                                   'Stage BACKUP_LAUNCH_ENABLED=0 on compliance, press Deploy for it; stop '
                                                   'activation order. It ends by itself then, until routing and ledger-switch '
@@ -640,7 +645,8 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                              'deployment_created_at of that deployment, captured_at (when you '
                                                              'read it) and lines: every line with ZBM_BACKUP in the log of '
                                                              'that deployment, from its start on, the oldest first, each '
-                                                             'copied whole, with the time that stands before it']}],
+                                                             'copied whole, with the time and zone that stand before it (all '
+                                                             'lines with a time, or none)']}],
                                                  ['rollback',
                                                   'Stage BACKUP_LAUNCH_ENABLED=0 on finance, press Deploy for it; stop '
                                                   'activation order. It ends by itself then, until routing and ledger-switch '
@@ -665,8 +671,8 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                              'seo with the deployment_id and deployment_created_at of that '
                                                              'deployment, captured_at (when you read it) and lines: every line '
                                                              'with ZBM_BACKUP in the log of that deployment, from its start '
-                                                             'on, the oldest first, each copied whole, with the time that '
-                                                             'stands before it']}],
+                                                             'on, the oldest first, each copied whole, with the time and zone '
+                                                             'that stand before it (all lines with a time, or none)']}],
                                                  ['rollback',
                                                   'Stage BACKUP_LAUNCH_ENABLED=0 on seo, press Deploy for it; stop activation '
                                                   'order. It serves again then, at its own address.'],
@@ -676,9 +682,14 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                  ['actions',
                                                   {'tuple': ['Enable coordinator, then observer and alerts; deploy each after '
                                                              'this begin (round 20: the end state must show it). The first '
-                                                             'start of the coordinator opens all five owners: its log must end '
-                                                             'with phase OPEN, open true, reason OPENED or FOUND_OPEN, and the '
-                                                             'log of each owner with phase OPEN, fenced false',
+                                                             'start of the coordinator opens all five owners: its log must say '
+                                                             'phase OPEN, open true, reason OPENED or FOUND_OPEN, and the log '
+                                                             'of each owner must end with phase OPEN, fenced false. While the '
+                                                             'observer does not run yet, '
+                                                             'NO_BACKUP_CAN_BEGIN_CONTROL_OUTCOME_UNAVAILABLE comes after it: '
+                                                             'that is right then, deploy the observer; within a minute of its '
+                                                             'start the log of the coordinator ends with FOUND_OPEN, and only '
+                                                             'that closes the step',
                                                              'Two ways, and capacity asks for no redeploy after either (round '
                                                              '22): commit both once without deploying, then deploy the '
                                                              'coordinator, look at its log, then the observer with its alerts; '
@@ -697,10 +708,13 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                              '/opt/zbm-maintenance/admin_launcher.py repair reopen. Exit 0: '
                                                              'all five are open. Otherwise the line before says why: '
                                                              'OWNER_FENCED_DEPLOY_IT_AGAIN_FIRST with a member: deploy that '
-                                                             'service once more, then the same command. comes_first with a '
-                                                             'command: a backup had broken off; contact the coordinator of '
-                                                             'this project before you give that one. Any other word: change '
-                                                             'nothing, contact the coordinator of this project',
+                                                             'service once more, then the same command; so also for every '
+                                                             'other word that ends with DEPLOY_IT_AGAIN_FIRST. A word that '
+                                                             'ends with TRY_AGAIN_IN_A_FEW_MINUTES: wait, then the same '
+                                                             'command. comes_first with a command: a backup had broken off; '
+                                                             'contact the coordinator of this project before you give that '
+                                                             'one. Any other word: change nothing, contact the coordinator of '
+                                                             'this project',
                                                              'Then one authorized request through the coordinator: GET '
                                                              'http://coordinator.railway.internal:27001/seo/v1/status, sent '
                                                              'from the container of seo (the command stands in the checklist). '
@@ -718,20 +732,22 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                              'after some minutes: that begins nothing new. Still not ACCEPTED: '
                                                              'look at the mail provider, then take the next number (eight in '
                                                              'all). The next number also after the observer was deployed '
-                                                             'again: one that was accepted before writes no line any more. End '
-                                                             'that session too',
+                                                             'again: one that was accepted before writes no line any more. Any '
+                                                             'other mail of the observer than TEST: do what that mail says '
+                                                             'first, another test alert does not end it, and the close names '
+                                                             'it. End that session too',
                                                              'Close evidence: staged coordinator and observer; supervisor_logs '
                                                              'of coordinator, observer and the five owners, each with the '
                                                              'deployment_id and deployment_created_at of its newest '
                                                              'deployment, captured_at (when you read it) and lines: every line '
                                                              'with ZBM_BACKUP in the log of that deployment, from its start '
-                                                             'on, the oldest first, each copied whole, with the time that '
-                                                             'stands before it. Take the export first and read the log of the '
-                                                             'coordinator after it, last of all: only it says whether an owner '
-                                                             'was lost meanwhile. Then through_the_coordinator 200 and '
-                                                             'seo_capabilities_by_env as that request answered; '
-                                                             'alert_delivery_receipt_id: one of the provider_message_ids of '
-                                                             'the test alert']}],
+                                                             'on, the oldest first, each copied whole, with the time and zone '
+                                                             'that stand before it (all lines with a time, or none). Take the '
+                                                             'export first and read the log of the coordinator after it, last '
+                                                             'of all: only it says whether an owner was lost meanwhile. Then '
+                                                             'through_the_coordinator 200 and seo_capabilities_by_env as that '
+                                                             'request answered; alert_delivery_receipt_id: one of the '
+                                                             'provider_message_ids of the test alert']}],
                                                  ['rollback',
                                                   'Stage observer alerts and coordinator launch off, then press Deploy for '
                                                   'that. From then on no caller reaches the five: the coordinator is their '
@@ -776,15 +792,15 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                              'Nothing is due yet, so the trigger ends at once, also when the '
                                                              'business is shut. If the coordinator or the observer does not '
                                                              'answer, it asks again for up to ten minutes and only then ends '
-                                                             'with an error (exit 2). So take the export 13 minutes after that '
-                                                             'deployment was made, not before: the close compares the two '
-                                                             'times. Railway starts it again only by its cron (restart policy '
-                                                             'NEVER). If it ended with an error, look at the logs of '
-                                                             'coordinator and observer: what refused to start or is gone is '
-                                                             'put right first, then Redeploy backup-trigger. If its log says '
-                                                             'BACKUP_TRIGGER_DUE_IS_BLOCKED (exit 3), a due has come already, '
-                                                             'or a clock is wrong by a day: change nothing, contact the '
-                                                             'coordinator of this project',
+                                                             'with an error (exit 2, or 3 with the reason). So take the export '
+                                                             '13 minutes after that deployment was made, not before: the close '
+                                                             'compares the two times. Railway starts it again only by its cron '
+                                                             '(restart policy NEVER). If it ended with an error, look at the '
+                                                             'logs of coordinator and observer: what refused to start or is '
+                                                             'gone is put right first, then Redeploy backup-trigger. If its '
+                                                             'log says BACKUP_TRIGGER_DUE_IS_BLOCKED with a word (exit 3), no '
+                                                             'backup can begin, and the word says why: change nothing, contact '
+                                                             'the coordinator of this project',
                                                              'That the business is open is said by the coordinator alone: open '
                                                              'its log when the 13 minutes are over and the export is taken. '
                                                              'Its last line must say phase OPEN, open true, reason OPENED or '
@@ -792,16 +808,20 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                              'deployment_id, deployment_created_at, captured_at (when you read '
                                                              'it) and lines: every line with ZBM_BACKUP in the log of that '
                                                              'deployment, from its start on, the oldest first, each copied '
-                                                             'whole, with the time that stands before it. If it says anything '
-                                                             'else, one command opens all five again: in the container of the '
-                                                             'coordinator /opt/venv/bin/python -I -B '
+                                                             'whole, with the time and zone that stand before it (all lines '
+                                                             'with a time, or none). If it says anything else, one command '
+                                                             'opens all five again: in the container of the coordinator '
+                                                             '/opt/venv/bin/python -I -B '
                                                              '/opt/zbm-maintenance/admin_launcher.py repair reopen. Exit 0: '
                                                              'all five are open. Otherwise the line before says why: '
                                                              'OWNER_FENCED_DEPLOY_IT_AGAIN_FIRST with a member: deploy that '
-                                                             'service once more, then the same command. comes_first with a '
-                                                             'command: a backup had broken off; contact the coordinator of '
-                                                             'this project before you give that one. Any other word: change '
-                                                             'nothing, contact the coordinator of this project']}],
+                                                             'service once more, then the same command; so also for every '
+                                                             'other word that ends with DEPLOY_IT_AGAIN_FIRST. A word that '
+                                                             'ends with TRY_AGAIN_IN_A_FEW_MINUTES: wait, then the same '
+                                                             'command. comes_first with a command: a backup had broken off; '
+                                                             'contact the coordinator of this project before you give that '
+                                                             'one. Any other word: change nothing, contact the coordinator of '
+                                                             'this project']}],
                                                  ['rollback',
                                                   'Stage the trigger cron cleared and BACKUP_LAUNCH_ENABLED=0 on '
                                                   'backup-trigger, then press Deploy for that: without it the running trigger '
@@ -1318,7 +1338,8 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                                 'deployment_created_at of that deployment, captured_at (when '
                                                                 'you read it) and lines: every line with ZBM_BACKUP in the log '
                                                                 'of that deployment, from its start on, the oldest first, each '
-                                                                'copied whole, with the time that stands before it']}],
+                                                                'copied whole, with the time and zone that stand before it '
+                                                                '(all lines with a time, or none)']}],
                                                     ['rollback',
                                                      'Stage BACKUP_LAUNCH_ENABLED=0 on ledger, press Deploy for it; stop '
                                                      'activation order. It serves again then, at its own address.'],
@@ -1345,7 +1366,8 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                                 'deployment_created_at of that deployment, captured_at (when '
                                                                 'you read it) and lines: every line with ZBM_BACKUP in the log '
                                                                 'of that deployment, from its start on, the oldest first, each '
-                                                                'copied whole, with the time that stands before it']}],
+                                                                'copied whole, with the time and zone that stand before it '
+                                                                '(all lines with a time, or none)']}],
                                                     ['rollback',
                                                      'Stage BACKUP_LAUNCH_ENABLED=0 on legal, press Deploy for it; stop '
                                                      'activation order. It ends by itself then, until routing and '
@@ -1374,7 +1396,8 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                                 'deployment_created_at of that deployment, captured_at (when '
                                                                 'you read it) and lines: every line with ZBM_BACKUP in the log '
                                                                 'of that deployment, from its start on, the oldest first, each '
-                                                                'copied whole, with the time that stands before it']}],
+                                                                'copied whole, with the time and zone that stand before it '
+                                                                '(all lines with a time, or none)']}],
                                                     ['rollback',
                                                      'Stage BACKUP_LAUNCH_ENABLED=0 on compliance, press Deploy for it; stop '
                                                      'activation order. It ends by itself then, until routing and '
@@ -1403,7 +1426,8 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                                 'deployment_created_at of that deployment, captured_at (when '
                                                                 'you read it) and lines: every line with ZBM_BACKUP in the log '
                                                                 'of that deployment, from its start on, the oldest first, each '
-                                                                'copied whole, with the time that stands before it']}],
+                                                                'copied whole, with the time and zone that stand before it '
+                                                                '(all lines with a time, or none)']}],
                                                     ['rollback',
                                                      'Stage BACKUP_LAUNCH_ENABLED=0 on finance, press Deploy for it; stop '
                                                      'activation order. It ends by itself then, until routing and '
@@ -1432,7 +1456,8 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                                 'deployment_created_at of that deployment, captured_at (when '
                                                                 'you read it) and lines: every line with ZBM_BACKUP in the log '
                                                                 'of that deployment, from its start on, the oldest first, each '
-                                                                'copied whole, with the time that stands before it']}],
+                                                                'copied whole, with the time and zone that stand before it '
+                                                                '(all lines with a time, or none)']}],
                                                     ['rollback',
                                                      'Stage BACKUP_LAUNCH_ENABLED=0 on seo, press Deploy for it; stop '
                                                      'activation order. It serves again then, at its own address.'],
@@ -1444,9 +1469,13 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                      {'tuple': ['Enable coordinator, then observer and alerts; deploy each '
                                                                 'after this begin (round 20: the end state must show it). The '
                                                                 'first start of the coordinator opens all five owners: its log '
-                                                                'must end with phase OPEN, open true, reason OPENED or '
-                                                                'FOUND_OPEN, and the log of each owner with phase OPEN, fenced '
-                                                                'false',
+                                                                'must say phase OPEN, open true, reason OPENED or FOUND_OPEN, '
+                                                                'and the log of each owner must end with phase OPEN, fenced '
+                                                                'false. While the observer does not run yet, '
+                                                                'NO_BACKUP_CAN_BEGIN_CONTROL_OUTCOME_UNAVAILABLE comes after '
+                                                                'it: that is right then, deploy the observer; within a minute '
+                                                                'of its start the log of the coordinator ends with FOUND_OPEN, '
+                                                                'and only that closes the step',
                                                                 'Two ways, and capacity asks for no redeploy after either '
                                                                 '(round 22): commit both once without deploying, then deploy '
                                                                 'the coordinator, look at its log, then the observer with its '
@@ -1465,10 +1494,13 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                                 '/opt/zbm-maintenance/admin_launcher.py repair reopen. Exit 0: '
                                                                 'all five are open. Otherwise the line before says why: '
                                                                 'OWNER_FENCED_DEPLOY_IT_AGAIN_FIRST with a member: deploy that '
-                                                                'service once more, then the same command. comes_first with a '
-                                                                'command: a backup had broken off; contact the coordinator of '
-                                                                'this project before you give that one. Any other word: change '
-                                                                'nothing, contact the coordinator of this project',
+                                                                'service once more, then the same command; so also for every '
+                                                                'other word that ends with DEPLOY_IT_AGAIN_FIRST. A word that '
+                                                                'ends with TRY_AGAIN_IN_A_FEW_MINUTES: wait, then the same '
+                                                                'command. comes_first with a command: a backup had broken off; '
+                                                                'contact the coordinator of this project before you give that '
+                                                                'one. Any other word: change nothing, contact the coordinator '
+                                                                'of this project',
                                                                 'Then one authorized request through the coordinator: GET '
                                                                 'http://coordinator.railway.internal:27001/seo/v1/status, sent '
                                                                 'from the container of seo (the command stands in the '
@@ -1488,19 +1520,22 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                                 'Still not ACCEPTED: look at the mail provider, then take the '
                                                                 'next number (eight in all). The next number also after the '
                                                                 'observer was deployed again: one that was accepted before '
-                                                                'writes no line any more. End that session too',
+                                                                'writes no line any more. Any other mail of the observer than '
+                                                                'TEST: do what that mail says first, another test alert does '
+                                                                'not end it, and the close names it. End that session too',
                                                                 'Close evidence: staged coordinator and observer; '
                                                                 'supervisor_logs of coordinator, observer and the five owners, '
                                                                 'each with the deployment_id and deployment_created_at of its '
                                                                 'newest deployment, captured_at (when you read it) and lines: '
                                                                 'every line with ZBM_BACKUP in the log of that deployment, '
                                                                 'from its start on, the oldest first, each copied whole, with '
-                                                                'the time that stands before it. Take the export first and '
-                                                                'read the log of the coordinator after it, last of all: only '
-                                                                'it says whether an owner was lost meanwhile. Then '
-                                                                'through_the_coordinator 200 and seo_capabilities_by_env as '
-                                                                'that request answered; alert_delivery_receipt_id: one of the '
-                                                                'provider_message_ids of the test alert']}],
+                                                                'the time and zone that stand before it (all lines with a '
+                                                                'time, or none). Take the export first and read the log of the '
+                                                                'coordinator after it, last of all: only it says whether an '
+                                                                'owner was lost meanwhile. Then through_the_coordinator 200 '
+                                                                'and seo_capabilities_by_env as that request answered; '
+                                                                'alert_delivery_receipt_id: one of the provider_message_ids of '
+                                                                'the test alert']}],
                                                     ['rollback',
                                                      'Stage observer alerts and coordinator launch off, then press Deploy for '
                                                      'that. From then on no caller reaches the five: the coordinator is their '
@@ -1549,15 +1584,16 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                                 'Nothing is due yet, so the trigger ends at once, also when '
                                                                 'the business is shut. If the coordinator or the observer does '
                                                                 'not answer, it asks again for up to ten minutes and only then '
-                                                                'ends with an error (exit 2). So take the export 13 minutes '
-                                                                'after that deployment was made, not before: the close '
-                                                                'compares the two times. Railway starts it again only by its '
-                                                                'cron (restart policy NEVER). If it ended with an error, look '
-                                                                'at the logs of coordinator and observer: what refused to '
-                                                                'start or is gone is put right first, then Redeploy '
-                                                                'backup-trigger. If its log says BACKUP_TRIGGER_DUE_IS_BLOCKED '
-                                                                '(exit 3), a due has come already, or a clock is wrong by a '
-                                                                'day: change nothing, contact the coordinator of this project',
+                                                                'ends with an error (exit 2, or 3 with the reason). So take '
+                                                                'the export 13 minutes after that deployment was made, not '
+                                                                'before: the close compares the two times. Railway starts it '
+                                                                'again only by its cron (restart policy NEVER). If it ended '
+                                                                'with an error, look at the logs of coordinator and observer: '
+                                                                'what refused to start or is gone is put right first, then '
+                                                                'Redeploy backup-trigger. If its log says '
+                                                                'BACKUP_TRIGGER_DUE_IS_BLOCKED with a word (exit 3), no backup '
+                                                                'can begin, and the word says why: change nothing, contact the '
+                                                                'coordinator of this project',
                                                                 'That the business is open is said by the coordinator alone: '
                                                                 'open its log when the 13 minutes are over and the export is '
                                                                 'taken. Its last line must say phase OPEN, open true, reason '
@@ -1565,17 +1601,20 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                                 'coordinator, with deployment_id, deployment_created_at, '
                                                                 'captured_at (when you read it) and lines: every line with '
                                                                 'ZBM_BACKUP in the log of that deployment, from its start on, '
-                                                                'the oldest first, each copied whole, with the time that '
-                                                                'stands before it. If it says anything else, one command opens '
-                                                                'all five again: in the container of the coordinator '
-                                                                '/opt/venv/bin/python -I -B '
+                                                                'the oldest first, each copied whole, with the time and zone '
+                                                                'that stand before it (all lines with a time, or none). If it '
+                                                                'says anything else, one command opens all five again: in the '
+                                                                'container of the coordinator /opt/venv/bin/python -I -B '
                                                                 '/opt/zbm-maintenance/admin_launcher.py repair reopen. Exit 0: '
                                                                 'all five are open. Otherwise the line before says why: '
                                                                 'OWNER_FENCED_DEPLOY_IT_AGAIN_FIRST with a member: deploy that '
-                                                                'service once more, then the same command. comes_first with a '
-                                                                'command: a backup had broken off; contact the coordinator of '
-                                                                'this project before you give that one. Any other word: change '
-                                                                'nothing, contact the coordinator of this project']}],
+                                                                'service once more, then the same command; so also for every '
+                                                                'other word that ends with DEPLOY_IT_AGAIN_FIRST. A word that '
+                                                                'ends with TRY_AGAIN_IN_A_FEW_MINUTES: wait, then the same '
+                                                                'command. comes_first with a command: a backup had broken off; '
+                                                                'contact the coordinator of this project before you give that '
+                                                                'one. Any other word: change nothing, contact the coordinator '
+                                                                'of this project']}],
                                                     ['rollback',
                                                      'Stage the trigger cron cleared and BACKUP_LAUNCH_ENABLED=0 on '
                                                      'backup-trigger, then press Deploy for that: without it the running '
@@ -1852,14 +1891,55 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                             ['observer',
                                              {'tuple': [{'set': ['expected_due', 'reason', 'who']}, {'set': ['reason', 'who']},
                                                         {'set': ['event', 'primary', 'provider_message_ids', 'reason',
-                                                                 'secondary', 'who']}]}]]},
+                                                                 'secondary', 'who']},
+                                                        {'set': ['event', 'level', 'reason', 'who']},
+                                                        {'set': ['event', 'reason', 'who']}]}]]},
                     'LOG_REFUSED': {'set': ['member', 'phase', 'reason', 'who']},
                     'BOOT': {'re': '[0-9a-f]{32}', 'flags': 32},
                     'TEST_EVENT': {'re': 'test-[0-9]{4}', 'flags': 32},
+                    'LOG_TIME': {'re': '([0-9]{4}-[0-9]{2}-[0-9]{2})[T ]([0-9]{2}:[0-9]{2}:[0-9]{2})(?:[.,]([0-9]{1,9}))? '
+                                       '?(Z|[+-][0-9]{2}:?[0-9]{2})?',
+                                 'flags': 32},
                     'SHUT_AND_NEW': {'tuple': ['NEW']},
                     'OWNER_OPEN_WORDS': {'tuple': ['PUBLISH', 'EARLIER_RUN', 'EARLIER_RUN_LEFT_IN_ORDER']},
                     'COORDINATOR_OPEN_WORDS': {'tuple': ['OPENED', 'FOUND_OPEN']},
                     'OBSERVER_LAST_WORDS': {'tuple': ['ALERT', 'ALERTS_GO_ON']},
+                    'TROUBLES': {'dict': [['APPLICATION_SAYS_ITS_STORE_IS_DAMAGED',
+                                           {'tuple': ['DAMAGED',
+                                                      'deploy that service again, then repair reopen: for that check all five '
+                                                      'are shut, and stay shut if the damage is real. If the business is in '
+                                                      'use, ask the coordinator of this project first']}],
+                                          ['APPLICATION_DOES_NOT_ANSWER',
+                                           {'tuple': ['NO_ANSWER',
+                                                      'deploy that service again. If it does not open by itself within a '
+                                                      'minute: repair reopen']}],
+                                          ['STORAGE_NOT_MEASURED',
+                                           {'tuple': ['STORAGE', 'look at the log of that service, and deploy it again']}],
+                                          ['STORAGE',
+                                           {'tuple': ['STORAGE',
+                                                      'no client before the storage release. Contact the coordinator of this '
+                                                      'project: the mail says how full it is']}],
+                                          ['START',
+                                           {'tuple': ['START AT RISK',
+                                                      'deploy only what cannot wait. Contact the coordinator of this project: '
+                                                      'the mail says how full it is']}],
+                                          ['SHUT', {'tuple': ['LOCKED', 'the command that stands in the mail']}],
+                                          ['NOT_SETTLED',
+                                           {'tuple': ['NOT_SETTLED',
+                                                      'look at the log of the coordinator, and deploy it again']}],
+                                          ['NOT_HEARD',
+                                           {'tuple': ['NOT_HEARD', 'look at the log of the coordinator, and deploy it again']}],
+                                          ['BLOCKED',
+                                           {'tuple': ['NO_BACKUP_POSSIBLE',
+                                                      'what the mail says: it names the reason and one command. The business '
+                                                      'is open, only the next backup cannot begin']}],
+                                          ['NO_BACKUP',
+                                           {'tuple': ['BACKUP_FAILED', 'contact the coordinator of this project']}],
+                                          ['ARCHIVE_FULL',
+                                           {'tuple': ['ARCHIVE_FULL', 'contact the coordinator of this project']}],
+                                          ['RECOVERY_LOCKED',
+                                           {'tuple': ['LOCKED', 'contact the coordinator of this project']}]]},
+                    'FILLS_UP': {'tuple': ['STORAGE', 'START']},
                     'STAGED_EXTRA': {'dict': [['closed-configuration',
                                                {'set': ['backup_first_due_utc_seconds', 'converged_export',
                                                         'converged_values']}],
@@ -2128,9 +2208,11 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                      'opens all five again: in the container of the coordinator /opt/venv/bin/python -I -B '
                                      '/opt/zbm-maintenance/admin_launcher.py repair reopen. Exit 0: all five are open. '
                                      'Otherwise the line before says why: OWNER_FENCED_DEPLOY_IT_AGAIN_FIRST with a member: '
-                                     'deploy that service once more, then the same command. comes_first with a command: a '
-                                     'backup had broken off; contact the coordinator of this project before you give that one. '
-                                     'Any other word: change nothing, contact the coordinator of this project',
+                                     'deploy that service once more, then the same command; so also for every other word that '
+                                     'ends with DEPLOY_IT_AGAIN_FIRST. A word that ends with TRY_AGAIN_IN_A_FEW_MINUTES: wait, '
+                                     'then the same command. comes_first with a command: a backup had broken off; contact the '
+                                     'coordinator of this project before you give that one. Any other word: change nothing, '
+                                     'contact the coordinator of this project',
                     'DEPLOY_AGAIN': {'tuple': ['DEPLOYMENT_NOT_AFTER_THE_COMMIT:', 'DEPLOYMENT_NOT_AFTER_BEGIN:',
                                                'NOT_DEPLOYED_SINCE:', 'NOT_DEPLOYED:', 'DEPLOYMENT_GONE:', 'READBACK_REPLAYED:',
                                                'DEPLOYMENT_NOT_THE_ONE_SEEN_LAST:', 'DEPLOYMENT_OLDER_THAN_THE_ONE_SEEN_LAST:',
@@ -2199,7 +2281,6 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                       'the old one for the others',
                     'FIRST_DUE_MARGIN': {'seconds': 3600.0},
                     'FIRST_DUE_STEPS': {'tuple': ['control-activation', 'schedule-activation']},
-                    'TRIGGER_LOOKS_AHEAD': {'seconds': 86400.0},
                     'STEP_OF_KIND': {'dict': [['baseline', 'baseline'], ['adopt', 'new-resources'], ['converge', None],
                                               ['inventory', None], ['decisions', 'decisions'],
                                               ['writer_state', 'secret-provision'], ['images_before', None],
@@ -2537,10 +2618,12 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                             '/opt/zbm-maintenance/admin_launcher.py repair reopen. Exit 0: all '
                                                             'five are open. Otherwise the line before says why: '
                                                             'OWNER_FENCED_DEPLOY_IT_AGAIN_FIRST with a member: deploy that '
-                                                            'service once more, then the same command. comes_first with a '
-                                                            'command: a backup had broken off; contact the coordinator of this '
-                                                            'project before you give that one. Any other word: change nothing, '
-                                                            'contact the coordinator of this project. '
+                                                            'service once more, then the same command; so also for every other '
+                                                            'word that ends with DEPLOY_IT_AGAIN_FIRST. A word that ends with '
+                                                            'TRY_AGAIN_IN_A_FEW_MINUTES: wait, then the same command. '
+                                                            'comes_first with a command: a backup had broken off; contact the '
+                                                            'coordinator of this project before you give that one. Any other '
+                                                            'word: change nothing, contact the coordinator of this project. '
                                                             'docs/runbooks/cold-backup.md has the whole way. Folders named '
                                                             'leftovers and given-up in a control folder: delete nothing. After '
                                                             'the good backup you keep a copy of /volume/control/last-good.json '
@@ -2563,10 +2646,13 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                             '/opt/venv/bin/python -I -B /opt/zbm-maintenance/admin_launcher.py '
                                                             'repair reopen. Exit 0: all five are open. Otherwise the line '
                                                             'before says why: OWNER_FENCED_DEPLOY_IT_AGAIN_FIRST with a '
-                                                            'member: deploy that service once more, then the same command. '
-                                                            'comes_first with a command: a backup had broken off; contact the '
-                                                            'coordinator of this project before you give that one. Any other '
-                                                            'word: change nothing, contact the coordinator of this project']}],
+                                                            'member: deploy that service once more, then the same command; so '
+                                                            'also for every other word that ends with DEPLOY_IT_AGAIN_FIRST. A '
+                                                            'word that ends with TRY_AGAIN_IN_A_FEW_MINUTES: wait, then the '
+                                                            'same command. comes_first with a command: a backup had broken '
+                                                            'off; contact the coordinator of this project before you give that '
+                                                            'one. Any other word: change nothing, contact the coordinator of '
+                                                            'this project']}],
                                                 ['admission', {'tuple': [{'tuple': []}, '']}]]},
                     'STARTS_ONLY_ONCE': 'this step can be begun only once for this project, in this run or any other. Once it '
                                         'is begun, nothing gives a second start: not a new run, not `stop`, not a FAIL. If it '

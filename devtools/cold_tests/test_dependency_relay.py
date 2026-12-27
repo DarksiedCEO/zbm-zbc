@@ -100,8 +100,8 @@ def target(app_port,member='ledger',boot=None,bound=True,allowed=True,clock=time
   s=Quick(('127.0.0.1',0),h,n);made.append((address[1],n,s));return s
  with mock.patch.object(our,'BoundedServer',server):our.install_dependency_relay(owner)
  a=owner.relay;a.clock=clock;packaged=a.forward;result=SimpleNamespace(owner=owner,relay=a,app=app_port)
- def loop(host,port,*rest):
-  assert (host,port)==('127.0.0.1',27000);return REAL(host,result.app,*rest,timeout=timeout)
+ def loop(host,port,*rest,limit=dr.MAX_BODY):
+  assert (host,port)==('127.0.0.1',27000);return REAL(host,result.app,*rest,limit=limit,timeout=timeout)
  def forward(*call):
   with EXCHANGE(loop):return packaged(*call)
  a.forward=forward;owner.relay_mode='NORMAL' if allowed else 'CLOSED'
@@ -116,10 +116,10 @@ class Source:
   self.owner=SimpleNamespace(token=ROOT,member=member,relay=self.relay,fenced=False,journal=SimpleNamespace(recovered=False),relay_mode='NORMAL')
   self.port,self.timeout,self.wire=port,timeout,None;self.local=our.local_callback(self.owner,to)
  def call(self,call=WRITE):
-  def exchange(host,port,path,body,hs):
+  def exchange(host,port,path,body,hs,limit=dr.MAX_BODY):
    assert host.endswith('.railway.internal') and port==27003
    self.wire=(dr.decode(bytes.fromhex(hs['X-Context'])),body,hs['X-MAC'])
-   return REAL('127.0.0.1',self.port,path,body,hs,timeout=self.timeout)
+   return REAL("127.0.0.1",self.port,path,body,hs,limit=limit,timeout=self.timeout)
   with EXCHANGE(exchange):
    try:return ('ANSWER',self.local(*call)[0])
    except dr.NotTaken:return ('NOT_TAKEN',None)
@@ -331,6 +331,22 @@ class AtOnce(Base):
   app=self.app(after=lambda s:s.shutdown(socket.SHUT_RDWR));t=self.target(app.port);s=Source(t.port);s.relay.__class__=t.relay.__class__=Watched
   self.assertEqual(s.call()[0],'LOST');self.assertEqual(marks,[('ledger',0,1),('finance',1,0)])
 
+class TheWholeLedger(Base):
+ def test_only_this_read_may_be_large(self):
+  """R33-NEM-1: every application reads the whole Ledger at its start."""
+  for call,size,want in ((READ,5_000_000,'ANSWER'),(READ,dr.MAX_LEDGER,'ANSWER'),(READ,dr.MAX_LEDGER+1,'LOST'),(('GET','/ledger/verify',{},b''),dr.MAX_BODY+1,'LOST'),(WRITE,dr.MAX_BODY+1,'LOST'),(('GET','/ledger/verify',{},b''),dr.MAX_BODY,'ANSWER')):
+   with self.subTest(call=call[:2],size=size):
+    app=self.app(body=b'x'*size);t=self.target(app.port,timeout=20);s=Source(t.port,timeout=20)
+    self.assertEqual(s.call(call)[0],want)
+    if call[0]=='GET':self.assertFalse(s.relay.unknown or t.relay.unknown) # a read leaves no doubt, however it ends
+ def test_the_application_gets_it_over_its_own_port(self):
+  import http.client
+  body=b'z'*20_000_000;app=self.app(body=body);t=self.target(app.port,timeout=20);s=Source(t.port,timeout=20)
+  server=dr.BoundedServer(('127.0.0.1',0),dr.handler(lambda m,p,h,b:self.passed(s,m,p,b)));threading.Thread(target=server.serve_forever,daemon=True).start();self.addCleanup(lambda:(server.shutdown(),server.server_close()))
+  c=http.client.HTTPConnection('127.0.0.1',server.server_port,timeout=20);c.request('GET','/ledger/entries');time.sleep(3) # it reads slowly: longer than the two seconds of a small answer
+  self.assertEqual(c.getresponse().read(),body);c.close()
+ def passed(self,s,m,p,b):
+  with EXCHANGE(lambda host,port,path,body,hs,limit:REAL('127.0.0.1',s.port,path,body,hs,limit=limit,timeout=20)):return s.local(m,p,{},b)
 def main():
  role,port=sys.argv[1],int(sys.argv[2]);our.http_exchange=routed
  if role=='target':

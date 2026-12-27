@@ -142,10 +142,15 @@ class ItStaysShut(Base):
             c = self.make(doc=part2.WhoMayBeTaken().run_doc(**change))
             w = self.watch(c)
             (self.d / "self-open.json").unlink(missing_ok=True)
+            c.take_back = lambda c=c: (_ for _ in ()).throw(Refused("control outcome unavailable"))
             self.assertEqual((set(self.looks(w)), self.begun, len(c.mails)), ({"STAYS_SHUT_RUN_NOT_IDLE"}, [], 1), change)  # seo is shut, and that is told
-            c.states["seo"].update(boot=part2.BOOT, phase="OPEN")
-            began_nothing, c.take_back = bool(set(change) & {"schedule", "trigger_failure"}), lambda: None
-            self.assertEqual((set(self.looks(w)), self.begun, len(c.mails)), ({"BOOKING_TAKEN_BACK" if began_nothing else "RUN_NOT_IDLE"}, [], 1), change)  # open all the same
+            c.states["seo"].update(boot=part2.BOOT, phase="OPEN", child_pid=7)
+            said = set(self.looks(w))
+            if change == {"repair_rpc": {}}:
+                self.assertEqual(said, {"FINE"})  # it hinders no backup
+            else:
+                self.assertEqual({x[:20] for x in said}, {"NO_BACKUP_CAN_BEGIN_"}, change)  # open all the same, and not fine
+            self.assertEqual(self.begun, [])
         c = self.make()
         w = self.watch(c)
         for change in ({"normal_active": True}, {"repair_worker": NS(is_alive=lambda: True)}, {"scheduled_worker": NS(is_alive=lambda: True)}):

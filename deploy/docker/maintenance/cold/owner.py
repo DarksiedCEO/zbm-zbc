@@ -8,6 +8,7 @@ from clean_receipt import python_receipt,ledger_receipt
 from cold_front import Front
 from cold_capture import source_inventory,stored
 from application_watch import Watch,Nobody
+from backup_room import READY,CHECK
 from supervisor_log import say,word
 from child_log import ChildLog,prune
 import gate3_restic as engine
@@ -29,7 +30,7 @@ def validate_config(config):
  if not isinstance(config['transport_credentials'],dict) or set(config['transport_credentials'])!={'key_id','key'} or any(not isinstance(x,str) or not 1<=len(x)<=4096 or '\x00' in x for x in config['transport_credentials'].values()):raise Refused('transport credential shape')
  return config
 class Owner:
- _phase=None;_fenced=False;why='UNEXPECTED';leaving=False;application=Nobody()
+ _phase=None;_fenced=False;why='UNEXPECTED';leaving=False;application=Nobody();took={}
  @property
  def phase(self):return self._phase
  @phase.setter
@@ -67,7 +68,7 @@ class Owner:
   self.runtime=Path('/run/cold');self.runtime.mkdir(mode=0o777,exist_ok=True);self.runtime.chmod(0o777)
   if config['runtime_inputs']:raise Refused('packaged owner requires pre-materialized application secrets')
   self.scheduler_control=None
-  self.application=Watch(self)
+  self.application=Watch(self);self.took={}
   self._phase='RECOVERY_REQUIRED' if self.journal.recovered else 'CLOSED'
   self.front=Front({self.member:27000},bind='::',port=27001,alive=b'{"supervisor":"alive","open":false}')
   from owner_repair import OwnerRepairs
@@ -83,8 +84,8 @@ class Owner:
  def left_in_order(self):
   from left_in_order import found
   return found(self)
- def req(self,path,headers=None):
-  c=http.client.HTTPConnection('127.0.0.1',27000,timeout=3)
+ def req(self,path,headers=None,timeout=3):
+  c=http.client.HTTPConnection('127.0.0.1',27000,timeout=timeout)
   try:c.request('GET',path,headers=headers or {});r=c.getresponse();data=r.read(1048577);assert len(data)<=1048576;return r.status,decode(data)
   finally:c.close()
  def headers(self):
@@ -98,7 +99,7 @@ class Owner:
    except (KeyError,ValueError,TypeError):raise Refused('member service token missing') from None
   return h
  def ready(self):
-  end=time.monotonic()+35
+  end=time.monotonic()+READY
   while self.child.poll()is None and time.monotonic()<end:
    try:healthy=self.req('/health')[0]==200
    except Exception:healthy=False
@@ -147,7 +148,7 @@ class Owner:
    raise
   finally:
    if child_fd is not None:child_fd.close()
-  self.ready()
+  began=time.monotonic();self.ready();self.took['start']=time.monotonic()-began
   from native_privilege import owned_status
   privileges=owned_status(self.child)
   self.application.start()
@@ -178,6 +179,11 @@ class Owner:
    time.sleep(.05)
   self.phase='STOPPED_LOCKED';self.clean=proof;self.stopped_inventory=stored(self.source,self.member)
   return {'pid':pid,'native':proof,'source_sha256':hashlib.sha256(canonical(self.stopped_inventory)).hexdigest(),'guard':self.guard_identity()}
+ def pause(self):
+  """Compliance's own timetable begins nothing more; a run that is under way gets 20 s."""
+  if self.scheduler_control is None:return
+  try:self.scheduler_control.command('pause')
+  except RuntimeError:raise Refused('scheduled work did not end; deploy it again first') from None
  def release_guard(self):
   """Closed and forgotten in one step for everybody who asks: view() holds the same lock. Without it a status question in between was refused, and the coordinator left all five shut."""
   with self.mutex:
@@ -185,8 +191,7 @@ class Owner:
    if fd is not None:os.close(fd)
  def stop_for_good(self):
   """The application ends with its clean receipt and the store's lock is given back; raises if one of both is missing."""
-  self.front.close();self.relay_mode='DRAIN'
-  if self.scheduler_control is not None:self.scheduler_control.command('pause')
+  self.front.close();self.relay_mode='DRAIN';self.pause()
   self.why='STOP';self.phase='CLOSED';result=self.stop();self.release_guard();return result
  def guard_identity(self):
   if self.guard is None or self.child is not None:raise Refused('no stopped guard')
@@ -239,7 +244,7 @@ class Owner:
     preflight(self.layout.backup,{'member':self.member,'set_id':run,'files':source_inventory(self.source,self.member)})
    if self.phase not in ('OPEN','READY_CLOSED','VERIFIED_CLOSED'):raise Refused('close state')
    self.front.close();self.relay_mode='DRAIN'
-   if self.scheduler_control is not None:self.scheduler_control.command('pause')
+   self.pause()
    self.phase='CLOSED';return {'public':'CLOSED','inflight':0}
   if action=='stop':return self.stop()
   if action=='seal':return self.seal(run)
@@ -249,24 +254,25 @@ class Owner:
    if engine.inventory(self.backup/'sealed')!=self.sealed['repository_files'] or (self.backup/'stage').exists():raise Refused('sealed state changed')
    self.release_guard();return self.start()
   if action=='verify':
-   h=self.headers();self.ready()
-   if self.member=='ledger':code,v=self.req('/ledger/verify',h);ok=code==200 and v.get('valid')is True
+   h=self.headers();self.ready();began=time.monotonic()
+   if self.member=='ledger':code,v=self.req('/ledger/verify',h,CHECK);ok=code==200 and v.get('valid')is True
    elif self.member=='compliance':v=self.current_readiness();ok=v['integrity_ok']is True and v['ledger_valid']is True
    else:
-    code,v=self.req({'finance':'/fin/v1/integrity','legal':'/legal/v1/integrity','seo':'/seo/v1/audit/integrity'}[self.member],h)
+    code,v=self.req({'finance':'/fin/v1/integrity','legal':'/legal/v1/integrity','seo':'/seo/v1/audit/integrity'}[self.member],h,CHECK) # it reads the whole Ledger: that grows with the business
     ok=code==200 and (v.get('status')=='green' if self.member!='seo' else v['integrity']['ok']is True and v['ledger_valid']is True)
    if not ok:raise Refused('actual integrity refusal')
+   self.took['check']=time.monotonic()-began
    self.phase='VERIFIED_CLOSED';return {'pid':self.child.pid,'integrity':v,'public':'CLOSED'}
   raise Refused('unsupported action')
  def view(self,operation=None):
   if self.relay.unknown and not self.fenced:self.why='DEPENDENCY_CALL_IN_DOUBT';self.fenced=True
   child=self.child # one look: a stop sets it to None meanwhile
-  if child is not None and child.poll() is not None and self.phase in ('READY_CLOSED','VERIFIED_CLOSED','OPEN','OPEN_REPAIRED'):
+  if child is not None and child.poll() is not None and self.phase in ('READY_CLOSED','VERIFIED_CLOSED','OPEN'):
    self.why='CHILD_ENDED';self.fenced=True;self.phase='UNKNOWN'
    with self.front.cv:self.front.opened=False
   if self.guard is not None:self.guard_identity()
   resources={n:(Path('/sys/fs/cgroup')/n).read_text() for n in ('memory.current','memory.peak','memory.events','memory.swap.current','pids.current','pids.events') if (Path('/sys/fs/cgroup')/n).exists()}
-  return {'capacity_policy_sha256':fingerprint(),'relay':{'mode':self.relay_mode,'active':self.relay.active,'unknown':self.relay.unknown,'counts':dict(self.relay.counts)},'backup_failure':getattr(self,'backup_failure',None),'last_success':self.journal.doc.get('last_success'),'failure':getattr(self,'failure',None),'resources':resources,'member':self.member,'boot':self.boot,'phase':self.phase,'run':self.journal.doc['run'],'child_pid':child.pid if child else None,'fenced':self.fenced or self.journal.recovered,'in_doubt':self.fenced,'rearm_base':self.journal.doc.get('rearm_base'),'busy':bool(self.worker and self.worker.is_alive() or self.repairs.worker and self.repairs.worker.is_alive()),'left_in_order':self.left_in_order()is not None,'application':self.application.says(),'operations':{k:{kk:vv for kk,vv in v.items() if kk!='receipt' or k==operation} for k,v in self.visible_operations().items()}}
+  return {'capacity_policy_sha256':fingerprint(),'relay':{'mode':self.relay_mode,'active':self.relay.active,'unknown':self.relay.unknown,'counts':dict(self.relay.counts)},'backup_failure':getattr(self,'backup_failure',None),'last_success':self.journal.doc.get('last_success'),'failure':getattr(self,'failure',None),'resources':resources,'member':self.member,'boot':self.boot,'phase':self.phase,'run':self.journal.doc['run'],'child_pid':child.pid if child else None,'fenced':self.fenced or self.journal.recovered,'in_doubt':self.fenced,'number':self.journal.doc.get('number',0),'busy':bool(self.worker and self.worker.is_alive() or self.repairs.worker and self.repairs.worker.is_alive()),'left_in_order':self.left_in_order()is not None,'application':self.application.says(),'operations':{k:{kk:vv for kk,vv in v.items() if kk!='receipt' or k==operation} for k,v in self.visible_operations().items()}}
  def visible_operations(self):
   ops=dict(self.journal.doc['operations']);old=self.journal.doc.get('last_retirement')
   if old:ops[old['operation']]=old['record']
@@ -326,8 +332,10 @@ class Owner:
      from backup_room import room
      return {'member':self.member,'boot':self.boot,'size':room(self)}
     if body.get('inspect')=='capacity':
+     from condition import WORKING,NOW
      from incident_archive import checked_capacity
      from backup_room import require
+     if self.application.works(NOW)is not False:raise Refused(WORKING)
      require(self);checked_capacity(self.root,self.member,Client('observer','observer.railway.internal',27003,self.token))
      inventory=source_inventory(self.source,self.member);fs=os.statvfs(self.layout.backup)
      from quota_capture import preflight

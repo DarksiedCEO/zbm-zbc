@@ -140,9 +140,10 @@ class Coordinator:
  @exclusive
  def found_open(self):
   """None if this restart found all as it left it: the run open and idle, all five open with their recorded boots, nothing in flight. Else the word for why the gate stays shut. No owner is touched."""
+  from given_up import KEYS
   d=self.doc
   if d['phase']!='OPEN':return 'PHASE_'+d['phase'] if d['phase'].replace('_','').isalpha() else 'PHASE'
-  if set(d)-{'schema','run','phase','boots','receipts','barrier','seals','last_success','rearm_identity','schedule'} or d.get('schedule')is not None or d['barrier']is not None or d['seals']!={} or set(d['boots'])!=set(MEMBERS):return 'RUN_NOT_IDLE'
+  if set(d)-KEYS or d.get('schedule')is not None or d['barrier']is not None or d['seals']!={} or set(d['boots'])!=set(MEMBERS):return 'RUN_NOT_IDLE'
   if any(v.get('phase')!='DONE' for v in d['receipts'].values()):return 'OPERATION_NOT_DONE'
   from coordinator_rearm import before
   last=before(self)
@@ -183,9 +184,15 @@ class Coordinator:
  @exclusive
  def cycle(self):
   from schedule_advance import require_no_pending
+  from condition import WORKING
   require_no_pending(self)
   for m in MEMBERS:
-   self.about=m;v=self.clients[m].call('/status',{'member':m,'boot':self.doc['boots'][m],'inspect':'capacity'})
+   self.about=m;end=time.monotonic()+480
+   while True: # all five are open: the end of a scheduled run is waited for
+    try:v=self.clients[m].call('/status',{'member':m,'boot':self.doc['boots'][m],'inspect':'capacity'});break
+    except Refused as exc:
+     if str(exc)!=WORKING or time.monotonic()>end:raise
+    time.sleep(2)
    if v.get('phase')!='OPEN' or v.get('fenced') is not False or v.get('boot')!=self.doc['boots'][m]:raise Refused('preflight owner binding')
   self.update(phase='CLOSING');started=time.monotonic();self.front.close()
   for m in MEMBERS:self.command(m,'close')
@@ -233,18 +240,22 @@ class Coordinator:
   settle(self);put_aside(self.root,('notifications/notification.json',))
   value={k:v for k,v in self.doc.items() if k not in ('schedule','trigger_failure')};self.save(value)
  def hand_over(self):
-  """Only the observer's last answer was lost: the backup is complete, and nobody prepared the next run. Under control_lock, with nothing else under way."""
-  from observer_link import Link
+  """The backup is complete, and its last step was cut off somewhere: it goes on from there. Under control_lock, with nothing else under way."""
+  from schedule_advance import archive
   s=self.doc.get('schedule')
-  if self.doc['phase']!='RETIRED' or not s or self.completion.published is None:return False
+  if self.doc['phase']!='RETIRED' or not s:return False
   if 'trigger_failure' in self.doc:self.save({k:v for k,v in self.doc.items() if k!='trigger_failure'}) # the proof names the document as it was
-  link=Link(self.root/'notifications',self.observer,s['due'],s['run']);record=link.read()['records'].get('complete')
+  if not (self.root/'advance.json').exists() or archive(self)['old']['run']!=s['run']: # else that step is under way, and has put these files away
+   self.announce(s)
+  self.next_run();return True
+ def announce(self,s):
+  from observer_link import Link
+  self.completion.resume(s['due'],s['run']);link=Link(self.root/'notifications',self.observer,s['due'],s['run']);record=link.read()['records'].get('complete')
   if record is None:link.send('complete',self.completion.read(s['due'],s['run']))
   elif record['phase']!='DONE':
    current=self.observer.call('/status',{'kind':'monitor_status'})['current']
    if current and current['phase']=='DISPATCHED' and current['run']==s['run']:self.observer.call('/submit',{'action':'complete','due':s['due'],'run':s['run']})
    link.reconcile('complete')
-  self.next_run();return True
  def finish_recovery_bootstrap(self):
   from recovery_bootstrap import advance
   return advance(self)
@@ -260,9 +271,6 @@ class Coordinator:
    return control_reopen(self,path,body)
   if path in ('/repair','/repair-status') and body.get('command')=='end-backup':
    from given_up import control
-   return control(self,path,body)
-  if path in ('/repair','/repair-status') and body.get('command')=='rearm-idle':
-   from coordinator_rearm import control
    return control(self,path,body)
   if path=='/status' and body.get('kind')=='idle-rearm-permit':
    from coordinator_rearm import permit
@@ -283,9 +291,6 @@ class Coordinator:
    if set(body)!={'kind','run','member','boot'}:raise Refused('advance permit context')
    from schedule_advance import permit
    return permit(self,body['run'],body['member'],body['boot'])
-  if path in ('/repair','/repair-status') and body.get('command')=='finish-advance':
-   from schedule_advance import control
-   return control(self,path,body)
   if path=='/repair':
    from coordinator_repair import submit
    return submit(self,body)
@@ -340,9 +345,6 @@ class Coordinator:
   return summary
  @exclusive
  def next_run(self):
-  from schedule_advance import prepare
-  return prepare(self)
- @exclusive
- def finish_advance(self):
+  """The last step of a good backup. Asked again after any interruption it goes on where it was."""
   from schedule_advance import finish
   return finish(self)

@@ -54,17 +54,26 @@ PERMITTED = {
                "redeploy recorded rollback deployments", "redeploy its CURRENT deployment only if", "Then redeploy CURRENT deployments of orchestrator",
                "by Redeploy on its row, as the first line says", "the button Deploy would bring them to life before this step is begun", "press Redeploy on the row of the newest deployment of that service", "a Redeploy leaves out what is only staged",
                "deploy each after this begin", "deploy the coordinator, look at it", "commit and deploy the observer with its alerts",
-               "deploy it once more", "Deploy after the commit, not before it", "deploy the services after this begin", "changes with every deploy",
+               "deploy it once more", "deploy that service again", "and deploy it again", "deploy only what cannot wait", "that is right then, deploy the observer", "go on with the step and deploy it",  # the advice of the mails of the observer, round 33
+               "Deploy after the commit, not before it", "deploy the services after this begin", "changes with every deploy",
                "Redeploy ~ (same configuration)", "Deploy ~ and ~ once more", "Then deploy each of these once more", "deploy only that one once more", "let the ledger deploy, read everything back", "redeploy that earlier deployment",
                "activate, commit and deploy nothing more", "deploy the ledger first and look at its health", "commit and deploy observer before you close", "Railway may deploy nothing for a service", "deploy once more (never the one-shot"),
     "begin": ("the button Deploy would start it", "correct it and begin again", "only this run can begin it", "give the same begin with the new file", "give the same begin again", "begin it again in THIS run, for no other run can", "begin it there"),
-    "go on": ("if it shows this run, go on", "the callers would go on asking the new address", "When he says that the step may go on", "the settings go on showing the new ones", "the settings go on showing the new values", "Go on only as the coordinator says", "go on with nothing in this run", "Go on with nothing in it, put nothing back"),
+    "go on": ("go on with the step and deploy it", "if it shows this run, go on", "the callers would go on asking the new address", "When he says that the step may go on", "the settings go on showing the new ones", "the settings go on showing the new values", "Go on only as the coordinator says", "go on with nothing in this run", "Go on with nothing in it, put nothing back"),
     "by hand": ("put together from two readings or changed by hand", "deployed or redeployed by hand", "Give the command by hand in Terminal", "type its name by hand", "type the word by hand", "type the words by hand"),
     "a made-up value": (),
     "all the same": ("The stop holds all the same", "the stop holds all the same", "This run is lost all the same", "Whether it ran on Railway all the same, nobody can see here")}
 SHORT = {"deploy": {"deploy;", "redeploy;", "redeploy."}}  # an action of a step, one word
 # What the screens state under a key that is no order: (function, key) -> the words it must hold.
 SAYS = {
+    # the mails of the observer (deploy/docker/maintenance/cold/schedule_state.py, troubles and notice): the word of the subject and the advice
+    ("(module)", "APPLICATION_SAYS_ITS_STORE_IS_DAMAGED"): "DAMAGED|deploy that service again, then repair reopen: for that check all five are shut, and stay shut if the damage is real. If the business is in use, ask the coordinator of this project first",
+    ("(module)", "APPLICATION_DOES_NOT_ANSWER"): "NO_ANSWER|deploy that service again. If it does not open by itself within a minute: repair reopen", ("(module)", "STORAGE_NOT_MEASURED"): "look at the log of that service, and deploy it again",
+    ("(module)", "STORAGE"): "no client before the storage release. Contact the coordinator", ("(module)", "START"): "START AT RISK|deploy only what cannot wait. Contact the coordinator", ("(module)", "SHUT"): "LOCKED|the command that stands in the mail",
+    ("(module)", "NOT_SETTLED"): "look at the log of the coordinator, and deploy it again", ("(module)", "NOT_HEARD"): "look at the log of the coordinator, and deploy it again",
+    ("(module)", "BLOCKED"): "NO_BACKUP_POSSIBLE|it names the reason and one command. The business is open, only the next backup cannot begin",
+    ("(module)", "NO_BACKUP"): "BACKUP_FAILED|contact the coordinator of this project", ("(module)", "ARCHIVE_FULL"): "contact the coordinator of this project", ("(module)", "RECOVERY_LOCKED"): "LOCKED|contact the coordinator of this project",
+    ("line_times", "why"): "it is a time without a zone|it is no time that can be read|other lines of this log have a time",
     ("nothing_by_hand", "the_step_was"): "only that the runner had not begun it|tell the coordinator", ("(module)", "initialised"): "do not give init again|Nothing is begun in it",
     ("(module)", "secret-commit"): "by Redeploy on its row",
     ("nothing_by_hand", "why"): "the answer was not that nothing was done by hand", ("nothing_by_hand", "recorded_as"): "the answer was not that nothing was done by hand",
@@ -220,13 +229,13 @@ FIRST_WORD = re.compile(r"[^A-Za-z]*(?:(?:but|then|and|so|first|now|also) )*([A-
 # Round 30 (rt-counterfeit, logged since round 28 as CF-4): the reader above knows ten kinds of orders. An order in a word that it does not know ("Erase", "Reset") is seen here: by its first word.
 # What a clause may order, and how many clauses do so in all sources. A count that changes: read the new clause ("change", "exchange" and "touch" are always "nothing").
 ACTIONS = """
-    activate:2 add:4 adopt:1 apply:2 approve:5 begin:17 change:53 close:22 commit:12 confirm:1 connect:1 correct:14 create:2 delete:6 deploy:19 discard:6 enable:1 enter:1 exchange:3 freeze:2 init:2
+    activate:2 add:5 adopt:1 apply:2 approve:5 begin:17 change:54 close:22 commit:12 confirm:1 connect:1 correct:14 create:2 delete:6 deploy:25 discard:6 enable:1 enter:1 exchange:3 freeze:2 init:2
     install:2 launch:2 merge:2 move:3 open:29 press:23 publish:1 put:18 redeploy:10 remove:2 replace:1 restart:1 restore:1 reuse:1 revert:1 run:4 set:4 squash:1 stage:16 start:2 stop:13 take:22 touch:2
     turn:1 type:11 unlock:2 use:2 write:6
 """
 # Every other first word of a clause: no order that changes anything on Railway, on this Mac or in the record.
 OTHER_FIRST_WORDS = """
-    boot cold comes during exit folders owner repair itself kill member pending phase shut started stays supervisor test their through unknown
+    good other over scheduled stay boot cold comes during exit folders owner repair itself kill member pending phase shut started stays supervisor test their through unknown
     a accept acceptance additional admin admission adopted after again against ago alert all always an and andre another answer any anything approval approved asked asking at authenticated authority b
     backup baseline before binding both bound branch but by call capacity capture captured chain changed changes check checked checklist client closed committed committing compare compared compliance
     config contact control converge converged coordinator copy crashed created credential credentialplan cron custody d darksiedceo decision decisions dedicated default deferred deployed deploying

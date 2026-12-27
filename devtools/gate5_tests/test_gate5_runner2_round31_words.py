@@ -34,11 +34,14 @@ JUDGED = {
     ("scheduled_trigger.py", "tell", "'BACKUP_REFUSED_' + value['word']"): (),  # the business may be open beside it: the line after it says so
     ("schedule_state.py", "why", "'why: %s, at %s, %s' % (r['word'], who, STAGES.get(r['stage'], 'at the step ' + r['stage']))"): (),  # a line of a mail
     **{("self_open.py", "judge", x): () for x in (
-        "'BUSY'", "'FINE'", "'SETTLES'", "'REOPENS'", "'RUN_NOT_IDLE'", "'STAYS_SHUT_' + reason", "'STAYS_SHUT_INTERRUPTED_WRITE'", "'STAYS_SHUT_REARM_NOT_DONE'", "'STAYS_SHUT_TOO_OFTEN'",
+        "'BUSY'", "'FINE'", "'SETTLES'", "'REOPENS'", "'STAYS_SHUT_' + reason", "'STAYS_SHUT_INTERRUPTED_WRITE'", "'STAYS_SHUT_REARM_NOT_DONE'", "'STAYS_SHUT_TOO_OFTEN'",
         "'STAYS_SHUT_OWNER_DOES_NOT_ANSWER' if self.now() - self.missing > PATIENCE else 'WAITS_FOR_AN_OWNER'",
-        "'HAND_OVER_FINISHED'", "'WAITS_FOR_AN_APPLICATION'", "'STAYS_SHUT_A_SERVICE_WAS_DEPLOYED_AGAIN'", "'STAYS_SHUT_THE_ENTRANCE_IS_SHUT'",  # round 4 of the programs; the last two only in the role recover
-        "'BOOKING_TAKEN_BACK'",  # a due whose backup began nothing: the business is as it was, and that is not what this word says
-        "'RUN_NOT_IDLE' if c.front.opened and (not shut) else 'STAYS_SHUT_RUN_NOT_IDLE'")},
+        "'WAITS_FOR_AN_APPLICATION'", "'STAYS_SHUT_A_SERVICE_WAS_DEPLOYED_AGAIN'", "'STAYS_SHUT_THE_ENTRANCE_IS_SHUT'",  # round 4 of the programs; the last two only in the role recover
+        "'NO_BACKUP_CAN_BEGIN_' + why[0]",  # round 5: all six are open, and yet the next backup would not come
+        "'STAYS_SHUT_RUN_NOT_IDLE'", "done")},  # done: what mend returns
+    **{("self_open.py", "mend", x): () for x in ("'BOOKING_TAKEN_BACK'", "'HAND_OVER_FINISHED' if c.hand_over() else None", "None")},  # an old step was ended: how the business stands is said by the next line
+    ("self_open.py", "why", "word(exc)"): (), ("self_open.py", "why", "could_book(c, states, view)"): (), ("scheduled_trigger.py", "why", "could_book(c, states, view)"): (),  # behind NO_BACKUP_CAN_BEGIN_, STAYS_SHUT_ or BACKUP_REFUSED_
+    ("telling.py", "say", "'TROUBLE'"): (), ("telling.py", "say", "'OVER'"): (),  # observer_troubles reads them; they say nothing of whether the observer can send
     ("owner.py", "why", "'EARLIER_RUN' if self.journal.recovered else 'NEW'"): ("EARLIER_RUN",),  # still there when it was opened again; NEW is overwritten by the first action
     ("owner.py", "why", "'EARLIER_RUN_LEFT_IN_ORDER'"): ("EARLIER_RUN_LEFT_IN_ORDER",), ("owner.py", "why", "body['action'].upper()"): ("PUBLISH",),
     **{("owner.py", "why", x): () for x in ("'UNEXPECTED'", "'STOP'", "word(exc)", "'DEPENDENCY_CALL_IN_DOUBT'", "'CHILD_ENDED'", "'NO_NOTE_' + word(exc)")},
@@ -62,8 +65,8 @@ def worded():
                     out.update((f.name, "say", ast.unparse(k.value)) for k in n.keywords if k.arg == "reason")
             elif isinstance(n, ast.Assign) and any(getattr(t, "attr", getattr(t, "id", None)) == "why" for t in n.targets):
                 out.add((f.name, "why", ast.unparse(n.value)))
-            elif isinstance(n, ast.FunctionDef) and (f.name, n.name) == ("self_open.py", "judge"):
-                out.update((f.name, "judge", ast.unparse(r.value)) for r in ast.walk(n) if isinstance(r, ast.Return))
+            elif isinstance(n, ast.FunctionDef) and f.name == "self_open.py" and n.name in ("judge", "mend"):
+                out.update((f.name, n.name, ast.unparse(r.value)) for r in ast.walk(n) if isinstance(r, ast.Return))
     return out
 
 
@@ -86,6 +89,7 @@ KEYS = {
     ("scheduled_trigger.py", "tell", "'BACKUP_REFUSED_' + value['word']", "stage due"): [STATE | {"stage", "due"}],
     ("owner.py", "say", "'owner'", "member phase fenced boot reason"): [{"member", "phase", "fenced", "boot"}], ("owner.py", "say", "'owner'", "member boot reason files"): [{"member", "boot", "files"}],
     ("admin_entrypoint.py", "say", "'observer'", "reason expected_due"): [{"expected_due"}], ("admin_entrypoint.py", "say", "'observer'", "reason"): [set()],
+    ("telling.py", "say", "'observer'", "reason event level"): [{"event", "level"}], ("telling.py", "say", "'observer'", "reason event"): [{"event"}],
     ("telling.py", "say", "'observer'", "reason event primary secondary provider_message_ids"): [{"event", "primary", "secondary", "provider_message_ids"}],
     ("supervisor_log.py", "say", "who", "phase reason **facts"): [{"phase", "member"}],  # a program that refuses to start: who hands over member, below
     ("admin_entrypoint.py", "refused", "{'recover': 'coordinator'}.get(role, role)", "member"): [{"phase", "member"}], ("launcher.py", "refused", "'owner'", "member"): [{"phase", "member"}]}
@@ -116,7 +120,7 @@ class EveryKey(unittest.TestCase):
         """self_open: end = {'command': ...} or {}."""
         tree = ast.parse((COLD / "self_open.py").read_text())
         self.assertEqual({ast.unparse(n.value) for n in ast.walk(tree) if isinstance(n, ast.Assign) and [ast.unparse(t) for t in n.targets] == ["end"]},
-                         {"{'command': command(self.c.doc)} if result == 'STAYS_SHUT_RUN_NOT_IDLE' and to_end(self.c.doc) else {}"})
+                         {"{'command': command(self.c.doc)} if to_end(self.c.doc) else {}"})
 
 
 class EveryWord(unittest.TestCase):
@@ -136,13 +140,18 @@ class EveryWord(unittest.TestCase):
     def test_every_other_word_is_a_refusal_with_both_flags_good(self):
         fixed = fixed_words()
         self.assertGreater(len(fixed), 100)
-        plain = {*fixed, "UNCLASSIFIED_REFUSAL", "UNEXPECTED", "A_WORD_OF_TOMORROW", "opened", "OPENED ", "", "RUN_NOT_IDLE", "WAITS_FOR_AN_OWNER", "FIRST_START", "START_OVER", "FINE", "SETTLES", "REOPENS", "BUSY", "REOPEN_BY_PERSON", "REOPEN_BY_ITSELF",
+        could = {n.value for n in ast.walk(ast.parse((COLD / "could_book.py").read_text())) if isinstance(n, ast.Constant) and type(n.value) is str and n.value.count("_") > 2 and n.value.isupper()}
+        self.assertEqual(len(could), 14)  # INTERFACE.md 4d, the row "The words"
+        plain = {*could, *fixed, "UNCLASSIFIED_REFUSAL", "UNEXPECTED", "A_WORD_OF_TOMORROW", "opened", "OPENED ", "", "RUN_NOT_IDLE", "WAITS_FOR_AN_OWNER", "FIRST_START", "START_OVER", "FINE", "SETTLES", "REOPENS", "BUSY", "REOPEN_BY_PERSON", "REOPEN_BY_ITSELF",
                  "BACKUP_ENDED_COMPLETE", "BOOKING_TAKEN_BACK", "HAND_OVER_FINISHED", "WAITS_FOR_AN_APPLICATION", "BACKUP_REFUSED_COORDINATOR_NOT_READY", "INTERRUPTED_WRITE_PUT_ASIDE", "NEW", "LEFT_IN_ORDER", "STOP", "CHILD_ENDED", "DEPENDENCY_CALL_IN_DOUBT", *(a.upper() for a in ACTIONS - {"publish"})}
         line = {"boot": "ab" * 16, "fenced": False, "member": "seo", "phase": "OPEN", "who": "owner"}
         for word in sorted(plain | {"STAYS_SHUT_" + w for w in plain} | {"NO_NOTE_" + w for w in plain}):
             with self.assertRaises(sr.Refused, msg=word) as e:
                 sr.coordinator_is_open([json.loads(coordinator(word).split(" ", 1)[1])])
-            self.assertEqual(str(e.exception), "COORDINATOR_NOT_OPEN")
+            self.assertEqual(str(e.exception), "NO_BACKUP_CAN_BEGIN" if word == "NO_BACKUP_CAN_BEGIN_NOW" else "COORDINATOR_NOT_OPEN")
+            with self.assertRaises(sr.Refused, msg=word) as e:
+                sr.coordinator_is_open([json.loads(coordinator("NO_BACKUP_CAN_BEGIN_" + word).split(" ", 1)[1])])
+            self.assertEqual(str(e.exception), "NO_BACKUP_CAN_BEGIN")
             said = {"coordinator": [json.loads(coordinator("OPENED").split(" ", 1)[1])], **{o: [{**line, "member": o, "reason": "PUBLISH"}] for o in OWNERS}}
             self.assertEqual(set(sr.business_is_open(said)), set(OWNERS))
             said["seo"][-1]["reason"] = word
@@ -152,6 +161,11 @@ class EveryWord(unittest.TestCase):
         for word in (None, 1, True, ["OPENED"], {"OPENED": 1}):
             with self.assertRaises(sr.Refused):
                 sr.coordinator_is_open([{"phase": "OPEN", "open": True, "reason": word}])
+
+
+def armed_and_told(lines, due, receipt):
+    sr.observer_is_armed(lines, due)
+    return sr.observer_has_told(lines, receipt)
 
 
 class EveryPart(unittest.TestCase):
@@ -193,7 +207,7 @@ class EveryPart(unittest.TestCase):
         receipt = alert["provider_message_ids"][0]
         told = lambda reason: {"reason": reason, "who": "observer"}  # noqa: E731
         for good in ([armed, alert], [armed, alert, told("ALERTS_GO_ON")], [{**armed, "expected_due": 4}, armed, alert], [armed, {**alert, "primary": "UNKNOWN"}, alert], [armed, told("ALERTS_REFUSED_UNEXPECTED"), told("ALERTS_GO_ON"), alert]):
-            self.assertIsNone(sr.observer_has_told(good, 5, receipt))
+            self.assertIsNone(armed_and_told(good, 5, receipt))
         for lines, code in (
                 ([], "OBSERVER_NOT_ARMED"), ([alert], "OBSERVER_NOT_ARMED"), ([told("ARMED"), alert], "OBSERVER_NOT_ARMED"), ([{**armed, "reason": "ALERTS_GO_ON"}, alert], "OBSERVER_NOT_ARMED"),
                 ([armed, {**armed, "expected_due": 4}, alert], "OBSERVER_ARMED_FOR_ANOTHER_DUE"), ([armed], FAILED), ([alert, armed], FAILED), ([armed, alert, armed], FAILED),
@@ -201,14 +215,14 @@ class EveryPart(unittest.TestCase):
                 ([armed, alert, {**alert, "primary": "EXHAUSTED", "secondary": "EXPIRED"}], FAILED), ([armed, {**alert, "provider_message_ids": receipt}], "ALERT_RECEIPT_NOT_OF_THE_TEST_ALERT"),
                 ([armed, {**alert, "provider_message_ids": ["x"]}], "ALERT_RECEIPT_NOT_OF_THE_TEST_ALERT"), ([armed, alert, {**alert, "provider_message_ids": ["x"]}], "ALERT_RECEIPT_NOT_OF_THE_TEST_ALERT"),
                 ([armed, alert, told("ALERTS_REFUSED_UNEXPECTED")], "OBSERVER_CANNOT_TELL"), ([armed, alert, told("ALERTS_GO_ON"), told("ARMED")], "OBSERVER_CANNOT_TELL")):
-            self.assertEqual(self.refused(sr.observer_has_told, lines, 5, receipt), code, lines)
+            self.assertEqual(self.refused(armed_and_told, lines, 5, receipt), code, lines)
         for reason in ("SENDS_AGAIN", "ALERTS_REFUSED_UNEXPECTED"):
             with self.assertRaises(sr.Refused) as e:
-                sr.observer_has_told([armed, alert, told(reason)], 5, receipt)
+                armed_and_told([armed, alert, told(reason)], 5, receipt)
             self.assertEqual([[*x.values()] for x in e.exception.more], [[sr.credential_plan.outside(reason)]])
         for due, shown in ((4, 4), ("a" * 40, None)):
             with self.assertRaises(sr.Refused) as e:
-                sr.observer_has_told([{**armed, "expected_due": due}, alert], 5, receipt)
+                armed_and_told([{**armed, "expected_due": due}, alert], 5, receipt)
             self.assertEqual(e.exception.more, [{"armed_for": shown, "recorded": 5}])
 
     def test_whose_lines_they_are(self):
@@ -313,6 +327,16 @@ def say():
                     if how == "silent, then back":
                         w.owners["legal"].call = real
                         looks.append(watch.look())
+                elif how in ("the observer does not run", "the observer runs again"):
+                    real = w.c.observer.call
+
+                    def away(path, body):
+                        raise five.Refused("control outcome unavailable")
+                    w.c.observer.call = away
+                    looks.append(watch.look())
+                    if how == "the observer runs again":
+                        w.c.observer.call = real
+                        looks.append(watch.look())
                 elif how == "left in order":
                     w.deploy("legal", clean=True)
                     settle()
@@ -351,7 +375,8 @@ def say():
             import admin_entrypoint as adm
             import owner_wire
             clock, now = [0.0], time.time()
-            due = {"no answer": None, "cut off after the booking": now - 60, "no answer first, then cut off": now - 60, "nothing due": now + 3600, "a day ahead": now + 86400 + 600, "further ahead": now + 86400 + 960}
+            due = {"no answer": None, "cut off after the booking": now - 60, "no answer first, then cut off": now - 60, "nothing due": now + 3600, "a day ahead": now + 86400 + 600, "further ahead before a first backup": now + 5 * 86400,
+                   "further ahead after one": now + 86400 + 960, "a failed backup, nothing due": now + 3600, "blocked, nothing due": now + 3600, "blocked, then not": now + 3600}
 
             def run(how):
                 asked = []
@@ -361,11 +386,12 @@ def say():
                         pass
 
                     def call(self, path, body):
-                        clock[0] += 3  # the longest that one question takes
+                        clock[0] += 8  # the longest that one question takes
                         asked.append(path)
                         if due[how] is None or how.startswith("no answer first") and clock[0] < 590:
                             raise five.Refused("control outcome unavailable")
-                        return {"observer": {"monitoring": {"expected_due": int(due[how])}}, "failure": None} if path == "/status" else {"accepted": False}
+                        blocked = "A_BACKUP_FAILED_AND_BLOCKS_ALL_OTHERS" if "failed" in how else "THE_SERVICE_IS_IN_DOUBT" if how == "blocked, nothing due" or how == "blocked, then not" and clock[0] < 100 else None
+                        return {"observer": {"monitoring": {"expected_due": int(due[how])}, "current": {"phase": "COMPLETE"} if how.endswith("after one") else None}, "failure": None, "blocked": blocked} if path == "/status" else {"accepted": False}
                 clock[0] = 0.0
                 with patch.object(owner_wire, "Client", Client), patch.object(adm.time, "monotonic", lambda: clock[0]), patch.object(adm.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s)), contextlib.redirect_stderr(io.StringIO()):
                     try:
@@ -378,7 +404,7 @@ def say():
         def test_the_words(self):
             self.a_refused_backup()
             self.the_trigger()
-            for how in ("killed", "killed, then reopened by a person", "silent for a moment", "silent", "silent, then back", "left in order", "too often", "coordinator deployed again", "coordinator deployed again over a lost owner"):
+            for how in ("killed", "killed, then reopened by a person", "silent for a moment", "silent", "silent, then back", "the observer does not run", "the observer runs again", "left in order", "too often", "coordinator deployed again", "coordinator deployed again over a lost owner"):
                 self.lost(how)
 
     class Observer(mails.Sitting):
@@ -388,6 +414,40 @@ def say():
             with contextlib.redirect_stdout(out):
                 what()
                 self.tick()
+            return lines(out)
+
+        def a_damaged_store(self, w):
+            """The Ledger's own check says that its store does not verify; then the next test alert."""
+            w.reopen()
+            w.owners["ledger"].says = (409, {"valid": False})
+            w.owners["ledger"].application.look()
+            self.look.look()
+            self.tick()
+            w.observer.dispatch("/submit", {"action": "test-alert", "number": 13})
+
+        def repaired(self, w):
+            w.owners["ledger"].says = "well"
+            w.owners["ledger"].application.look()
+            self.look.look()
+
+        def the_observer(self, what):
+            return [x for x in self.told(what) if '"observer"' in x]
+
+        def levels(self):
+            """What Teller.lines says of a store and of a start that fill up and are empty again, by the words of condition.py and Schedule.notice."""
+            from telling import Teller
+
+            def add(key, epoch, error, *lines, once=False, bad=True):
+                now.append({"key": key, "epoch": epoch, "error": error, "bad": bad})
+            teller, out = Teller.__new__(Teller), io.StringIO()
+            teller.open = {}
+            with contextlib.redirect_stdout(out):
+                for used in (50, 79, 80, 100, 101, 60, 0):
+                    now = []
+                    for word, member in ((None if used < 50 else "STORAGE_URGENT" if used >= 80 else "STORAGE_HALF", "finance"), ("START_AT_RISK" if used >= 50 else None, "ledger")):
+                        if word:
+                            self.w.observer.schedule.notice(add, word + ":" + member, {"word": word, "member": member, "what": "bytes", "used": used, "limit": 100, "since": 0})
+                    teller.lines(now)
             return lines(out)
 
         def test_the_words(self):
@@ -407,6 +467,11 @@ def say():
             told["nobody reports"] = [[], self.told(lambda: self.go(1800, coordinator=False)), None]
             self.go(900)
             told["a service was killed"] = [[], [x for x in self.told(lambda: (w.deploy("legal"), self.look.look())) if '"observer"' in x], None]
+            told["a store is damaged"] = [[], self.the_observer(lambda: self.a_damaged_store(w)), None]
+            self.start()
+            told["a store is damaged, and the observer was deployed again"] = [[], self.the_observer(lambda: w.observer.dispatch("/submit", {"action": "test-alert", "number": 14})), None]
+            told["the damage is repaired"] = [[], self.the_observer(lambda: self.repaired(w)), None]
+            told["levels"] = [[], self.levels(), None]
             w.b2 = None
             told["no backup"] = [[], self.told(lambda: self.go(5 * 86400 + 3600)), None]
     for one in (Coordinator, Observer):
@@ -420,9 +485,8 @@ def say():
 
 class TheRealLines(act.Base):
     SHUT = {"killed": "STAYS_SHUT_OWNER_WAS_NOT_LEFT_IN_ORDER", "silent for a moment": "WAITS_FOR_AN_OWNER", "silent": "STAYS_SHUT_OWNER_DOES_NOT_ANSWER", "too often": "STAYS_SHUT_TOO_OFTEN",
-            "a backup was refused": "BACKUP_REFUSED_COORDINATOR_NOT_READY",  # all five are open, and no line says so after it: self_open tells FOUND_OPEN only after a look that was not FINE. No due comes before the closes, so none of them meets it
             "coordinator deployed again over a lost owner": None}
-    OPEN = {"silent, then back": "FOUND_OPEN", "a backup was refused, later all is well": "FOUND_OPEN", "killed, then reopened by a person": "OPENED", "left in order": "OPENED", "coordinator deployed again": "FOUND_OPEN"}
+    OPEN = {"silent, then back": "FOUND_OPEN", "a backup was refused": "FOUND_OPEN", "the observer runs again": "FOUND_OPEN", "a backup was refused, later all is well": "FOUND_OPEN", "killed, then reopened by a person": "OPENED", "left in order": "OPENED", "coordinator deployed again": "FOUND_OPEN"}
 
     def test_the_last_line_of_the_coordinator(self):
         told = real_lines()
@@ -434,6 +498,10 @@ class TheRealLines(act.Base):
             if word is not None:
                 self.assertEqual(last["reason"], word, how)
             cases.append((how, act.more_lines(ev, "coordinator", *lines), "COORDINATOR_NOT_OPEN"))
+        self.assertEqual(json.loads(told["the observer does not run"][1][-1].split(" ", 1)[1])["reason"], "NO_BACKUP_CAN_BEGIN_CONTROL_OUTCOME_UNAVAILABLE")  # so it is in every sitting between the two deployments of this step, and the step says so
+        self.assertIn("NO_BACKUP_CAN_BEGIN_CONTROL_OUTCOME_UNAVAILABLE", " ".join(sr.BY_NAME[CONTROL]["actions"]))
+        self.assertTrue(told["the observer does not run"][2])
+        cases.append(("the observer does not run", act.more_lines(ev, "coordinator", *told["the observer does not run"][1]), "NO_BACKUP_CAN_BEGIN"))
         self.assertIn('"open": true', told["killed"][1][-1])  # the fault: the gate says open beside STAYS_SHUT_
         self.assertFalse(told["killed"][2])
         self.each(CONTROL, cases)
@@ -442,16 +510,18 @@ class TheRealLines(act.Base):
             row = act.more_lines(ev, "coordinator", *told[how][1])["supervisor_logs"]["coordinator"]
             sr.coordinator_is_open(sr.supervisor_lines({"coordinator": row}, ("coordinator",))["coordinator"])  # read as a close reads them
         self.assertIn('"stage"', told["a backup was refused, later all is well"][1][0])
-        self.assertIsNone(self.close(CONTROL, act.more_lines(ev, "coordinator", *told["left in order"][1], *told["a backup was refused, later all is well"][1])))
+        self.assertIsNone(self.close(CONTROL, act.more_lines(ev, "coordinator", *told["the observer runs again"][1], *told["left in order"][1], *told["a backup was refused, later all is well"][1])))
 
     def test_the_last_line_of_the_observer(self):
         told = real_lines()
         ev = self.opened(CONTROL)
         lines = ev["supervisor_logs"]["observer"]["lines"]
         self.each(CONTROL, [("mail " + how, act.more_lines(ev, "observer", *told["mail " + how][1]), FAILED) for how in ("failed", "unknown")] + [
-            *[(how, act.more_lines(ev, "observer", *told[how][1]), FAILED) for how in ("nobody reports", "a service was killed", "no backup")],
+            ("a service was killed", act.more_lines(ev, "observer", *told["a service was killed"][1]), "THE_OBSERVER_TOLD_A_TROUBLE:LOCKED"),
+            ("nobody reports", act.more_lines(ev, "observer", *told["nobody reports"][1]), "THE_OBSERVER_TOLD_A_TROUBLE:NOT_HEARD"),
+            ("no backup", act.more_lines(ev, "observer", *told["no backup"][1]), "THE_OBSERVER_TOLD_A_TROUBLE:MISSING_TRIGGER"),
             ("an earlier start sent the mail", act.more_lines(ev, "observer", lines[0]), FAILED),
-            ("a real alert after the test", act.more_lines(ev, "observer", lines[-1].replace("test-0001", "0" * 16)), FAILED),
+            ("a mail of which no line says when it began", act.more_lines(ev, "observer", lines[-1].replace("test-0001", "0" * 16)), "THE_OBSERVER_TOLD_A_TROUBLE:UNKNOWN"),
             ("trouble after the mail, then one mail in doubt", act.more_lines(ev, "observer", act.observer("ALERTS_GO_ON"), lines[-1].replace('"secondary": "ACCEPTED"', '"secondary": "UNKNOWN"')), FAILED),
             ("a word of tomorrow", act.more_lines(ev, "observer", act.observer("SENDS_AGAIN")), "OBSERVER_CANNOT_TELL"),
             ("ARMED without its due after it", act.more_lines(ev, "observer", act.observer("ARMED")), "OBSERVER_CANNOT_TELL"),
@@ -461,11 +531,107 @@ class TheRealLines(act.Base):
         self.assertIn('"UNKNOWN"', told["mail unknown, then accepted"][1][0])  # round 3: the same number is tried again by the observer itself, and the line that says so comes later
         observed = [json.loads(x.split(" ", 1)[1]) for x in [lines[0], *told["nobody reports"][1], *told["a service was killed"][1], *told["mail unknown, then accepted"][1]]]
         due = observed[0]["expected_due"]
-        self.assertIsNone(sr.observer_has_told(observed, due, observed[-1]["provider_message_ids"][0]))
+        self.assertIsNone(armed_and_told(observed, due, observed[-1]["provider_message_ids"][0]))
         for n in range(len(told["nobody reports"][1]), len(observed) - 1):  # until the last answer has come: no
             with self.assertRaises(sr.Refused):
-                sr.observer_has_told(observed[:n + 1], due, observed[-1]["provider_message_ids"][0])
+                armed_and_told(observed[:n + 1], due, observed[-1]["provider_message_ids"][0])
         self.assertIsNone(self.close(CONTROL, good))  # deployed once more for the right due, and the next number was taken
+        self.assertNotIn("LOOK", self.chain()[-1]["note"])  # nothing but tests was told
+
+
+class TheTroubles(act.Base):
+    """Round 33 (rt-counterfeit R33-CF2): what the observer told beside its tests is named, with its own word and the advice of its mail."""
+
+    def test_a_damaged_store_and_the_next_test_number(self):
+        told = {how: [x.replace('"id-', '"provider-receipt-') for x in real_lines()[how][1]] for how in ("a store is damaged", "a store is damaged, and the observer was deployed again", "the damage is repaired")}
+        read = lambda some: [json.loads(x.split(" ", 1)[1]) for x in some]  # noqa: E731
+        key = "APPLICATION_SAYS_ITS_STORE_IS_DAMAGED:ledger"
+        self.assertEqual([(x["reason"], x["event"]) for x in read(told["the damage is repaired"])], [("OVER", key)])
+        ev = self.opened(CONTROL)
+        armed = ev["supervisor_logs"]["observer"]["lines"][0]
+        for how, number in (("a store is damaged", "test-0013"), ("a store is damaged, and the observer was deployed again", "test-0014")):  # the new log tells it anew: nothing hides it
+            words = read(told[how])
+            self.assertIn(("TROUBLE", key, None), [(x["reason"], x["event"], x.get("level")) for x in words])
+            self.assertEqual((words[-1]["event"], words[-1]["secondary"]), (number, "ACCEPTED"))
+            bad = {**act.only(ev, "observer", [armed, *told[how]]), "alert_delivery_receipt_id": words[-1]["provider_message_ids"][0]}
+            self.each(CONTROL, [(how, bad, "THE_OBSERVER_TOLD_A_TROUBLE:DAMAGED")])
+            [more] = self.told
+            self.assertEqual(more["it_told"], '"APPLICATION_SAYS_ITS_STORE_IS_DAMAGED:ledger":NOT_OUR_WORDS')
+            self.assertIn("deploy that service again, then repair reopen", more["what_to_do"])
+        self.assertIsNone(self.close(CONTROL, act.more_lines(bad, "observer", *told["the damage is repaired"])))
+        note = self.chain()[-1]["note"]
+        self.assertNotIn("LOOK", note)
+        self.assertIn("NOT PROVEN for compliance, coordinator, finance, ledger, legal, observer, seo: the lines were given without their times", note)
+
+    def test_half_full_may_stand_and_more_may_not(self):
+        lines = [json.loads(x.split(" ", 1)[1]) for x in real_lines()["levels"][1]]
+        self.assertEqual([(x["event"], x["reason"], x.get("level")) for x in lines], [
+            (k, "OVER" if level is None else "TROUBLE", level) for level in ("HALF", "URGENT", "FULL", "HALF", None) for k in ("STORAGE:finance", "START:ledger")])
+        t = "THE_OBSERVER_TOLD_A_TROUBLE:"
+        for n, want in enumerate((["STORAGE:finance"], ["STORAGE:finance", "START:ledger"], t + "STORAGE", t + "STORAGE", t + "STORAGE", t + "STORAGE", t + "START_AT_RISK", ["STORAGE:finance", "START:ledger"], ["START:ledger"], []), 1):
+            got = self.judged(*lines[:n])
+            self.assertEqual(got, want if type(want) is str else [k + " (half full)" for k in want], n)
+        self.assertEqual(self.judged(*lines[:4]), t + "STORAGE")
+        self.assertEqual([x["subject_of_its_mail"] for x in self.more], ["STORAGE", "START AT RISK"])  # every one is named
+        self.assertEqual([x["line"] for x in self.more], [4, 5])
+        ev = self.opened(CONTROL)
+        self.assertIsNone(self.close(CONTROL, act.more_lines(ev, "observer", *real_lines()["levels"][1][:1])))
+        self.assertIn("LOOK, the observer also told: STORAGE:finance (half full). What each asks of you stands in its mail", self.chain()[-1]["note"])
+
+    def test_the_note_says_when_no_line_had_a_time(self):
+        """An owner's close and the last one; control-activation is in the test above."""
+        for step, name in (("owner-activation:legal", "legal"), (SCHEDULE, "coordinator")):
+            for timed in (False, True):
+                with self.subTest(step=step, timed=timed):
+                    rs.restart(self)
+                    ev = self.opened(step)
+                    row = ev["supervisor_logs"][name]
+                    lines = [(row["deployment_created_at"] + " " if timed else "") + x for x in row["lines"]]
+                    self.assertIsNone(self.close(step, act.only(ev, name, lines)))
+                    self.assertEqual(self.chain()[-1]["note"].count("NOT PROVEN for " + name + ": the lines were given without their times"), 0 if timed else 1)
+
+    def judged(self, *lines):
+        self.more = None
+        try:
+            return sr.observer_troubles([{"reason": "ARMED", "expected_due": 5}, *lines])
+        except sr.Refused as e:
+            self.assertIsNotNone(sr.credential_plan.how_of(str(e)))
+            self.more = e.more
+            return str(e)
+
+    def test_the_same_word_twice_and_a_long_one(self):
+        day = {"event": "OPENED_BY_ITSELF:20815", "reason": "ALERT"}
+        self.assertEqual(self.judged(day, day), ["OPENED_BY_ITSELF:20815"])
+        [said] = self.judged({"event": "OPENED_BY_ITSELF:" + "7" * 900, "reason": "ALERT"})
+        self.assertLessEqual(len(said), 80)
+
+    def test_every_key_of_the_programs(self):
+        """By hand, each key the observer can make a mail of: what the runner says of it alone, and that only OVER ends it."""
+        tree = ast.parse((COLD / "schedule_state.py").read_text())
+        made = {ast.unparse(n.args[0]) for n in ast.walk(tree) if isinstance(n, ast.Call) and getattr(n.func, "id", None) == "add"}
+        self.assertEqual(made, {"'SHUT:%s:all' % t['word']", "'SHUT:%s:%s' % (t['word'], t['member'] or 'all')", "'NOT_SETTLED:' + w['word']", "'NOT_HEARD'", "'NO_BACKUP:%d:%s' % (due, what)", "key", "'OPENED_BY_ITSELF:%d' % o['day']", "'STORAGE:' + m", "'START:' + m", "'BLOCKED'"})
+        notices = next(ast.literal_eval(n.value) for n in ast.walk(tree) if isinstance(n, ast.Assign) and ast.unparse(n.targets[0]) == "NOTICES")
+        self.assertEqual(set(notices), {"START_AT_RISK", "STORAGE_HALF", "STORAGE_URGENT", "STORAGE_NOT_MEASURED", "APPLICATION_SAYS_ITS_STORE_IS_DAMAGED", "APPLICATION_DOES_NOT_ANSWER"})
+        t = "THE_OBSERVER_TOLD_A_TROUBLE:"
+        heads = {"OPENED_BY_ITSELF"}
+        for key, word in (
+                ("APPLICATION_SAYS_ITS_STORE_IS_DAMAGED:ledger", "DAMAGED"), ("APPLICATION_DOES_NOT_ANSWER:seo", "NO_ANSWER"), ("STORAGE_NOT_MEASURED:legal", "STORAGE"), ("STORAGE:finance", "STORAGE"), ("START:ledger", "START_AT_RISK"),
+                ("SHUT:OWNER_WAS_NOT_LEFT_IN_ORDER:legal", "LOCKED"), ("SHUT:GOOD_LOCATOR_NOT_KNOWN:all", "LOCATOR"), ("NOT_SETTLED:WAITS_FOR_AN_OWNER", "NOT_SETTLED"), ("NOT_HEARD", "NOT_HEARD"), ("BLOCKED", "NO_BACKUP_POSSIBLE"),
+                ("NO_BACKUP:1798542000:MISSING", "MISSING_TRIGGER"), ("NO_BACKUP:1798542000:OVERDUE", "OVERDUE"), ("NO_BACKUP:1798542000:FAILED", "BACKUP_FAILED"), ("ARCHIVE_FULL:legal", "ARCHIVE_FULL"), ("RECOVERY_LOCKED", "LOCKED"),
+                ("A_WORD_OF_TOMORROW:legal", "UNKNOWN"), ("A_WORD_OF_TOMORROW:MISSING", "UNKNOWN"), ("", "UNKNOWN"), (7, "UNKNOWN"), ("test-0001", "UNKNOWN")):
+            begins, ends, mail = {"event": key, "level": None, "reason": "TROUBLE"}, {"event": key, "reason": "OVER"}, {"event": key, "primary": "ACCEPTED", "reason": "ALERT"}
+            other = {"event": "ANOTHER:legal", "reason": "OVER"}
+            for lines in ([begins], [begins, mail], [begins, ends, begins], [begins, other], *([[mail]] if key != "test-0001" else [])):
+                self.assertEqual(self.judged(*lines), t + word, (key, lines))
+            for lines in ([begins, ends], [begins, mail, ends], [begins, {"reason": "ARMED", "expected_due": 5}]):  # a new start tells anew what stands
+                self.assertEqual(self.judged(*lines), [], (key, lines))
+            for level in ("HALF", "URGENT", "FULL", "half", 1):
+                half = level == "HALF" and word in ("STORAGE", "START_AT_RISK") and not key.startswith("STORAGE_NOT")
+                self.assertEqual(self.judged({**begins, "level": level}), [key + " (half full)"] if half else t + word, (key, level))
+            heads.add(str(key).partition(":")[0])
+        self.assertEqual(self.judged({"event": "test-0001", "reason": "ALERT"}), [])
+        self.assertEqual(self.judged({"event": "OPENED_BY_ITSELF:20815", "level": None, "reason": "TROUBLE"}), t + "UNKNOWN")  # the programs say no such line
+        self.assertEqual(set(sr.TROUBLES), heads - {"OPENED_BY_ITSELF", "A_WORD_OF_TOMORROW", "", "7", "test-0001"})
 
 
 class TheMails(unittest.TestCase):
@@ -474,7 +640,7 @@ class TheMails(unittest.TestCase):
     def test_every_subject_is_in_the_checklist(self):
         tree = ast.parse((COLD / "schedule_state.py").read_text())
         subjects = {x.value for n in ast.walk(tree) if isinstance(n, ast.Call) and getattr(n.func, "id", None) == "add" for x in ast.walk(n.args[2]) if isinstance(x, ast.Constant) and x.value.isupper()}
-        by_hand = {"TEST", "LOCKED", "LOCATOR", "STORAGE", "STORAGE_HALF", "URGENT STORAGE", "DAMAGED", "NO_ANSWER", "LIMITS", "NOT_SETTLED", "NOT_HEARD", "FAILED", "OVERDUE", "MISSING", "BACKUP_FAILED", "MISSING_TRIGGER", "ARCHIVE_FULL", "OPENED_BY_ITSELF"}  # FAILED, MISSING and STORAGE_HALF: words it compares with
+        by_hand = {"TEST", "LOCKED", "LOCATOR", "STORAGE", "STORAGE_HALF", "URGENT STORAGE", "DAMAGED", "NO_ANSWER", "START AT RISK", "NO_BACKUP_POSSIBLE", "NOT_SETTLED", "NOT_HEARD", "FAILED", "OVERDUE", "MISSING", "BACKUP_FAILED", "MISSING_TRIGGER", "ARCHIVE_FULL", "OPENED_BY_ITSELF"}  # FAILED, MISSING and STORAGE_HALF: words it compares with
         self.assertEqual(subjects, by_hand)
         text = (ROOT / "docs/deploy/gate5-sitting-checklist.md").read_text()
         part = text[text.index("- **Which mails come in a normal sitting**"):]
@@ -533,6 +699,7 @@ class TheLinesOfALog(unittest.TestCase):
             return sr.supervisor_lines({name: row}, (name,)) and None
         except sr.Refused as e:
             self.assertIsNotNone(sr.credential_plan.how_of(str(e)))
+            self.more = e.more
             return str(e)
 
     def test_newest_first(self):
@@ -541,11 +708,39 @@ class TheLinesOfALog(unittest.TestCase):
         for lines, want in (
                 ([found, lost], None), ([lost, found], order), ([coordinator("OPENED"), coordinator("FIRST_START")], order), ([coordinator("OPENED")], order), ([coordinator("RUN_NOT_IDLE"), found], order), ([coordinator("WAITS_FOR_AN_OWNER"), found], order),
                 (["2026-12-28T10:00:01Z " + found, "2026-12-28T10:00:01Z " + lost], None), (["2026-12-28T10:00:02Z " + found, "2026-12-28T10:00:01Z " + lost], order),
-                (["2026-12-28T10:00:02.000000001Z  " + found, "text 2026-12-28T10:00:03Z " + lost], None), (["2026-12-28T10:00:02Z " + found, lost, "2026-12-28T10:00:01Z " + lost], order),
-                (["2026-12-28T02:00:02-08:00 " + found, "2026-12-28T10:00:03+00:00 " + lost], None), (["Dec 28 10:00:02 " + found, "Dec 28 10:00:01 " + lost], None),  # a time that is not known to be one: only the first word counts
+                (["2026-12-28T02:00:02-08:00 " + found, "2026-12-28T10:00:03+00:00 " + lost], None),
                 (["2026-12-28T10:00:00Z " + found], None), (["2026-12-28T09:59:59.500Z " + found], other), (["2026-12-28T09:59:40Z " + coordinator("FIRST_START"), "2026-12-28T09:59:41Z " + coordinator("OPENED")], other),
                 (["2026-12-28T10:31:00Z " + found], None), (["2026-12-28T10:31:01Z " + found], other)):
             self.assertEqual(self.judged(lines), want, lines)
+
+    def test_a_time_is_read_to_the_end_or_refused(self):
+        """Round 33 (rt-counterfeit R33-CF1): each form that is read is USED: the same two lines newest first are refused, and so is a line of before the deployment."""
+        found, later = coordinator("FOUND_OPEN"), coordinator("REOPEN_BY_ITSELF")
+        order, other, unread = "SUPERVISOR_LOG_ORDER:coordinator", "SUPERVISOR_LOG_OF_ANOTHER_DEPLOYMENT:coordinator", "SUPERVISOR_LOG_TIME:coordinator"
+        for form in ("2026-12-28T10:0%d:02.615000123Z", "2026-12-28T10:0%d:02.615000Z", "2026-12-28T10:0%d:02.6Z", "2026-12-28T10:0%d:02Z", "2026-12-28 10:0%d:02.615000123Z", "2026-12-28 10:0%d:02 Z", "2026-12-28 10:0%d:02,615+00:00", "2026-12-28T02:0%d:02.615000123-08:00",
+                     "2026-12-28 15:3%d:02 +0530", "  2026-12-28T10:0%d:02Z  "):
+            self.assertIsNone(self.judged([form % 1 + " " + found, form % 2 + " " + later]), form)
+            self.assertEqual(self.judged([form % 2 + " " + found, form % 1 + " " + later]), order, form)
+            self.assertEqual(self.judged([(form % 1).replace("12-28", "12-27") + " " + found]), other, form)
+        for one, two, want in (("999", "998", None), ("1001", "0999", order)):  # behind the microseconds nothing is compared: cut, not rounded
+            self.assertEqual(self.judged(["2026-12-28T10:00:02.000000" + one + "Z " + found, "2026-12-28T10:00:02.000000" + two + "Z " + later]) if one == "999" else
+                             self.judged(["2026-12-28T10:00:02.00000" + one + "Z " + found, "2026-12-28T10:00:02.00000" + two + "Z " + later]), want)
+        times = sr.line_times("coordinator", {"lines": ["2026-12-28T10:00:02.999999999Z " + found]})
+        self.assertEqual(times, [dt.datetime(2026, 12, 28, 10, 0, 2, 999999, tzinfo=dt.timezone.utc)])
+        for before, why in (("2026-12-28 10:00:02", "it is a time without a zone"), ("2026-12-28T10:00:02.5", "it is a time without a zone"), ("Dec 28 10:00:02", "it is no time that can be read"), ("text 2026-12-28T10:00:02Z", "it is no time that can be read"),
+                            ("2026-12-28T10:00:02Z info", "it is no time that can be read"), ("2026-12-28T10:00:02.1234567891Z", "it is no time that can be read"), ("2026-13-28T10:00:02Z", "it is no time that can be read"), ("2026-12-28T10:00Z", "it is no time that can be read"),
+                            ("[inf]", "it is no time that can be read"), ("2026-12-28T10:00:02 UTC", "it is no time that can be read")):
+            for lines in ([before + " " + found], ["2026-12-28T10:00:01Z " + found, before + " " + later]):
+                self.assertEqual(self.judged(lines), unread, before)
+                self.assertEqual(self.more, [{"line": len(lines), "before_it": '"%s":NOT_OUR_WORDS' % before, "why": why}])
+        for lines, n in ((["2026-12-28T10:00:02Z " + found, later], 2), (["2026-12-28T10:00:02Z " + found, later, later], 2), ([found, "2026-12-28T10:00:02Z " + later], 1)):
+            self.assertEqual(self.judged(lines), unread)
+            self.assertEqual(self.more, [{"line": n, "before_it": "", "why": "other lines of this log have a time"}])
+
+    def test_a_log_without_times_says_what_is_not_proven(self):
+        logs = {n: {"lines": ["2026-12-28T10:00:02Z " + coordinator("FOUND_OPEN")] if n == "seo" else [coordinator("FOUND_OPEN")] * 2} for n in ("seo", "legal", "coordinator")}
+        self.assertEqual(sr.order_not_proven(logs), "; NOT PROVEN for coordinator, legal: the lines were given without their times, so nobody saw that they are in their order and of this deployment")
+        self.assertEqual(sr.order_not_proven({"seo": logs["seo"]}), "")
 
     def test_a_reason_that_is_no_text(self):
         for reason in (None, 1, ["FOUND_OPEN"], {}):
@@ -659,40 +854,27 @@ class TheTrigger(act.Base):
         self.assertLess(rs.TRIGGER_HAS_ENDED + dt.timedelta(minutes=5), sr.CAPTURE_WINDOW)
 
     def test_the_real_trigger_has_ended_by_then(self):
-        """Whatever it hears: no answer at all, a coordinator that was cut off after the booking, or one after the other. Two and a half minutes are left for the start of its container."""
+        """Whatever it hears: no answer at all, a coordinator that was cut off after the booking, or one after the other. More than two minutes are left for the start of its container."""
         told = real_lines()["trigger"]
-        self.assertEqual({how: end for how, (end, _) in told.items()}, {"no answer": "refused", "cut off after the booking": 3, "no answer first, then cut off": 3, "nothing due": 0, "a day ahead": 0, "further ahead": 3})
-        self.assertLessEqual(max(seconds for _, seconds in told.values()) + 150, 13 * 60)
-
-    def test_a_day_to_the_moment(self):
-        due = dt.datetime(2026, 12, 29, 11, tzinfo=dt.timezone.utc)
-        run = type("Run", (), {"chain": sr.Chain([{"step": "closed-configuration", "status": "PASS", "facts": {"first_due_utc_seconds": int(due.timestamp())}}], "0" * 64, False)})
-        self.assertIsNone(sr.not_more_than_a_day_ahead(run, due - dt.timedelta(days=1)))
-        with self.assertRaisesRegex(sr.Refused, "^FIRST_DUE_MORE_THAN_A_DAY_AHEAD$"):
-            sr.not_more_than_a_day_ahead(run, due - dt.timedelta(days=1, microseconds=1))
+        self.assertEqual({how: end for how, (end, _) in told.items()}, {"no answer": "refused", "cut off after the booking": 3, "no answer first, then cut off": 3, "nothing due": 0, "a day ahead": 0,
+                                                                              "further ahead before a first backup": 0,  # a sitting by night (D12: up to 28 hours): no wait until three any more
+                                                                              "further ahead after one": 3, "a failed backup, nothing due": 3, "blocked, nothing due": 3, "blocked, then not": 0})
+        self.assertLessEqual(max(seconds for _, seconds in told.values()) + 140, 13 * 60)
 
     def test_a_sitting_by_night(self):
-        """D12 gives a sitting that closes closed-configuration after midnight a first due up to 28 hours ahead; the trigger takes more than a day (and 15 minutes) for a wrong clock and would end with exit 3."""
+        """D12 gives a sitting that closes closed-configuration after midnight a first due up to 28 hours ahead. Since round 5 of the programs the trigger ends well over it, as long as no backup was ever booked: nothing waits."""
         self.begin_a_sitting(at=dt.datetime(2026, 12, 28, 8, 5, tzinfo=dt.timezone.utc))  # 00:05 in Los Angeles
         self.assertIsNone(self.command("init"))
-        for step in act.o22.STEPS[:act.o22.STEPS.index(SCHEDULE)]:
+        self.walk_on(act.o22.STEPS[:act.o22.STEPS.index(SCHEDULE) + 1])
+        due = dt.datetime.fromtimestamp(sr.chain_facts(self.chain(), "closed-configuration")["first_due_utc_seconds"], dt.timezone.utc)
+        self.assertEqual(due, dt.datetime(2026, 12, 29, 11, tzinfo=dt.timezone.utc))
+        self.assertGreater(due - self.production.at, dt.timedelta(days=1))
+
+    def walk_on(self, steps):
+        for step in steps:
             self.assertIsNone(self.begin(step, self.files(step)), step)
             if step not in ("decisions", "secret-provision"):
                 self.assertIsNone(self.close(step, self.close_file(step)), step)
-        due = dt.datetime.fromtimestamp(sr.chain_facts(self.chain(), "closed-configuration")["first_due_utc_seconds"], dt.timezone.utc)
-        self.assertEqual(due, dt.datetime(2026, 12, 29, 11, tzinfo=dt.timezone.utc))
-        before, day = self.state(), dt.timedelta(days=1)
-        self.assertGreater(due - self.production.at, day)
-        self.production.at = due - day - dt.timedelta(minutes=3)
-        self.assertEqual(self.begin(SCHEDULE, self.files(SCHEDULE)), "FIRST_DUE_MORE_THAN_A_DAY_AHEAD")
-        self.assertEqual(self.told, [{"begin_not_before": "2026-12-28T11:00:00.000000Z", "in_los_angeles": "2026-12-28 03:00"}])
-        self.assertEqual(self.state(), before)
-        self.assertNotIn("too_late", sr.status(self.run))
-        self.production.at = due - day
-        self.assertIsNone(self.begin(SCHEDULE, self.files(SCHEDULE)))
-        ev = self.close_file(SCHEDULE)
-        self.assertLess(due - sr.instant(sr.canonical_instant(ev["trigger_runs"]["deployment_created_at"])), day)
-        self.assertIsNone(self.close(SCHEDULE, ev))
 
     def test_an_export_before_it_would_have_ended(self):
         ev = self.opened(SCHEDULE)
@@ -733,6 +915,61 @@ class TheTrigger(act.Base):
             ("the log of an owner too", {**ev, "supervisor_logs": {"coordinator": row, "seo": row}}, "(SUPERVISOR_LOG_SERVICES|SCHEDULE_DEPLOYMENT_IDS.*)"),
             ("the log of an older deployment", {**ev, "supervisor_logs": {"coordinator": {**row, "deployment_id": "00000000-0000-4000-8000-00000000abcd"}}}, ".*coordinator")])
         self.assertIsNone(self.close(SCHEDULE, ev))
+
+
+class OverMidnight(act.Base):
+    """A sitting that begins at 22:30 in Los Angeles and crosses midnight in the middle of a step. Round 33 walked all 24 of them; here those that look at the day."""
+    MIDNIGHT = dt.datetime(2026, 12, 28, 8, tzinfo=dt.timezone.utc)
+
+    def in_the_evening(self, step):
+        """Everything before `step`; then it is a minute before midnight."""
+        self.begin_a_sitting(at=self.MIDNIGHT - dt.timedelta(minutes=90))
+        self.assertIsNone(self.command("init"))
+        self.walk_on(act.o22.STEPS[:act.o22.STEPS.index(step)])
+
+    walk_on = TheTrigger.walk_on
+
+    def recorded(self):
+        return dt.datetime.fromtimestamp(sr.chain_facts(self.chain(), "closed-configuration")["first_due_utc_seconds"], dt.timezone.utc)
+
+    def test_between_begin_and_close(self):
+        for step in ("secret-commit", CONTROL, "crash-notification", SCHEDULE):
+            with self.subTest(step):
+                rs.restart(self)
+                self.in_the_evening(step)
+                self.production.at = max(self.production.at, self.MIDNIGHT - dt.timedelta(minutes=1))
+                self.assertIsNone(self.begin(step, self.files(step)))
+                self.production.at = max(self.production.at, self.MIDNIGHT + dt.timedelta(minutes=1))
+                self.assertIsNone(self.close(step, self.close_file(step)))
+                self.walk_on(act.o22.STEPS[act.o22.STEPS.index(step) + 1:act.o22.STEPS.index(SCHEDULE) + 1])
+                self.assertEqual(self.recorded(), dt.datetime(2026, 12, 28, 11, tzinfo=dt.timezone.utc))  # that of the evening, to the end
+
+    def test_the_file_before_and_the_close_after_it(self):
+        """closed-configuration is the only step that asks for the day: FIRST_DUE_INVALID, nothing is recorded, and what it says to do leads on."""
+        step = "closed-configuration"
+        self.in_the_evening(step)
+        self.production.at = self.MIDNIGHT - dt.timedelta(minutes=20)
+        self.assertIsNone(self.begin(step, self.files(step)))
+        ev = self.close_file(step)
+        self.assertLess(self.production.at, self.MIDNIGHT)
+        before, self.production.at = self.state(), self.MIDNIGHT + dt.timedelta(seconds=30)
+        self.assertEqual(self.close(step, ev), "FIRST_DUE_INVALID")
+        self.assertEqual(self.state(), before)
+        [more] = self.told
+        due = int(dt.datetime(2026, 12, 29, 11, tzinfo=dt.timezone.utc).timestamp())
+        self.assertEqual(more["it_must_be"], due)
+        self.assertIn("set BACKUP_FIRST_DUE_UTC_SECONDS=%d on observer, commit, deploy observer" % due, more["how"])
+        early = ev["committed_at"]
+        self.production.wait(seconds=30)
+        late = sr.stamp(self.production.at)
+        self.production.wait(seconds=30)
+        self.production.deploy("observer")
+        self.production.wait(seconds=30)
+        again = self.close_file(step, again=True)
+        self.assertEqual(again["backup_first_due_utc_seconds"], due)
+        self.assertIsNone(self.close(step, {**again, "committed_at": {s: late if s == "observer" else early for s in again["staged_services"]}}))
+        self.walk_on(act.o22.STEPS[act.o22.STEPS.index(step) + 1:act.o22.STEPS.index(SCHEDULE) + 1])
+        self.assertEqual(int(self.recorded().timestamp()), due)
 
 
 class TheExport(act.Base):

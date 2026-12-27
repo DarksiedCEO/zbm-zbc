@@ -64,6 +64,13 @@ class Completion:
   publish(self.path,raw)
   self.published=copy.deepcopy(value)
   return value
+ def resume(self,due,run):
+  """After a restart: the file counts again if it is what the evidence of now gives."""
+  if self.published is not None:return
+  if not self.path.exists():self.publish(due,run);return
+  _,expected=self.evidence(due,run)
+  if self.load(self.path,2048)!=expected:raise Refused('completion durable evidence changed')
+  self.published=expected
  def read(self,due,run):
   if self.published is None:raise Refused('completion publication unconfirmed; reconciliation required')
   before,expected=self.evidence(due,run)

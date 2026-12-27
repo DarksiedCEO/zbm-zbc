@@ -24,13 +24,17 @@ def sizes(source):
  return size,n
 def stored(source,member=None):
  """The whole store, of any size: name, bytes and digest of every file. In pieces, so that a large one needs no memory."""
- out={}
- for p in entries(source):
-  h=hashlib.sha256();n=0
-  with open(p,'rb') as f:
-   while part:=f.read(1048576):h.update(part);n+=len(part)
-  out[str(p.relative_to(source))]={'bytes':n,'sha256':h.hexdigest()}
- return out
+ for last in (False,False,True):
+  out={}
+  try:
+   for p in entries(source):
+    h=hashlib.sha256();n=0
+    with open(p,'rb') as f:
+     while part:=f.read(1048576):h.update(part);n+=len(part)
+    out[str(p.relative_to(source))]={'bytes':n,'sha256':h.hexdigest()}
+   return out
+  except FileNotFoundError: # a running application has just replaced it: listed anew
+   if last:raise
 def source_inventory(source,member=None):
  """What a backup may take."""
  from member_limits import limits

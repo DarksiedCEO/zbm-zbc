@@ -4,6 +4,10 @@ from http.server import BaseHTTPRequestHandler,HTTPServer
 from socketserver import ThreadingMixIn
 MEMBERS=('ledger','finance','legal','compliance','seo')
 MAX_BODY=4*1024*1024
+# Every Python application reads the whole Ledger once when it starts. 32 MiB is sixteen times what a backup of the Ledger may hold, and what a container of
+# 512 MB can carry: the application needs about four times the answer (its pieces, joined, parsed) and its supervisor once. backup_room.py measures it.
+WHOLE_LEDGER=('GET','/ledger/entries');MAX_LEDGER=32*1024*1024
+def cap(method,path):return MAX_LEDGER if (method,path)==WHOLE_LEDGER else MAX_BODY
 class Refused(RuntimeError):pass
 class NotTaken(Refused):
  """This one request certainly had no effect and never will. In doubt never raise it."""
@@ -20,7 +24,8 @@ def decode(b):
  except (ValueError,UnicodeError):raise Refused('JSON') from None
 def key(root,boots,source,target):
  return hmac.new(root.encode(),b'cold-dependency-v1\0'+enc({'source':source,'target':target,'boots':boots}),hashlib.sha256).digest()
-def mac(k,kind,meta,body):return hmac.new(k,kind.encode()+b'\0'+enc(meta)+b'\0'+body,hashlib.sha256).hexdigest()
+def mac(k,kind,meta,body):
+ h=hmac.new(k,kind.encode()+b'\0'+enc(meta)+b'\0',hashlib.sha256);h.update(body);return h.hexdigest() # no second copy of a large body
 def refusal_key(root,source,target):
  # Without the roster: a new supervisor knows neither the old boots nor their pair key.
  return hmac.new(root.encode(),b'cold-dependency-not-taken-v1\0'+enc({'source':source,'target':target}),hashlib.sha256).digest()
@@ -108,7 +113,7 @@ class Authority:
    label=src+' '+meta['method']+' '+meta['path'];self.counts[label]=self.counts.get(label,0)+1
   try:
    status,hs,out=self.forward(meta['method'],meta['path'],meta['headers'],body)
-   if type(status)is not int or not 100<=status<=599 or len(out)>MAX_BODY:raise Refused('response envelope')
+   if type(status)is not int or not 100<=status<=599 or len(out)>cap(meta['method'],meta['path']):raise Refused('response envelope')
    reply={'request_sha256':digest(enc(meta)),'status':status,'headers':hs,'bytes':len(out)}
    signature=mac(k,'response',reply,out)
    with self.lock:self.seen[nonce]=(meta['expires'],'DONE')
@@ -129,7 +134,7 @@ class Client:
   k=key(self.root,self.boots,self.source,self.target)
   reply,out,sig=self.exchange(meta,body,mac(k,'request',meta,body)) # exactly one effect attempt
   if type(reply)is dict and set(reply)=={'request_sha256','not_taken'} and reply['not_taken']is True and reply['request_sha256']==digest(enc(meta)) and out==b'' and hmac.compare_digest(sig,mac(refusal_key(self.root,self.source,self.target),'not-taken',reply,out)):raise NotTaken('refused by target')
-  if type(reply)is not dict or set(reply)!={'request_sha256','status','headers','bytes'} or reply['request_sha256']!=digest(enc(meta)) or type(reply['status'])is not int or reply['bytes']!=len(out) or len(out)>MAX_BODY or not hmac.compare_digest(sig,mac(k,'response',reply,out)):raise Refused('response authentication')
+  if type(reply)is not dict or set(reply)!={'request_sha256','status','headers','bytes'} or reply['request_sha256']!=digest(enc(meta)) or type(reply['status'])is not int or reply['bytes']!=len(out) or len(out)>cap(method,path) or not hmac.compare_digest(sig,mac(k,'response',reply,out)):raise Refused('response authentication')
   return reply['status'],reply['headers'],out
 
 def expire(sock):
@@ -193,6 +198,7 @@ def handler(callback,remote=False):
    except Exception:pass
    self.close_connection=True;self.send_response(status);self.send_header('Content-Length',str(len(out)));self.send_header('Connection','close')
    for k,v in hs.items():self.send_header(k,v)
+   if len(out)>65536:self.connection.settimeout(30) # the timer above ends it all the same
    self.end_headers()
    try:self.wfile.write(out)
    except OSError:pass

@@ -7,6 +7,8 @@ import re,threading,os
 from pathlib import Path
 from owner_wire import Refused
 PART=131072;LINE=16384;MARKS=16;KEPT=3
+# The supervisor's own question every 15 s would push an application's error out of these files within a day.
+ASKED=re.compile(rb'[^\n]*127\.0\.0\.1:[0-9]+ - "GET (/health|/seo/v1/status|/seo/v1/pricing|/ledger/verify) HTTP/1\.[01]" 200[^\n]*\n')
 MARK=re.compile(rb'ledger-rust: (INSTANCE|CLEAN_SHUTDOWN) |PYTHON_(CLEAN_SHUTDOWN|NATIVE_READY) ')
 def prune(root,keep=KEPT):
  """The logs of the last few applications stay; older ones go by name."""
@@ -15,7 +17,7 @@ def prune(root,keep=KEPT):
 class ChildLog:
  def __init__(self,path):
   self.path=Path(path);prune(self.path.parent);self.path.with_suffix('.old.log').unlink(missing_ok=True)
-  self.file=open(self.path,'wb',buffering=0);self.lock=threading.Lock();self.marks=[];self.line=b'';self.long=False;self.size=0
+  self.file=open(self.path,'wb',buffering=0);self.lock=threading.Lock();self.marks=[];self.line=b'';self.long=False;self.size=0;self.rest=b''
   self.read,self.write=os.pipe();self.thread=None
  def started(self):
   """The application holds its own end now."""
@@ -28,6 +30,8 @@ class ChildLog:
     try:self.keep(data)
     except (OSError,ValueError):pass
   except OSError:pass
+  try:self.write_out(self.rest)
+  except (OSError,ValueError):pass
  def look(self,data):
   for i,part in enumerate(data.split(b'\n')):
    if i:self.end()
@@ -39,6 +43,11 @@ class ChildLog:
     if len(self.marks)<MARKS:self.marks.append(self.line.decode('utf-8','replace')) # more than one of a kind is refused by the reader anyway
   self.line=b'';self.long=False
  def keep(self,data):
+  data=self.rest+data;i=data.rfind(b'\n')+1;self.rest=data[i:]
+  if len(self.rest)>1024:i=len(data);self.rest=b''
+  self.write_out(ASKED.sub(b'',data[:i]))
+ def write_out(self,data):
+  if not data:return
   if self.size+len(data)>PART:
    self.file.close();os.replace(self.path,self.path.with_suffix('.old.log'));self.file=open(self.path,'wb',buffering=0);self.size=0
   self.file.write(data);self.size+=len(data)

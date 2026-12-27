@@ -162,7 +162,7 @@ class Operator:
             if self.locked:
                 raise sr.Refused("KEYSTORE_READ_FAILED")
             return get_key(run_id)
-        for p in (patch.object(dt, "datetime", Clock), patch.object(sr, "TRIGGER_HAS_ENDED", rs.TRIGGER_HAS_ENDED), patch.object(sr, "open_blockers", BLOCKERS), patch.object(sr, "confirm", self.types_the_phrase),
+        for p in (patch.object(dt, "datetime", Clock), patch.object(sr, "TRIGGER_HAS_ENDED", rs.TRIGGER_HAS_ENDED), patch.object(sr, "first_due_for", rs.FIRST_DUE_FOR), patch.object(sr, "open_blockers", BLOCKERS), patch.object(sr, "confirm", self.types_the_phrase),
                   patch.object(sr, "ask", self.looks_it_up), patch.object(sr, "run_writer_process", self.runs_the_writer), patch.object(self.ks, "get_key", key)):
             self.enterContext(p)
         self.baseline["captured_at"] = sr.stamp(at)

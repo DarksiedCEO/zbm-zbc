@@ -12,6 +12,7 @@ import application_watch
 import backup_room
 import cold_capture
 import condition
+import could_book
 import owner_rearm
 import recovery_service
 import schedule_state
@@ -129,14 +130,13 @@ class Refusals(told.Sitting):
         w = self.begin()
         real = w.c.clients["legal"]
         w.c.clients["legal"] = NS(call=lambda p, b: {**real.call(p, b), "capacity_policy_sha256": "0" * 64})
-        with patch("coordinator.configured", lambda: True), patch("condition.configured", lambda: True):
+        with patch("coordinator.configured", lambda: True), patch("could_book.configured", lambda: True):
             for m in MEMBERS:
                 if m != "legal":
                     c = w.c.clients[m]
-                    w.c.clients[m] = NS(call=lambda p, b, c=c: {**c.call(p, b), "capacity_policy_sha256": condition.fingerprint()})
+                    w.c.clients[m] = NS(call=lambda p, b, c=c: {**c.call(p, b), "capacity_policy_sha256": could_book.fingerprint()})
             self.go(DAY, trigger=True)
-        self.assertEqual(len(self.taken("MISSING_TRIGGER", "None was begun.", "why: OWNER_CAPACITY_POLICY_MISMATCH, at legal, before it began", "give legal the same BACKUP_CAPACITY_POLICY")), 1)
-        self.assertEqual(len(self.taken("LIMITS", "legal has another BACKUP_CAPACITY_POLICY")), 1)
+        self.assertEqual(len(self.taken("NO_BACKUP_POSSIBLE", "OWNER_CAPACITY_POLICY_MISMATCH, at legal", "The business is open", "give legal the same BACKUP_CAPACITY_POLICY")), 1)
         self.assertFalse([m.text for m in self.mails if "nothing" in m.text.lower()])
 
     def test_a_failed_upload_names_step_and_service(self):
@@ -232,7 +232,7 @@ class TheApplication(told.Sitting):
 
     def test_no_question_is_on_its_way_when_the_stop_begins(self):
         import threading
-        o = NS(member="finance", phase="OPEN", child=object())
+        o = NS(member="finance", phase="OPEN", child=object(), scheduler_control=None)
         began, go, ended = threading.Event(), threading.Event(), []
 
         def req(*a):
@@ -255,7 +255,7 @@ class TheApplication(told.Sitting):
 
 
     def test_an_answer_of_the_application_before_says_nothing_of_this_one(self):
-        o = NS(member="finance", phase="OPEN", child="old")
+        o = NS(member="finance", phase="OPEN", child="old", scheduler_control=None)
         w = application_watch.Watch(o)
         o.req = lambda *a: (200, {"status": "ok"})
         w.look()
@@ -384,7 +384,7 @@ class OldVolumes(told.Sitting):
         w = self.begin()
         w.deploy("seo")
         self.assertTrue(self.operator(w))
-        self.assertTrue(w.c.doc["rearm_identity"])
+        self.assertTrue(w.c.doc["number"])
         w.deploy("seo")
         w.owners["legal"].breaks = "start"
         self.assertNotEqual(w.reopen(), "OPENED")  # some have its name already, run.json has not
@@ -428,17 +428,6 @@ class OldVolumes(told.Sitting):
         self.assertEqual((w.all_open(), w.owners["legal"].journal.doc["run"]), (True, None))
         self.go(DAY, trigger=True)
         self.assertEqual(len(w.b2), 20)
-
-    def test_rearm_idle_a_second_time_says_that_it_is_shut(self):
-        w = self.begin()
-        self.go(DAY, trigger=True)
-        w.deploy("seo", clean=True)
-        self.assertEqual(self.command(w, "rearm-idle"), "OPENED")
-        self.assertEqual(self.command(w, "rearm-idle"), "OPENED")
-        w.deploy("ledger")
-        self.look.look()
-        w.c.front.close()
-        self.assertEqual(self.command(w, "rearm-idle"), "it stays shut")
 
     def test_a_missed_day_of_an_early_draft(self):
         """Round 4, 15."""
@@ -540,7 +529,12 @@ class TheTrigger(told.TheSecondVoice):
 
     def test_a_due_further_ahead_than_a_day(self):
         self.begin(due_in=3 * DAY)
-        self.assertEqual(self.trigger()[0], 3)
+        self.assertEqual(self.trigger()[0], 0)  # before a first backup it may be any day
+        w = self.begin(due_in=0)
+        self.assertEqual(self.trigger()[0], 0)
+        v = w.observer.schedule.current()
+        with patch.object(w.observer.schedule, "monitoring", lambda: {"state": "ARMED", "expected_due": v["due"] + 3 * DAY}):
+            self.assertEqual(self.trigger()[0], 3)
         self.begin(due_in=DAY - 60)
         self.assertEqual(self.trigger()[0], 0)
 

@@ -118,7 +118,7 @@ def nobody_answers(s, name="finance"):
 
 def restarts_without_end(s):
     s.each = lambda: s.w.deploy("seo", clean=False) or setattr(s.look, "seen", None)
-    s.strange = patch.object(self_open, "acceptable", lambda *a: None)
+    s.strange = patch.object(self_open, "ask_all", lambda *a: None)
     s.strange.start()
 
 
@@ -156,7 +156,7 @@ TABLE = (
     (busy_and_shut, ("NOT_SETTLED", "BUSY", "none of the five"), True, True, 1800),
     (a_backup_that_hangs, ("NOT_SETTLED", "BUSY"), True, False, 10800),
     (killed, ("NOT_HEARD", "Nobody knows"), False, False, 900),
-    (a_failed_backup, ("BACKUP_FAILED", "until a person has ended it", "what to do: repair end-backup cold-", ", then repair reopen"), True, True, 0),
+    (a_failed_backup, ("no ", "what to do: repair end-backup cold-", ", then repair reopen"), True, True, 0),
     (lambda s: None, ("MISSING_TRIGGER", "no complete backup for the due of"), True, False, 7200 + 900),
     (a_backup_that_hangs, ("OVERDUE", "has not ended"), True, False, 7200 + 900),
     (archive_full, ("ARCHIVE_FULL", "legal"), True, False, 0),
@@ -213,9 +213,11 @@ class TheTable(Sitting):
         self.begin(due_in=0)
         a_failed_backup(self)
         self.go(30 * DAY, trigger=True)
-        days = {m.text.split("for the due of ")[1][:10] for m in self.taken("BACKUP_FAILED")}
-        self.assertGreaterEqual(len(days), 30)
-        self.assertTrue(all("that has to be ended first" in m.text for m in self.taken("BACKUP_FAILED")[1:]))
+        self.assertEqual(len(self.taken("ZBM backup: BACKUP_FAILED")), 1)
+        state = self.taken("ZBM backup: NO_BACKUP_POSSIBLE", "A_BACKUP_FAILED_AND_BLOCKS_ALL_OTHERS", "The business is open", "what to do: repair end-backup cold-", ", then repair reopen")
+        self.assertGreaterEqual(len({m.at // DAY for m in state}), 30)
+        self.assertLessEqual(len(self.taken()), 32)  # one a day, not two
+        self.assertTrue(all(m.text.count("what to do:") == 1 for m in self.mails))
         self.w.b2 = {}
         self.assertTrue(self.operator(self.w))
         n = len(self.mails)
@@ -512,7 +514,7 @@ class TheSecondVoice(Sitting):
         self.begin(due_in=0)
         self.w.b2 = None
         self.assertEqual(self.trigger(), (0, 0))
-        self.go(STEP)
+        self.go(3 * STEP)
         doc, mails = dict(self.w.c.doc), len(self.mails)
         self.assertEqual([self.trigger() for _ in range(20)], [(3, 0)] * 20)
         self.go(STEP)

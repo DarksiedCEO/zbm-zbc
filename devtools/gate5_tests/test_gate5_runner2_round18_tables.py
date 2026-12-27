@@ -41,7 +41,7 @@ def pin_holds(module, name, value):
     return repr(got) == repr(oracle_tables.TABLES[module][name])
 
 
-# What runner2_support.py changes for the tests, by hand: in one process with it (the command of ci.yml) the module does not hold what its file says. These three are read from the file; every other name is asked of the module itself, so
+# What runner2_support.py changes for the tests, by hand: in one process with it (the command of ci.yml) the module does not hold what its file says. These are read from the file; every other name is asked of the module itself, so
 # a further change of the support shows here.
 CHANGED_FOR_TESTS = {"sitting_runner": ("IMAGE_SOURCE_COUNT", "IMAGE_SOURCE_DIGEST", "TRIGGER_HAS_ENDED")}
 
@@ -157,7 +157,7 @@ class TestsDoNotAskTheCode(unittest.TestCase):
         "searches or prepares what the code wrote or listed; the expectation is a literal": """
             test_the_way_out_of_a_shut_business begin_with close_export facts_of rest test_the_rollback_of_routing_is_deployed test_it_promises_what_is_true said test_what_the_writer_staged_is_never_discarded
             test_a_deploy_that_was_pressed_too_early_is_looked_for_first test_the_time_a_refused_trigger_needs test_the_time_of_a_deployment_that_only_the_export_shows_is_no_commit
-            test_an_export_before_it_would_have_ended test_a_log_that_was_read_before_a_refused_trigger_has_ended test_the_form_of_a_row test_a_reason_that_is_no_text test_every_line_that_can_be_written_has_a_known_set_of_keys test_a_sitting_by_night test_the_observer test_whose_lines_they_are test_every_subject_is_in_the_checklist test_the_last_line test_a_no_names_what_no_step_explains_and_only_then
+            test_an_export_before_it_would_have_ended test_a_log_that_was_read_before_a_refused_trigger_has_ended test_the_form_of_a_row test_a_reason_that_is_no_text test_every_line_that_can_be_written_has_a_known_set_of_keys test_the_observer test_whose_lines_they_are test_every_subject_is_in_the_checklist test_the_last_line test_a_no_names_what_no_step_explains_and_only_then
             test_a_finding_rules_the_screen_only_while_the_run_goes_on opened_by test_what_only_the_freeze_has_seen_is_not_explained
             beside_records lay refusal times test_a_deployment_of_before_the_commit test_one_look_without_an_answer test_the_older_keychain_is_named
             phases stop_record markers test_stop_between_decisions_unknown_and_its_pass_inside_begin

@@ -9,7 +9,7 @@ from pathlib import Path
 from leftover import publish
 from owner_wire import canonical,decode,Refused
 CAP=65536;TERMINAL=24576
-COMMANDS=('quiesce-originals','verify-sealed','resume-originals','publish-originals','resume-sealed','retry-upload','verify-remote','finish-cleanup')
+COMMANDS=('retry-upload','verify-remote','finish-cleanup')
 def digest(v):return hashlib.sha256(canonical(v)).hexdigest()
 def require(v):
  if not v:raise Refused('repair evidence/state refused')

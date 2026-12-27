@@ -185,9 +185,10 @@ class TheLastWrite(Days):
                 with self.fails("advance.json", 2, 3):  # again when it is made good
                     self.day(w)
                 self.assertEqual((self.phase(w), w.c.doc["phase"], w.c.doc["receipts"]), ("PENDING", "OPEN", {}))
-                if restarts:  # that is said, and a person's command is enough
+                if restarts:  # one word was missing, no more: it is written, and what is shut is told
                     w.deploy("seo")
-                    self.assertEqual(self_open.SelfOpen(w.c).look(), "STAYS_SHUT_RUN_NOT_IDLE")
+                    look = self_open.SelfOpen(w.c)
+                    self.assertEqual((look.look(), look.look(), self.phase(w)), ("BOOKING_TAKEN_BACK", "STAYS_SHUT_OWNER_WAS_NOT_LEFT_IN_ORDER", "DONE"))
                     self.assertTrue(self.operator(w))
                 else:
                     self.assertEqual((self_open.SelfOpen(w.c).look(), self.phase(w)), ("BOOKING_TAKEN_BACK", "DONE"))
@@ -196,7 +197,7 @@ class TheLastWrite(Days):
 
     def test_a_next_run_that_was_never_published_is_not_called_done(self):
         w = self.begin()
-        with patch.object(schedule_advance, "finish", side_effect=Refused("cut off")):  # advance.json says PENDING, run.json is still the old one
+        with patch.object(schedule_advance, "remove_exact", side_effect=Refused("cut off")):  # advance.json says PENDING, run.json is still the old one
             self.day(w)
         self.assertEqual((self.phase(w), w.c.doc["phase"]), ("PENDING", "RETIRED"))
         schedule_advance.settle(w.c)
@@ -244,9 +245,8 @@ class AVolumeThatWasPutBack(Days):
     def test_not_if_the_owners_do_not_agree_or_a_backup_was_finished_since(self):
         w = self.old(2)
         j = w.owners["legal"].journal
-        j.doc = {**j.doc, "rearm_base": "9" * 64}
-        j.persist(j.doc)
-        self.assertEqual(self.command(w), "IDLE_RETIRED_JOURNAL_REQUIRED")
+        j.persist({**j.doc, "number": j.doc["number"] + 1})
+        self.assertEqual(self.command(w), "THE_VOLUMES_DO_NOT_FIT_TOGETHER_CONTACT_THE_COORDINATOR_OF_THIS_PROJECT_FIRST")
         w = self.begin()
         shutil.copytree(w.c.root, w.base / "copy")
         self.assertEqual(self.day(w), "OPEN")

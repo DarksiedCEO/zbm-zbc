@@ -50,7 +50,7 @@ def walk(now=None):
         return real(kind, ev, d, frozen, step=step, ctx=ctx, evidence_sha=evidence_sha, now=now)
     with rs.before_the_merge():
         frozen, git = r18.frozen_with(), sr.PlannedMerge(rs.reviewed_head())
-        with patch.object(sr, "verify_facts", note), patch.object(sr, "TRIGGER_HAS_ENDED", rs.TRIGGER_HAS_ENDED):  # the times of a real sitting
+        with patch.object(sr, "verify_facts", note), patch.object(sr, "TRIGGER_HAS_ENDED", rs.TRIGGER_HAS_ENDED), patch.object(sr, "first_due_for", rs.FIRST_DUE_FOR):  # the times of a real sitting
             walk.final = sr.rehearse(frozen, git=git, now=now).chain
     return frozen, seen
 

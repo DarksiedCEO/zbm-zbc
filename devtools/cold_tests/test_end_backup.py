@@ -210,7 +210,7 @@ class ARefusal(Person):
     def test_a_due_while_only_the_gate_is_shut_is_not_booked(self):
         w = self.begin()
         w.c.front.close()
-        self.assertEqual((w.due(), w.c.doc.get("schedule")), ("coordinator not ready", None))
+        self.assertEqual((w.due(), w.c.doc.get("schedule")), ("no backup can begin now", None))
 
 
 class AReopeningThatBreaks(Person):

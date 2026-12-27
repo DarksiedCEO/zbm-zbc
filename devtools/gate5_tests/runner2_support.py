@@ -28,6 +28,17 @@ except sr.Refused:  # a tree of a test that holds only a part of the sources
     pass
 # The clock of a raw test stands almost still, and no test waits 13 minutes. honest_operator.py has a clock of its own and puts the real value back; test_gate5_runner2_round31_words.py asks for the times.
 TRIGGER_HAS_ENDED, sr.TRIGGER_HAS_ENDED = sr.TRIGGER_HAS_ENDED, _dt.timedelta(0)
+# And a raw test has the real clock. One that runs over midnight in Los Angeles would write down the first due of one day and close on the next (GitHub, 2026-12-27 08:00 UTC): so for two hours the day is the one that it will be at their end.
+_STARTED, FIRST_DUE_FOR = _dt.datetime.now(_dt.timezone.utc), sr.first_due_for
+_ENDS = _STARTED + _dt.timedelta(hours=2)
+
+
+def one_day(now=None):
+    now = now or _dt.datetime.now(_dt.timezone.utc)
+    return _ENDS if _STARTED <= now < _ENDS else now
+
+
+sr.first_due_for = lambda now: FIRST_DUE_FOR(one_day(now))
 from table_pins import K  # round 18: every constant of the code as a pinned literal
 import oracle_facts as O  # round 16 (REDESIGN B): the literal oracle (imports nothing)
 from sentence_meanings import meaning  # round 25: what the sentence of each code must mean (imports nothing)

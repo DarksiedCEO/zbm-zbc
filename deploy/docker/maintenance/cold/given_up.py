@@ -9,8 +9,8 @@ from pathlib import Path
 from owner_wire import Refused,MEMBERS,canonical,decode
 from leftover import aside
 from metadata_retirement import read,save,sync
-PHASES=('OPEN','PUBLISHING','CLOSING','ALL_STOPPED_LOCKED','SEALING','ALL_SEALED','OPEN_SEALED','UPLOADING','REMOTE_VERIFIED','CLEANING','COMPLETE','RETIRING','RETIRED','FAILED','RECOVERY_REQUIRED','OPEN_REPAIRED')
-KEYS={'schema','run','phase','boots','receipts','barrier','seals','last_success','rearm_identity','schedule'}
+PHASES=('OPEN','PUBLISHING','CLOSING','ALL_STOPPED_LOCKED','SEALING','ALL_SEALED','OPEN_SEALED','UPLOADING','REMOTE_VERIFIED','CLEANING','COMPLETE','RETIRING','RETIRED','FAILED','RECOVERY_REQUIRED')
+KEYS={'schema','run','phase','boots','receipts','barrier','seals','last_success','number','schedule'}
 FILES=('completion.json','notifications/notification.json','advance.json','typed-repair-original.json','typed-cleanup-original.json','catalog-repair-original.json','cleanup-terminal-coordinator.json')
 def idle(d):
  """The run of an open business with nothing under way."""

@@ -662,6 +662,9 @@ class Sitting:
         time.sleep(3)
         end, answers, wrong = time.monotonic() + 40, [], []
 
+        def calm(says):
+            return says is None or set(says) == {"bad", "silent", "working", "unheard"} and says["bad"] is False and max(says["silent"], says["unheard"]) < 40
+
         def caller(name):
             while time.monotonic() < end:
                 began = time.monotonic()
@@ -670,7 +673,7 @@ class Sitting:
         for t in threads:
             t.start()
         while time.monotonic() < end:
-            wrong += [n for n in OWNERS if (r.control(n, {"member": n, "boot": "discover"}).get("application") or {"bad": False, "silent": 0}) not in [{"bad": False, "silent": k} for k in range(40)]]
+            wrong += [n for n in OWNERS if not calm(r.control(n, {"member": n, "boot": "discover"}).get("application"))]
             time.sleep(1)
         for t in threads:
             t.join()

@@ -21,7 +21,7 @@ def inspect(c):
  return {'run':c.doc['run'],'incident_sha256':digest(c.doc),'phase':c.doc['phase'],'repair':copy.deepcopy(c.doc.get('repair_rpc'))}
 
 def submit(c,body):
- if set(body)!={'command','run','incident_sha256'} or body['command']not in ('retry-upload','resume-originals','resume-sealed','finish-cleanup','recover-catalog'):raise Refused('fixed repair command')
+ if set(body)!={'command','run','incident_sha256'} or body['command']not in ('retry-upload','finish-cleanup','recover-catalog'):raise Refused('fixed repair command')
  with c.control_lock:
   if c.doc.get('ended'):raise Refused('this backup was ended')
   existing=c.doc.get('repair_rpc')
@@ -55,17 +55,15 @@ def submit(c,body):
   if existing is None:c.update(repair_rpc={'request':copy.deepcopy(body),'phase':'APPLYING','result':None})
   def execute():
    try:
-    from repair_cli import retry_upload,resume_originals,finish_cleanup
     if body['command']=='retry-upload':
      from typed_coordinator_repair import retry_upload as typed_retry
      result=typed_retry(c)
     elif body['command']=='recover-catalog':
      from recover_catalog import recover
      result=recover(c)
-    elif body['command']=='finish-cleanup':
+    else:
      from typed_cleanup_coordinator import finish_cleanup as typed_finish
      result=typed_finish(c)
-    else:result=resume_originals(c,sealed=body['command']=='resume-sealed')
     value=copy.deepcopy(c.doc['repair_rpc']);value.update(phase='RESOLVED',result=result);c.update(repair_rpc=value)
    except BaseException as exc:
     value=copy.deepcopy(c.doc['repair_rpc']);value.update(phase='UNRESOLVED',result={'error_type':type(exc).__name__,'action':'preserve incident; inspect evidence'})

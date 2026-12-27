@@ -208,7 +208,7 @@ ALLOWED_NAMES = {
     "canonical": "writes JSON"}
 ALLOWED_TEXTS = {
     "set_variables": "the plan's tool name: finds its operations", "cronSchedule": "the name of a field", ":": "joins a name", ".": "joins a name",
-    **dict.fromkeys(("CLOSED", "OPEN", "ARMED", "ACCEPTED"), "the words of the images' own log (supervisor_log.py); test_gate5_runner2_round30_real judges the lines of the real programs"), "PASS": "the operator's statement", "CRASHED": "the crash the operator makes",
+    **dict.fromkeys(("CLOSED", "OPEN", "ARMED", "ALERT", "ACCEPTED"), "the words of the images' own log (supervisor_log.py); test_gate5_runner2_round30_real judges the lines of the real programs"), "PASS": "the operator's statement", "CRASHED": "the crash the operator makes",
     "COMMISSIONED_CLOSED": "the commissioning program's output", "image": "the form of a source", "ledger": "a service's name",
     "compliance": "a service's name", "config.load": "where the operator reads that the log of Compliance ends (round 28)",
     "UNKNOWN": "the status of a begin record: finds what the operator gave at the begin"}

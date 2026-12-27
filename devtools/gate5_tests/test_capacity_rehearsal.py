@@ -27,8 +27,10 @@ def sizes(*rows):
 class TiedToTheCode(unittest.TestCase):
     def test_the_file_limit_is_the_one_of_the_backup(self):
         tree = ast.parse((ROOT / 'deploy/docker/maintenance/cold/cold_capture.py').read_text())
-        limits = [n.comparators[0].value for n in ast.walk(tree) if isinstance(n, ast.Compare) and ast.unparse(n.left) == 'len(files)']
-        self.assertEqual(limits, [32])
+        said = {t.id: n.value.value for n in tree.body if isinstance(n, ast.Assign) for t in n.targets if isinstance(t, ast.Name) and isinstance(n.value, ast.Constant)}
+        self.assertEqual(said.get('SOURCE_FILES'), 32)
+        asked = [ast.unparse(n) for n in ast.walk(tree) if isinstance(n, ast.Compare) and 'SOURCE_FILES' in ast.unparse(n)]
+        self.assertEqual(asked, ['n > SOURCE_FILES'])
         self.assertEqual(c.FILE_LIMIT, 32)
 
     def test_a_ledger_line_has_the_fields_of_the_rust_record_in_its_order(self):

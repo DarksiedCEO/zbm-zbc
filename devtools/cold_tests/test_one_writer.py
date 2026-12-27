@@ -240,11 +240,6 @@ class SlowOrEarly(World):
         t.join(5)
         self.assertEqual(done, [False])  # it looked, and it stays up
 
-    def test_rearm_idle_asks_whether_a_backup_runs(self):
-        w = self.begin()
-        with patch.object(w.c, "scheduled_worker", NS(is_alive=lambda: True), create=True), self.assertRaisesRegex(Refused, "coordinator busy"):
-            w.c.catalog_status("/repair", {"command": "rearm-idle"})
-
     def test_too_often_is_judged_on_what_is_true_under_the_lock(self):
         w = self.begin()
         w.deploy("seo", clean=True)
@@ -253,9 +248,9 @@ class SlowOrEarly(World):
         look.path.write_bytes(owner_wire.canonical({"schema": 2, "opened": [int(time.time())] * 3, "shut": None, "counted": 0, "days": []}))
         real = self_open.observer_binding
 
-        def a_person_is_faster(c):
+        def a_person_is_faster(c, by):
             self.assertEqual(w.reopen(), "OPENED")
-            return real(c)
+            return real(c, by)
         with patch.object(self_open, "observer_binding", a_person_is_faster):
             self.assertEqual((look.look(), w.all_open()), ("SETTLES", True))
 
@@ -270,7 +265,7 @@ class SlowOrEarly(World):
             return real(c) if len(seen) == 1 else None
         with patch("coordinator_rearm.before", one_look):
             v = w.c.catalog_status("/repair-status", {"command": "reopen"})
-        self.assertEqual((v["number"], v["last"]["number"], len(seen)), (1, 1, 1))
+        self.assertEqual((v["number"], v["last"]["number"], len(seen)), (v["number"], v["number"], 1))
 
     def test_the_readiness_line_may_come_a_moment_later(self):
         o = object.__new__(owner.Owner)

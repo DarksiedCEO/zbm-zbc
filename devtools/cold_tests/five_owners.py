@@ -107,6 +107,8 @@ class Owner:
     guard_identity = owner.Owner.guard_identity
     release_guard = owner.Owner.release_guard
     headers = owner.Owner.headers
+    pause = owner.Owner.pause
+    took = {}
 
     def req(self, path, headers=None):
         """The application's own port. says: what it answers, or None if it hangs."""
@@ -116,7 +118,7 @@ class Owner:
 
     def view(self, operation=None):
         d = self.journal.doc
-        return {"member": self.member, "boot": self.boot, "phase": self.phase, "run": d["run"], "child_pid": 7 if self.child else None, "fenced": self.fenced or self.journal.recovered, "in_doubt": self.fenced, "rearm_base": d.get("rearm_base"), "busy": False,
+        return {"member": self.member, "boot": self.boot, "phase": self.phase, "run": d["run"], "child_pid": 7 if self.child else None, "fenced": self.fenced or self.journal.recovered, "in_doubt": self.fenced, "number": d.get("number", 0), "busy": False,
                 "left_in_order": self.left_in_order() is not None, "application": self.application.says(), "last_success": d.get("last_success"), "operations": copy.deepcopy(owner.Owner.visible_operations(self))}
 
     def start(self, initial=False):
@@ -303,7 +305,7 @@ class World:
 
 class InAWorld(unittest.TestCase):
     def setUp(self):
-        for thing, name, value in ((os, "fsync", lambda fd: None), (coordinator, "Front", Front), (b2_catalog.Catalog, "publish", publish_catalog), (original_repair, "require_quiescent", lambda: None), (original_repair, "require_fresh_namespace", lambda: None), (owner_rearm, "require_quiescent", lambda: None), (rearm, "time", NS(monotonic=time.monotonic, sleep=lambda s: time.sleep(s / 50))), (owner_rearm, "require_fresh_namespace", lambda: None),
+        for thing, name, value in ((os, "fsync", lambda fd: None), (coordinator, "Front", Front), (b2_catalog.Catalog, "publish", publish_catalog), (original_repair, "require_quiescent", lambda: None), (original_repair, "require_fresh_namespace", lambda: None), (owner_rearm, "require_quiescent", lambda: None), (rearm, "time", NS(time=time.time, monotonic=time.monotonic, sleep=lambda s: time.sleep(s / 50))), (owner_rearm, "require_fresh_namespace", lambda: None),
                                    (owner_rearm, "permission", lambda o, i: rearm.permit(o.world.c, {"kind": "idle-rearm-permit", "member": o.member, "boot": o.boot, "identity": i}))):
             self.enterContext(patch.object(thing, name, value))
         self.enterContext(contextlib.redirect_stdout(io.StringIO()))

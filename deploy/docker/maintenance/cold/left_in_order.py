@@ -26,7 +26,7 @@ def leave(o,seconds):
  o.front.close(min(10,seconds));o.relay_mode='DRAIN'
  while o.relay.active and time.monotonic()<end:time.sleep(.05)
  if o.relay.active or o.relay.unknown:raise Refused('dependency outcome unresolved')
- if o.scheduler_control is not None:o.scheduler_control.command('pause')
+ o.pause()
  o.why='STOP';o.phase='CLOSED';o.stop(max(1,end-time.monotonic()))
  o.guard_identity()
  if o.fenced or o.relay_mode!='CLOSED' or not o.relay.settled():raise Refused('dependency outcome unresolved')

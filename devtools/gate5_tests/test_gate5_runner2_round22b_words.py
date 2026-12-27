@@ -119,7 +119,7 @@ PROGRAMS = {
             "'IMAGE_DIGEST_OF_TWO_SERVICES:' + n + ':' + ','.join(same)",
             "'NOT_DEPLOYED:' + s['service']['name']",
             "'NOT_DEPLOYED_SINCE:' + step + ':' + name",
-            "'OWNER_NOT_CLOSED_AND_NEW:' + owner", "'OWNER_NOT_OPEN:' + owner", "'SUPERVISOR_DID_NOT_START:' + name", "'SUPERVISOR_LOG_LINE:' + name", "'SUPERVISOR_LOG_OF_ANOTHER:' + name", "'SUPERVISOR_LOG_OF_ANOTHER_DEPLOYMENT:' + name", "'SUPERVISOR_LOG_ORDER:' + name", "'SUPERVISOR_LOG_ROW:' + name",
+            "'OWNER_NOT_CLOSED_AND_NEW:' + owner", "'OWNER_NOT_OPEN:' + owner", "'SUPERVISOR_DID_NOT_START:' + name", "'SUPERVISOR_LOG_LINE:' + name", "'SUPERVISOR_LOG_OF_ANOTHER:' + name", "'SUPERVISOR_LOG_OF_ANOTHER_DEPLOYMENT:' + name", "'SUPERVISOR_LOG_ORDER:' + name", "'SUPERVISOR_LOG_TIME:' + name", "'THE_OBSERVER_TOLD_A_TROUBLE:' + word", "'SUPERVISOR_LOG_ROW:' + name",
             "'READBACK_DEPLOYMENT_ID:' + name", "'THE_EXPORT_SHOWS_ANOTHER_DEPLOYMENT:' + name", "'THE_EXPORT_SHOWS_NO_CRASH:' + name + ':' + ld['status']", "'START_COMMAND_NOT_THE_PLANS:' + name", "'START_COMMAND_OF_ANOTHER_DEPLOYMENT:' + name",
             "'READBACK_ID_OF_OTHER_SERVICE:' + name + ':' + was[1]",
             "'READBACK_IMAGE_NOT_REPOINT_IMAGE:' + name",

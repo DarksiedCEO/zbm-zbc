@@ -1,0 +1,538 @@
+"""Round 5, cause C: a fixed limit or a single question on the way of a start, a stop or a check. It is asked before anybody is shut, and a person is told in time."""
+import contextlib
+import errno
+import io
+import json
+import socket
+import threading
+import time
+import unittest
+from pathlib import Path
+from types import SimpleNamespace as NS
+from unittest.mock import patch
+
+import _runtime_path  # noqa: F401
+import application_watch
+import backup_room
+import cold_capture
+import condition
+import dependency_relay
+import last_good
+import metadata_retirement
+import scheduled_trigger
+import scheduler_channel
+import self_open
+import test_a_person_is_told as told
+from test_child_log import Folder
+from owner_wire import Refused
+
+DAY = told.DAY
+LARGER = "THE_LEDGER_IS_TOO_LARGE_FOR_A_START_CONTACT_THE_COORDINATOR_OF_THIS_PROJECT_FIRST"
+
+
+class Sitting(told.Sitting):
+    def gates(self):
+        return [o.front.opened for o in self.w.owners.values()]
+
+    def ledger(self, size):
+        """A Ledger of this size: a file with a hole."""
+        with open(self.w.owners["ledger"].source / "store", "wb") as f:
+            f.truncate(size)
+
+
+class TheWholeLedger(Sitting):
+    """R33-NEM-1: every application reads all of it at its start, through the relay."""
+
+    def test_a_person_is_told_from_the_half_and_a_reopening_that_would_fail_shuts_nobody(self):
+        limit = dependency_relay.MAX_LEDGER * 4 // 5
+        for size, word, opens in ((limit // 2 - 10_000, None, True), (limit // 2 + 10_000, "START_AT_RISK", True), (limit, "START_AT_RISK:URGENT", True), (limit + 100, "START_AT_RISK:FULL", False)):
+            with self.subTest(size=size):
+                w = self.begin()
+                self.ledger(size)
+                self.look.look()
+                self.tick()
+                mail = self.taken("START AT RISK", "ledger has used", "bytes that every service reads at its start", "deploy only what cannot wait")
+                self.assertEqual(len(mail), 1 if word else 0)
+                with w.observer.store() as s:
+                    self.assertEqual([x["epoch"] for x in s.troubles(self.now) if x["key"] == "START:ledger"], [word] if word else [])
+                w.deploy("finance")
+                before = self.gates()
+                self.assertEqual(self.command(w), "OPENED" if opens else LARGER)
+                self.assertEqual(self.gates(), [True] * 5 if opens else before)
+                if not opens:
+                    self.mails.clear()
+                    self.go(DAY)
+                    self.assertEqual((len(self.taken("LOCKED", "finance stays shut")), len(self.taken("START AT RISK", "call the coordinator of this project"))), (1, 1))
+
+    def test_no_refusal_is_cut_off_on_the_wire(self):
+        """What a service refuses arrives as a text of at most 100 letters; a longer one would lose its word."""
+        import ast
+        import supervisor_log
+        texts = [n.value for n in ast.walk(ast.parse(Path(supervisor_log.__file__).read_text())) if isinstance(n, ast.Constant) and isinstance(n.value, str) and not n.value.startswith('"""')]
+        self.assertGreater(len(texts), 100)
+        self.assertEqual([t for t in texts if len(t) > 100 and "\n" not in t], [])
+
+    def test_the_seconds_of_the_last_start(self):
+        """The longest that a start and its check took, against what they may take."""
+        w = self.begin()
+        for took, word in (({"start": 17}, None), ({"start": 17.2}, "seconds to start, 18 of 35"), ({"start": 3, "check": 16}, "seconds to check, 16 of 30")):
+            w.owners["compliance"].took = took
+            c = condition.Condition(w.c)
+            c.measure(self.now)
+            n = [x for x in c.notices({}, self.now) if x["word"] == "START_AT_RISK"]
+            self.assertEqual(["%s, %d of %d" % (x["what"], x["used"], x["limit"]) for x in n], [word] if word else [])
+
+    def test_no_matter_of_the_backup(self):
+        """The look before a backup asks only what a backup needs; the mail about a start comes from the half on."""
+        w = self.begin()
+        w.owners["ledger"].took = {"start": 34, "check": 29}
+        backup_room.require(w.owners["ledger"])
+
+
+class ItsOwnTimetable(Sitting):
+    """R33-NEM-5: Compliance is at work by its own timetable, for longer than a stop waits."""
+
+    def works(self, member="compliance"):
+        o = self.w.owners[member]
+        self.busy_until = None
+        o.scheduler_control = NS(working=lambda limit: self.busy_until is None or time.monotonic() < self.busy_until, command=lambda c: None, close=lambda: None)
+        o.application.look()
+
+    def test_by_itself_it_waits(self):
+        w = self.begin()
+        self.works()
+        w.deploy("seo", clean=True)
+        self.assertEqual({self.look.look() for _ in range(4)}, {"WAITS_FOR_AN_APPLICATION"})
+        self.assertEqual(self.look.about, "compliance")
+        self.assertEqual(self.gates().count(True), 4)
+        self.busy_until = 0
+        w.owners["compliance"].application.look()
+        self.assertEqual([self.look.look(), self.look.look()], ["SETTLES", "REOPENS"])
+        w.c.repair_worker.join()
+        self.assertTrue(w.all_open())
+
+    def test_a_person_is_served_as_soon_as_it_ends(self):
+        w = self.begin()
+        self.works()
+        w.deploy("seo")
+        self.busy_until = time.monotonic() + 1
+        t = threading.Timer(1.2, w.owners["compliance"].application.look)  # its supervisor asks again
+        t.start()
+        self.addCleanup(t.join)
+        self.assertEqual(self.command(w), "OPENED")
+        self.assertGreater(time.monotonic(), self.busy_until)
+        self.assertTrue(w.all_open())
+
+    def test_one_that_does_not_end_is_named(self):
+        w = self.begin()
+        self.works()
+        w.deploy("seo")
+        before, clock = self.gates(), [0.0]
+        with patch("coordinator_rearm.time", NS(time=time.time, monotonic=lambda: clock[0], sleep=lambda s: clock.__setitem__(0, clock[0] + s))):
+            self.assertEqual(w.reopen(), condition.WORKING)
+        self.assertEqual((w.c.about, self.gates()), ("compliance", before))
+        self.assertGreaterEqual(clock[0], 480)
+
+    def test_it_began_after_the_first_question(self):
+        """The service itself is asked last, when all the others have said yes."""
+        w = self.begin()
+        w.deploy("seo")
+        real, before = w.c.clients["compliance"].call, self.gates()
+
+        def call(path, body):
+            if path == "/rearm-check":
+                self.works()
+            return real(path, body)
+        w.c.clients["compliance"].call = call
+        self.assertEqual(w.reopen(), condition.WORKING)
+        self.assertEqual(self.gates(), before)
+
+    def test_no_backup_is_booked_meanwhile_and_it_is_told_if_it_never_ends(self):
+        w = self.begin(due_in=60)
+        self.works()
+        self.now += 60
+        self.assertEqual((w.due(), w.c.about), ("no backup can begin now", "compliance"))
+        self.assertIsNone(w.c.doc.get("schedule"))
+        self.go(3600)
+        self.assertEqual(len(self.taken("NO_BACKUP_POSSIBLE", "ITS_SCHEDULED_WORK_IS_UNDER_WAY, at compliance", "The business is open")), 1)
+        self.busy_until = 0
+        w.owners["compliance"].application.look()
+        self.assertEqual(w.due(), "ACCEPTED")
+        self.look.look()
+        self.assertTrue(w.c.doc["last_success"])
+
+    def test_a_run_that_began_after_the_last_answer_holds_the_backup_up_and_shuts_nobody(self):
+        """The last question before the shutting is asked anew: a backup waits for the end of the run, with all five open."""
+        w = self.begin(due_in=60)
+        self.now += 60
+        o, gates, calls = w.owners["compliance"], [], []
+        real = w.c.clients["compliance"].call
+
+        def call(path, body):
+            if body.get("inspect") == "capacity":
+                calls.append(1)
+                if len(calls) <= 3:
+                    gates.append(self.gates())
+                    raise Refused(condition.WORKING)
+            return real(path, body)
+        w.c.clients["compliance"].call = call
+        self.assertEqual(w.due(), "ACCEPTED")
+        self.assertEqual((len(calls), gates, w.all_open(), w.c.doc["phase"]), (4, [[True] * 5] * 3, True, "OPEN"))
+        self.assertTrue(w.c.doc["last_success"])
+        self.assertFalse(o.fenced)
+
+    def test_two_services_away_take_no_longer_than_one(self):
+        """The trigger waits 8 s for its answer; the control question of a service that is away takes 3."""
+        w = self.begin(due_in=60)
+        self.now += 60
+
+        def away(path, body):
+            time.sleep(.5)
+            raise Refused("control outcome unavailable")
+        for m in ("ledger", "seo", "legal"):
+            w.c.clients[m] = NS(call=away)
+        began = time.monotonic()
+        self.assertEqual(w.due(), "control outcome unavailable")
+        self.assertLess(time.monotonic() - began, 1)
+        self.assertEqual((w.c.about, w.c.doc.get("schedule")), ("ledger", None))
+
+
+class Timetable:
+    """Compliance's own scheduler, as slow as the test wants. The channel, its child and the watch are the real ones."""
+
+    def __init__(self, test):
+        self.slow, self.runs, self.paused, self.never = 0, 0, False, threading.Event()
+        a, b = socket.socketpair()
+        self.child = scheduler_channel.Child(b, self, "owner-1", "a" * 32)
+        self.child.start()
+        self.parent = scheduler_channel.Parent(a, "owner-1", "a" * 32)
+        test.addCleanup(self.end)
+
+    def end(self):
+        self.never.set()
+        self.parent.close()
+        self.child.close()
+
+    def backup_state(self):
+        if self.slow:
+            self.never.wait(self.slow)
+        return {"pause_requested": self.paused, "inflight_ticks": self.runs, "thread_alive": True, "ready_for_backup": self.paused and not self.runs}
+
+    def pause_and_drain(self, seconds):
+        self.paused = True
+        return not self.runs
+
+    def resume(self):
+        self.paused = False
+
+
+class OnlyALook(unittest.TestCase):
+    """The question whether a run is under way: whatever becomes of it, nothing is fenced, no status waits, and the pause works as soon as the scheduler is well."""
+
+    def owner(self, t):
+        o = NS(member="compliance", phase="OPEN", child=object(), scheduler_control=t.parent, headers=dict, req=lambda *a: (200, {"status": "ok"}))
+        o.application = application_watch.Watch(o)
+        o.application.look()
+        return o
+
+    def test_it_answers_after_1_10_and_40_seconds_and_never(self):
+        for slow, looks in ((1, 1), (10, 3), (40, 12), (None, 3)):
+            with self.subTest(slow=slow):
+                t = Timetable(self)
+                o = self.owner(t)
+                t.slow = slow or 3600
+                began, longest, said = time.monotonic(), 0, []
+                ended = threading.Event()
+
+                def status():
+                    nonlocal longest
+                    while not ended.is_set():
+                        a = time.monotonic()
+                        said.append(o.application.says())
+                        longest = max(longest, time.monotonic() - a)
+                        time.sleep(.02)
+                s = threading.Thread(target=status)
+                s.start()
+                for _ in range(looks):
+                    a = time.monotonic()
+                    fresh = o.application.works(condition.NOW)
+                    self.assertLess(time.monotonic() - a, 1)
+                    self.assertIsNone(fresh)
+                    o.application.look()
+                    time.sleep(.2)
+                ended.set()
+                s.join()
+                self.assertFalse(t.parent.fenced)
+                self.assertLess(longest, .5)
+                if slow:  # well again: the late answer comes, is thrown away, and the pause is clear
+                    t.slow = 0
+                    time.sleep(max(0, began + slow + .5 - time.monotonic()))
+                    self.assertTrue(t.parent.command("pause")["ready_for_backup"])
+                    t.parent.command("resume")
+                    self.assertIs(t.parent.working(1), False)
+                    t.runs = 1
+                    self.assertIs(t.parent.working(1), True)
+
+    def test_a_pause_that_comes_while_the_look_waits(self):
+        """The answer to the look arrives in the middle of the pause and is not taken for its own."""
+        t = Timetable(self)
+        t.slow, t.runs = 2, 1
+        self.assertIsNone(t.parent.working(.1))
+        t.runs = 0
+        self.assertTrue(t.parent.command("pause")["ready_for_backup"])
+        self.assertIsNone(t.parent.asked)
+
+    def test_a_late_answer_says_nothing_about_now(self):
+        t = Timetable(self)
+        t.slow, t.runs = .6, 1
+        self.assertIsNone(t.parent.working(.1))
+        time.sleep(.8)
+        t.slow = t.runs = 0
+        self.assertIs(t.parent.working(1), False)
+
+    def test_an_answer_that_comes_in_pieces(self):
+        a, b = socket.socketpair()
+        p = scheduler_channel.Parent(a, "owner-1", "a" * 32, timeout=2)
+        self.addCleanup(p.close)
+        self.addCleanup(b.close)
+        self.assertIsNone(p.working(.1))
+        first = scheduler_channel.receive(b)
+        state = {"pause_requested": False, "inflight_ticks": 1, "thread_alive": True, "ready_for_backup": False}
+        raw = json.dumps({"request": first, "ok": True, "state": state}).encode() + b"\n"
+        b.sendall(raw[:40])
+        self.assertIsNone(p.working(.1))
+        self.assertEqual((p.asked, p.rest), (first, raw[:40]))
+        b.sendall(raw[40:])
+
+        def answers():
+            r = scheduler_channel.receive(b)
+            scheduler_channel.send(b, {"request": r, "ok": True, "state": {"pause_requested": True, "inflight_ticks": 0, "thread_alive": True, "ready_for_backup": True}})
+        t = threading.Thread(target=answers)
+        t.start()
+        p.command("pause")
+        t.join()
+
+    def test_a_child_that_never_reads_is_asked_once(self):
+        a, b = socket.socketpair()
+        p = scheduler_channel.Parent(a, "owner-1", "a" * 32)
+        self.addCleanup(p.close)
+        self.addCleanup(b.close)
+        for _ in range(50):
+            self.assertIsNone(p.working(.001))
+        b.setblocking(False)
+        self.assertEqual(b.recv(65536).count(b"\n"), 1)
+
+    def test_nonsense_is_left_for_the_pause_which_refuses(self):
+        for raw in (b"{}\n", b"nonsense\n", b'{"request":null,"ok":true,"state":{}}\n', b"x" * 3000):
+            with self.subTest(raw[:20]):
+                a, b = socket.socketpair()
+                p = scheduler_channel.Parent(a, "owner-1", "a" * 32, timeout=1)
+                self.addCleanup(b.close)
+                b.sendall(raw)
+                self.assertIsNone(p.working(.2))
+                self.assertFalse(p.fenced)
+                with self.assertRaises(scheduler_channel.Refused):
+                    p.command("pause")
+                self.assertTrue(p.fenced)
+                self.assertIsNone(p.working(.2))
+                p.close()
+
+
+class ItsTimetableIsSilent(Sitting):
+    def test_it_is_waited_for_and_then_named(self):
+        """Three quarters of a minute without a word about it: nothing is shut, nothing is booked, and a person hears which service to deploy."""
+        w = self.begin(due_in=60)
+        o, clock = w.owners["compliance"], [0.0]
+        o.application = application_watch.Watch(o, clock=lambda: clock[0])
+        o.scheduler_control = NS(working=lambda limit: True, command=lambda c: None, close=lambda: None)
+        o.application.look()
+        o.scheduler_control.working = lambda limit: None  # it falls silent in the middle of a run
+        self.assertEqual(w.reopen("ITSELF"), condition.WORKING)  # not known yet: try again
+        clock[0] = 60
+        o.application.look()
+        self.assertEqual(o.application.says(), {"silent": 0, "bad": False, "working": True, "unheard": 60})
+        self.assertEqual(w.reopen(), condition.TIMETABLE)
+        self.assertEqual((w.c.about, self.gates()), ("compliance", [True] * 5))
+        self.now += 60
+        w.due()
+        self.assertIsNone(w.c.doc.get("schedule"))
+        self.go(3600)
+        self.assertEqual(len(self.taken("NO_BACKUP_POSSIBLE", "ITS_TIMETABLE_DOES_NOT_ANSWER, at compliance", "deploy compliance again")), 1)
+        w.deploy("seo", clean=True)
+        self.assertEqual({self.look.look() for _ in range(3)}, {"WAITS_FOR_AN_APPLICATION"})
+        self.assertEqual(self.gates().count(True), 4)
+
+
+class WhoIsSilent(Sitting):
+    def test_seo_waits_for_the_ledger(self):
+        """R33-BLA-2: its state waits for a lock that it holds while it reads a hanging Ledger."""
+        w = self.begin()
+        clock = [0.0]
+        for o in w.owners.values():
+            o.application = application_watch.Watch(o, clock=lambda: clock[0])
+            o.application.look()
+        seo, asked = w.owners["seo"], []
+
+        def req(path, headers=None):
+            asked.append(path)
+            if path != "/seo/v1/pricing":
+                raise TimeoutError
+            return 200, {}
+        seo.req, w.owners["ledger"].says = req, None
+        for _ in range(10):
+            clock[0] += 15
+            for o in w.owners.values():
+                o.application.look()
+        states = {m: o.view() for m, o in w.owners.items()}
+        self.assertEqual((states["seo"]["application"]["silent"], states["ledger"]["application"]["silent"]), (0, 150))
+        self.assertEqual(set(asked), {"/seo/v1/pricing", "/seo/v1/status"})
+        self.assertEqual(condition.silent(states), ["ledger"])
+        seo.req = lambda path, headers=None: (_ for _ in ()).throw(TimeoutError())  # now it hangs itself, and the Ledger too
+        clock[0] += 60
+        for o in w.owners.values():
+            o.application.look()
+        states = {m: o.view() for m, o in w.owners.items()}
+        self.assertEqual(condition.silent(states), ["ledger"])
+        w.owners["ledger"].says = "well"
+        w.owners["ledger"].application.look()
+        self.assertEqual(condition.silent({m: o.view() for m, o in w.owners.items()}), ["seo"])
+
+    def test_one_that_does_not_answer_hides_no_other(self):
+        """R33-NEM-2: what a service says of itself is told, whoever else is gone."""
+        w = self.begin()
+        o = w.owners["legal"]
+        o.says = (200, {"status": "ok", "log_write_fault": True})
+        o.application.look()
+        told.nobody_answers(self, "finance")
+        self.go(DAY)
+        self.assertEqual(len(self.taken("DAMAGED", "the application of legal")), 1)
+        self.assertEqual(len(self.taken("LOCKED", "finance stays shut", "OWNER_DOES_NOT_ANSWER")), 1)
+
+    def test_the_words_about_a_damaged_store(self):
+        """R33-NEM-3."""
+        w = self.begin()
+        o = w.owners["legal"]
+        o.says = (200, {"status": "ok", "log_write_fault": True})
+        o.application.look()
+        self.look.look()
+        self.tick()
+        self.assertEqual(len(self.taken("DAMAGED", "for that all five are shut", "ask the coordinator of this project first")), 1)
+
+
+class TheirOwnQuestion(Folder):
+    def test_it_leaves_no_line_unless_the_answer_is_strange(self):
+        """R33-NEM-4: four questions a minute would push an application's own error out of its log within a day."""
+        own = "".join('INFO:     127.0.0.1:%d - "GET %s HTTP/1.1" 200 OK\n' % (40000 + i, p) for i, p in enumerate(("/health", "/seo/v1/status", "/seo/v1/pricing", "/ledger/verify")))
+        kept = ('INFO:     127.0.0.1:1 - "GET /health HTTP/1.1" 503 Service Unavailable\nINFO:     10.0.0.7:1 - "GET /health HTTP/1.1" 200 OK\n'
+                'INFO:     127.0.0.1:1 - "GET /ledger/entries HTTP/1.1" 200 OK\nINFO:     127.0.0.1:1 - "POST /health HTTP/1.1" 200 OK\nTraceback: it broke\n')
+        for pieces in (None, 7, 1000):
+            self.log((own + kept + own * 50).encode(), pieces)
+            self.assertEqual((self.d / "child-1.log").read_text(), kept)
+        self.log((own * 6000 + kept + own * 6000 + "last words, no end").encode())
+        self.assertEqual((self.d / "child-1.log").read_text(), kept + "last words, no end")
+        self.assertFalse((self.d / "child-1.old.log").exists())
+
+
+class WhatTheLogSays(Sitting):
+    """For whoever reads only the log of the present deployment."""
+
+    def lines(self, what):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            what()
+        return [json.loads(x.split(" ", 1)[1]) for x in out.getvalue().splitlines() if x.startswith("ZBM_BACKUP ")]
+
+    def seen(self, what):
+        return [(x["reason"], x["event"], x.get("level")) for x in self.lines(what) if x["reason"] in ("TROUBLE", "OVER")]
+
+    def test_a_trouble_begins_stands_after_a_restart_and_is_over(self):
+        w = self.begin()
+        w.deploy("ledger")
+        key = "SHUT:OWNER_WAS_NOT_LEFT_IN_ORDER:ledger"
+        self.assertEqual(self.seen(lambda: self.go(1800)), [("TROUBLE", key, None)])
+        self.assertEqual(self.seen(self.tick), [])
+        self.start()  # a new deployment of the observer: no mail is due, the log says it all the same
+        mails = len(self.mails)
+        self.assertEqual((self.seen(self.tick), len(self.mails)), ([("TROUBLE", key, None)], mails))
+        self.assertTrue(self.operator(w))
+        self.assertEqual(self.seen(lambda: self.go(60)), [("OVER", key, None)])
+        self.assertEqual(self.seen(lambda: self.go(60)), [])
+        self.start()
+        self.assertEqual(self.seen(self.tick), [])
+
+    def test_the_level_of_what_fills_up(self):
+        o = self.begin().owners["finance"]
+        limit, said = 524288 - 16384, []
+        for size in (limit // 2 + 5000, limit * 9 // 10, limit + 10, 10):
+            (o.source / "log.jsonl").write_bytes(b"x" * size)
+            said += [x for x in self.seen(lambda: self.go(3700)) if x[1] == "STORAGE:finance"]
+        self.assertEqual(said, [("TROUBLE", "STORAGE:finance", "HALF"), ("TROUBLE", "STORAGE:finance", "URGENT"), ("TROUBLE", "STORAGE:finance", "FULL"), ("OVER", "STORAGE:finance", None)])
+
+    def test_the_last_line_after_a_refused_backup(self):
+        """All five are open and well before and after it."""
+        w = self.begin(due_in=60)
+        self.look.look()
+        self.now += 60
+        real = w.c.clients["seo"]
+        w.c.clients["seo"] = NS(call=lambda p, b: (_ for _ in ()).throw(Refused("control outcome unavailable")))
+        refused = [x["reason"] for x in self.lines(w.due) if x["who"] == "coordinator"]
+        self.assertTrue(refused[-1].startswith("BACKUP_REFUSED_"), refused)
+        w.c.clients["seo"] = real
+        self.assertEqual([(x["reason"], x["open"]) for x in self.lines(lambda: [self.look.look() for _ in range(3)]) if x["who"] == "coordinator"], [("FOUND_OPEN", True)])
+
+
+class ADiskThatSaysNo(Sitting):
+    def test_a_file_that_is_only_information_never_stops_the_report(self):
+        """R33-BLA-3: input/output error at one file; what is shut is told all the same."""
+        for name in ("last-refusal.json", "self-open.json", "last-good.json"):
+            with self.subTest(name):
+                w = self.begin()
+                self.now += 7200
+                with patch.object(w.c, "cycle", side_effect=Refused("backup headroom")):
+                    w.due()
+                self.look.look()
+                w.deploy("ledger")
+                true = metadata_retirement.read
+
+                def read(path, *more):
+                    if Path(path).name == name:
+                        raise OSError(errno.EIO, "disk")
+                    return true(path, *more)
+                self.mails.clear()
+                patches = [patch.object(m, "read", read) for m in (metadata_retirement, self_open, last_good, scheduled_trigger) if hasattr(m, "read")]
+                for p in patches:
+                    p.start()
+                try:
+                    self.go(3600)
+                finally:
+                    for p in patches:
+                        p.stop()
+                self.assertEqual(len(self.taken("LOCKED", "ledger stays shut")), 1)
+
+    def test_a_file_that_is_replaced_while_all_are_read(self):
+        """A running Compliance replaces its files. Listed, then gone: the list is made anew, three times at most."""
+        w = self.begin()
+        o = w.owners["compliance"]
+        gone = o.source / "gone"
+        real, seen = cold_capture.entries, []
+
+        def entries(source):
+            seen.append(1)
+            return [*real(source), *([gone] if len(seen) <= self.times else [])]
+        with patch.object(cold_capture, "entries", entries):
+            self.times = 2
+            self.assertEqual(set(cold_capture.stored(o.source)), {str(p.relative_to(o.source)) for p in real(o.source)})
+            seen.clear()
+            self.times = 3
+            with self.assertRaises(FileNotFoundError):
+                cold_capture.stored(o.source)
+            self.assertEqual(len(seen), 3)
+
+
+for one in (TheWholeLedger, ItsOwnTimetable, ItsTimetableIsSilent, WhoIsSilent, WhatTheLogSays, ADiskThatSaysNo):
+    for name in [n for n in dir(told.Sitting) if n.startswith("test_")]:
+        setattr(one, name, None)
+del one, name
+
+if __name__ == "__main__":
+    unittest.main()

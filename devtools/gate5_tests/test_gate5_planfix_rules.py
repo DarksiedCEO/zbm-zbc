@@ -544,12 +544,12 @@ class ComplianceGuards(Base):
         text = json.dumps(sr.BY_NAME["baseline"]["actions"])
         for f in K.sitting_runner.IMAGE_SOURCE_FILES:
             self.assertIn(f, text)
-        # Round 6b: every file the Compliance Dockerfile copies (126 at f5fa44b6, seven new ones of option B), the commission script included.
+        # Round 6b: every file the Compliance Dockerfile copies (126 at f5fa44b6, twelve new ones of option B), the commission script included.
         for f in ("services/compliance-py/Dockerfile", "deploy/docker/zbm-entrypoint.sh",
                   "deploy/gate5/compliance_commission.py"):
             self.assertIn(f, K.sitting_runner.IMAGE_SOURCE_FILES)
         self.assertIn("services/compliance-py/src", K.sitting_runner.IMAGE_SOURCE_DIRS)
-        self.assertEqual(len(sr.image_source_files()), 137)
+        self.assertEqual(len(sr.image_source_files()), 138)
 
 
 # ---------------------------------------------------------------- 4. IaC and docs

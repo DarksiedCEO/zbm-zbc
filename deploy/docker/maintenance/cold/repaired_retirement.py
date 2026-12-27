@@ -129,7 +129,7 @@ def finish(c):
    source.rename(dest)
    from metadata_retirement import sync
    sync(c.root)
-  new={'schema':1,'run':'cold-'+digest(s['observer'])[:32],'phase':'OPEN','boots':old['boots'],'receipts':{},'barrier':None,'seals':{},'last_success':summary(old)}
+  new={'schema':1,'run':'cold-'+digest(s['observer'])[:32],'phase':'OPEN','boots':old['boots'],'receipts':{},'barrier':None,'seals':{},'last_success':summary(old),**({'number':old['number']} if 'number' in old else {})}
   if new['run']==old['run']:raise Refused('repaired run collision')
   if s['new']is not None and s['new']!=new:raise Refused('next repaired identity mismatch')
   s['new']=new;save_state(c,s)

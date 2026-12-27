@@ -175,7 +175,7 @@ class ManyThatBreakOff(InAWorld):
         w.owners["seo"].journal.close()
         (w.owners["seo"].root / "owner-state.json").write_bytes(old)
         w.owners["seo"] = Owner(w, "seo")
-        self.assertEqual((w.reopen(), w.reopen("ITSELF")), ("the volumes do not fit together; contact the coordinator of this project first",) * 2)
+        self.assertEqual((w.reopen(), w.reopen("ITSELF")), ("the volume is not of the last reopening; contact the coordinator of this project first",) * 2)
 
 
 class AnOldCommand(InAWorld):

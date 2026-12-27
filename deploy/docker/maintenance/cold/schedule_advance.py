@@ -1,4 +1,4 @@
-"""Run-level successful rollover. A single finish-advance resumes exact intent.
+"""Run-level successful rollover. `finish` may be asked as often as it takes: it goes on with the exact intent that was kept.
 
 No restart adoption: owners must retain their authenticated original boot. The
 observer is freshly queried on every attempt; a saved COMPLETE is not enough.
@@ -41,7 +41,7 @@ def prepare(c):
  path=c.root/'advance.json'
  if path.exists():
   previous=archive(c)
-  if previous['phase']!='DONE':raise Refused('finish-advance required')
+  if previous['phase']!='DONE':raise Refused('the step before this one is not finished')
   if previous['new']['run']!=old['run']:raise Refused('previous advance lineage')
  proof=c.completion.read(old['schedule']['due'],old['run'])
  notification=Link(c.root/'notifications',c.observer,proof['due'],proof['run']).read()
@@ -51,7 +51,7 @@ def prepare(c):
  # completion.read already validates catalog context; bind its exact bytes again.
  items=inventory(root,'catalog')
  if not {'catalog-intent.json','catalog-state.json','catalog-locator.json'}<=set(items):raise Refused('catalog metadata incomplete')
- new={'schema':1,'run':'cold-'+sha(canonical(proof))[:32],'phase':'OPEN','boots':old['boots'],'receipts':{},'barrier':None,'seals':{},'last_success':old['last_success']}
+ new={'schema':1,'run':'cold-'+sha(canonical(proof))[:32],'phase':'OPEN','boots':old['boots'],'receipts':{},'barrier':None,'seals':{},'last_success':old['last_success'],**({'number':old['number']} if 'number' in old else {})}
  if new['run']==old['run']:raise Refused('run collision')
  a={'schema':1,'old':old,'new':new,'completion':proof,'notification':notification,'catalog_context':{'value':context_value,'sha256':sha(raw)},'catalog_inventory':items}
  a.update(identity=sha(canonical(a)),phase='PENDING')
@@ -115,34 +115,4 @@ def require_no_pending(c):
   r=decode(read(p))
   if r.get('phase')!='DONE' and (r.get('new') or {}).get('run')==c.doc.get('run'):raise Refused('finish-repaired-run required')
  p=c.root/'advance.json'
- if p.exists() and archive(c)['phase']!='DONE':raise Refused('finish-advance required before new backup')
-
-def control(c,path,body):
- import threading
- if body!={'command':'finish-advance'}:raise Refused('fixed finish-advance command')
- if path=='/repair-status':
-  p=c.root/'advance.json';a=archive(c) if p.exists() else None
-  return {'phase':a['phase'] if a else 'ABSENT','identity':a['identity'] if a else None,'active':bool(c.repair_worker and c.repair_worker.is_alive()),'failure':getattr(c,'advance_failure',None)}
- with c.control_lock:
-  from scheduled_trigger import busy_other
-  if c.normal_active or busy_other(c) or c.repair_worker and c.repair_worker.is_alive():raise Refused('coordinator operation active')
-  c.advance_failure=None
-  def work():
-   try:c.finish_advance()
-   except BaseException:c.advance_failure='FINISH_ADVANCE_REFUSED'
-  c.repair_worker=threading.Thread(target=work,daemon=True);c.repair_worker.start()
- return {'accepted':True}
-
-def operator_finish(client):
- import time
- # One invocation, one fixed action; lost submit is reconciled by status only.
- try:client.call('/repair',{'command':'finish-advance'})
- except Refused:pass
- end=time.monotonic()+60
- while time.monotonic()<end:
-  v=client.call('/repair-status',{'command':'finish-advance'})
-  if not v['active']:
-   if v['phase']=='DONE' and v['failure']is None:return v
-   raise Refused('finish-advance unavailable; evidence retained')
-  time.sleep(.2)
- raise Refused('finish-advance status deadline')
+ if p.exists() and archive(c)['phase']!='DONE':raise Refused('the last backup is not put away yet')

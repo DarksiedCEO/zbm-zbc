@@ -22,7 +22,9 @@ def envelope(member,boot,run,action,operation):
  if member not in MEMBERS or not all(isinstance(x,str) and 1<=len(x)<=96 for x in (boot,run,action,operation)):raise Refused('context')
  return dict(member=member,boot=boot,run=run,action=action,operation=operation)
 class Client:
- def __init__(self,member,host,port,key):
+ seconds=3 # for one answer; also for whoever makes one without the constructor
+ def __init__(self,member,host,port,key,seconds=3):
+  self.seconds=seconds
   keycheck(key)
   if member not in (*MEMBERS,'coordinator','observer') or host not in ('127.0.0.1',member+'.railway.internal') or type(port)is not int or not 1024<=port<=32767:raise Refused('fixed target')
   self.member,self.host,self.port,self.key=member,host,port,key
@@ -30,9 +32,9 @@ class Client:
   if path not in PATHS:raise Refused('fixed control path')
   raw=canonical(body)
   if len(raw)>MAX_REQUEST:raise Refused('request size')
-  nonce=secrets.token_hex(16);c=http.client.HTTPConnection(self.host,self.port,timeout=3)
+  nonce=secrets.token_hex(16);c=http.client.HTTPConnection(self.host,self.port,timeout=self.seconds)
   try:
-   deadline=time.monotonic()+3;c.connect();sock=c.sock
+   deadline=time.monotonic()+self.seconds;c.connect();sock=c.sock
    c.request('POST',path,raw,{'Content-Type':'application/json','X-Nonce':nonce,'X-MAC':mac(self.key,'request:'+path,nonce,raw),'Connection':'close'})
    r=c.getresponse();lengths=[v for k,v in r.getheaders() if k.lower()=='content-length']
    if len(lengths)!=1 or r.getheader('Transfer-Encoding'):raise Refused('response framing')

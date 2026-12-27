@@ -12,8 +12,8 @@ from telling import when
 MAX_TESTS=8;QUIET=900;AHEAD=900;WAY=900;WAY_SHUT=1800;WAY_OPEN=10800
 OVER=('COMPLETE','REPAIRED_COMPLETE','GIVEN_UP') # the next due counts
 MEMBERS=('ledger','finance','legal','compliance','seo')
-NOBODY={'trouble':None,'way':None,'epoch':0,'heard':0,'command':None,'opened':None,'open':None,'start':0,'count':0,'notices':{},'refusal':None}
-NOTICES=('STORAGE_HALF','STORAGE_URGENT','STORAGE_NOT_MEASURED','APPLICATION_SAYS_ITS_STORE_IS_DAMAGED','APPLICATION_DOES_NOT_ANSWER','BACKUP_LIMITS_DIFFER')
+NOBODY={'trouble':None,'way':None,'epoch':0,'heard':0,'command':None,'opened':None,'open':None,'start':0,'count':0,'notices':{},'refusal':None,'blocked':None}
+NOTICES=('START_AT_RISK','STORAGE_HALF','STORAGE_URGENT','STORAGE_NOT_MEASURED','APPLICATION_SAYS_ITS_STORE_IS_DAMAGED','APPLICATION_DOES_NOT_ANSWER')
 STAGES={'before':'before it began','notify_started':'when it was announced to the observer','capture':'in the look before it, or while the five were shut','retire':'at its end','notify_complete':'when its end was announced','advance':'when the next one was prepared'}
 
 def check(ok):
@@ -23,7 +23,7 @@ def valid_run(run):check(type(run)is str and re.fullmatch('cold-[0-9a-f]{32}',ru
 def natural(v):return type(v)is int and 0<=v<2**60
 def notices(rows):
  check(type(rows)is list and len(rows)<=32)
- for n in rows:check(type(n)is dict and set(n)=={'word','member','what','used','limit'} and n['word']in NOTICES and n['member']in MEMBERS and (n['what']is None or type(n['what'])is str and re.fullmatch('[a-z ]{1,32}',n['what'])is not None) and natural(n['used']) and natural(n['limit']))
+ for n in rows:check(type(n)is dict and set(n)=={'word','member','what','used','limit'} and n['word']in NOTICES and n['member']in MEMBERS and (n['what']is None or type(n['what'])is str and re.fullmatch('[a-z ]{1,64}',n['what'])is not None) and natural(n['used']) and natural(n['limit']))
 def refusal(r):check(r is None or type(r)is dict and set(r)=={'due','stage','member','word'} and natural(r['due']) and type(r['stage'])is str and re.fullmatch('[a-z_]{1,32}',r['stage'])is not None and (r['member']is None or r['member']in MEMBERS) and type(r['word'])is str and re.fullmatch('[A-Z0-9_]{1,96}',r['word'])is not None)
 def digest(v):return hashlib.sha256(canonical(v)).hexdigest()
 class Schedule:
@@ -148,7 +148,7 @@ class Schedule:
   except BaseException:self.db.rollback();raise
  def report(self,b,now):
   """What the coordinator says of itself. It clears no due and opens nothing. A word on the way (busy, settling, waiting) ends no trouble, and is none unless it lasts."""
-  check(b['kind']in ('fine','shut','way') and type(b['open'])is bool and type(b['word'])is str and re.fullmatch('[A-Z0-9_]{1,96}',b['word'])is not None)
+  check(b['kind']in ('fine','shut','way','blocked') and type(b['open'])is bool and type(b['word'])is str and re.fullmatch('[A-Z0-9_]{1,96}',b['word'])is not None)
   check(b['member']is None or type(b['member'])is str and set(b['member'].split(','))<=set(MEMBERS));check(b['command']is None or type(b['command'])is str and re.fullmatch('[A-Za-z0-9 ,.-]{1,200}',b['command'])is not None)
   notices(b['notices']);refusal(b['refusal'])
   valid_run(b['run']);valid_due(now);o=b['opened'];check(o is None or type(o)is dict and set(o)=={'day','times'} and all(type(o[k])is int and 0<o[k]<10**6 for k in o));check(type(b['start'])is int and type(b['count'])is int)
@@ -156,10 +156,11 @@ class Schedule:
   try:
    s=self.meta('state',NOBODY);t=s['trouble'];w=s['way']
    if b['start']!=s['start'] or b['count']<=s['count']:self.db.rollback();return {'heard':False}
-   if b['kind']=='fine':new=dict(s,epoch=s['epoch']+bool(t or w),trouble=None,way=None)
+   if b['kind']=='fine':new=dict(s,epoch=s['epoch']+bool(t or w or s.get('blocked')),trouble=None,way=None,blocked=None)
+   elif b['kind']=='blocked':new=dict(s,trouble=None,way=None,blocked={'since':(s.get('blocked')or w or {'since':now})['since'],'word':b['word'],'member':b['member']}) # only "fine" ends it: another word, or something on the way, does not begin the time anew
    elif b['kind']=='shut':new=dict(s,way=None,trouble=t if t and (t['word'],t['member'])==(b['word'],b['member']) else {'word':b['word'],'member':b['member'],'since':now})
    else:new=dict(s,way=dict(w or {'since':now},word=b['word'],open=b['open']))
-   told=s.get('notices',{});new['notices']={k:dict(n,since=told.get(k,{}).get('since',now)) for k,n in ((n['word']+':'+n['member'],n) for n in b['notices'])};new['refusal']=b['refusal']
+   told=s.get('notices',{});new['notices']={k:dict(n,since=told.get(k,{}).get('since',now)) for k,n in ((n['word']+':'+n['member'],n) for n in b['notices'])};x=s.get('refusal');new['refusal']=b['refusal'] if x is None or b['refusal']is not None and b['refusal']['due']>x['due'] else x # a report that was on its way knows less than the word that came directly
    self.remember('state',dict(new,heard=now,**{k:b[k] for k in ('run','command','open','opened','count')}))
    if self.quiet:self.quiet=0;self.remember('quiet',0)
    if b['kind']=='fine' and 'RECOVERY_LOCKED'in self.meta('notes',{}):self.remember('notes',{k:n for k,n in self.meta('notes').items() if k!='RECOVERY_LOCKED'})
@@ -220,7 +221,7 @@ class Schedule:
   more={'STORE_OVER_ITS_BACKUP_LIMIT':'no more clients until the storage release is in; call the coordinator. Until then every backup is refused, of all five',
    'NO_ROOM_FOR_A_BACKUP':'call the coordinator: the volume of %s has no room for a backup. Until then every backup is refused, of all five'%who,
    'OWNER_CAPACITY_POLICY_MISMATCH':'give %s the same BACKUP_CAPACITY_POLICY as the coordinator and deploy it again. Until then every backup is refused, of all five'%who}.get(r['word'])
-  return [why,*([command] if command else []),*(['what to do: '+more] if more else [] if command else ['what to do: look at the line BACKUP_REFUSED in the log of the coordinator. If the cause stays, the next one is refused as well'])]
+  return [why,command if command and ('end-backup'in command or not more) else 'what to do: '+more if more else 'what to do: look at the line BACKUP_REFUSED in the log of the coordinator. If the cause stays, the next one is refused as well']
  @staticmethod
  def notice(add,key,n):
   """What is not right although the business is open."""
@@ -230,10 +231,10 @@ class Schedule:
    add('STORAGE:'+m,w+(':FULL' if full else ''),'STORAGE' if w=='STORAGE_HALF' else 'URGENT STORAGE','what: %s has used %d %% of what a backup allows: %s, %d of %d.'%(m,100*n['used']//max(1,n['limit']),n['what'],n['used'],n['limit']),
     'No backup of any service is possible now. The services stay open.' if full else 'At the limit no backup of any service is possible any more. The services stay open.',since,
     'what to do: no more clients until the storage release is in; call the coordinator')
+  elif w=='START_AT_RISK':add('START:'+m,w+(':FULL' if n['used']>n['limit'] else ':URGENT' if 100*n['used']>=80*max(1,n['limit']) else ''),'START AT RISK','what: %s has used %d %% of what a start allows: %s, %d of %d.'%(m,100*n['used']//max(1,n['limit']),n['what'],n['used'],n['limit']),'At the limit a deployment or restart of any service shuts all five, and nothing opens them again.',since,'what to do: call the coordinator of this project; deploy only what cannot wait')
   elif w=='STORAGE_NOT_MEASURED':add(key,n['since'],'STORAGE','what: nobody has been able to measure the storage of %s for more than a day'%m,since,'what to do: look at the log of %s, and deploy it again'%m)
-  elif w=='APPLICATION_SAYS_ITS_STORE_IS_DAMAGED':add(key,n['since'],'DAMAGED','what: the application of %s says that its own store is damaged or that a write to it failed'%m,since,'what to do: deploy %s again, then repair reopen. It is checked in full when it starts. If it stays shut then: runbook, recovery'%m)
+  elif w=='APPLICATION_SAYS_ITS_STORE_IS_DAMAGED':add(key,n['since'],'DAMAGED','what: the application of %s says that its own store is damaged or that a write to it failed'%m,since,'what to do: deploy %s again, then repair reopen. It is checked in full when it starts; for that all five are shut, and if the damage is real they stay shut until a recovery. If the business is in use, ask the coordinator of this project first'%m)
   elif w=='APPLICATION_DOES_NOT_ANSWER':add(key,n['since'],'NO_ANSWER','what: the application of %s runs, but does not answer'%m,since,'what to do: deploy %s again. If it does not open by itself within a minute: repair reopen'%m)
-  else:add(key,n['since'],'LIMITS','what: %s has another BACKUP_CAPACITY_POLICY than the coordinator. No backup is begun.'%m,since,'what to do: give all five and the coordinator the same value and deploy %s again'%m)
  def troubles(self,now):
   """Everything that is not right at this moment. key: what; epoch: which occurrence of it."""
   s=self.meta('state',NOBODY);out=[];done=self.done(now);good='last complete backup: '+('the one due '+when(done) if done else 'none yet')
@@ -243,10 +244,15 @@ class Schedule:
    who=t['member'] or 'the business'
    if t['word']=='GOOD_LOCATOR_NOT_KNOWN':add('SHUT:%s:all'%t['word'],s['epoch'],'LOCATOR','what: the exact place of the last good backup in B2 is not known on this volume. The business is open.','what to do: keep the volume of the coordinator, and look whether the next backup is good: that ends this','since: '+when(t['since']))
    else:add('SHUT:%s:%s'%(t['word'],t['member'] or 'all'),s['epoch'],'LOCKED','what: %s stays shut: %s'%(who,t['word']),gate,'since: '+when(t['since']),command)
+  k=s.get('blocked')
+  blocked=k and not t and not (w and w['word']=='BUSY') and not 0<=now-k['since']<WAY
+  if blocked:
+   who=k['member'] or 'the coordinator'
+   add('BLOCKED',s['epoch'],'NO_BACKUP_POSSIBLE','what: no backup can begin: %s, at %s. The business is open.'%(k['word'],who),'since: '+when(k['since']),'what to do: give %s the same BACKUP_CAPACITY_POLICY as the coordinator and deploy it again'%who if k['word']=='OWNER_CAPACITY_POLICY_MISMATCH' else command)
   if w and not 0<=now-w['since']<=(WAY if w['word']!='BUSY' else WAY_OPEN if w['open'] else WAY_SHUT):add('NOT_SETTLED:'+w['word'],s['epoch'],'NOT_SETTLED','what: the coordinator does not come to an end: '+w['word'],gate,'since: '+when(w['since']),'what to do: look at its log; deploy it again')
   if self.quiet>=QUIET:add('NOT_HEARD',s['heard'],'NOT_HEARD','what: the coordinator does not report. Nobody knows whether the business is open.','last heard: '+(when(s['heard']) if s['heard'] else 'never'),'what to do: look at the coordinator in Railway and deploy it again')
   x=self.day_without(now)
-  if x:
+  if x and not (blocked and (x[2]is None or x[0]!=x[2]['due'])): # as long as no backup can begin, that state is told every day, and not each day by itself as well
    due,what,v=x;blocks=v is not None and v['phase']not in OVER
    add('NO_BACKUP:%d:%s'%(due,what),0,{'FAILED':'BACKUP_FAILED','OVERDUE':'OVERDUE','MISSING':'MISSING_TRIGGER'}[what],'what: no complete backup for the due of '+when(due),
     {'FAILED':'It failed'+(', and no other backup is begun until a person has ended it.' if blocks else '.'),'OVERDUE':'It was begun and has not ended.','MISSING':'None was begun.' if (s.get('refusal')or{}).get('due')==due else 'None was begun: backup-trigger did not come, or the coordinator did not hear it.'}[what],
