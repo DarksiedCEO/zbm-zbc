@@ -8,7 +8,7 @@ import json
 import os
 import re
 import sys
-from cold_shutdown import Workers,finish
+from cold_shutdown import Workers,finish,ANSWERS
 
 APP_PATHS={
  'finance':'/app/services/finance-py/src',
@@ -24,7 +24,7 @@ def context(args):
  if re.fullmatch(r'owner-[1-9][0-9]{0,9}',epoch) is None:raise Refused('owner epoch required')
  instance=os.environ.get('COLD_INSTANCE','')
  if re.fullmatch('[0-9a-f]{32}',instance) is None:raise Refused('instance required')
- if os.environ.get('ZBM_STARTUP_PROFILE')!='existing-store':raise Refused('existing-store profile required')
+ if os.environ.get('ZBM_STARTUP_PROFILE')not in (('existing-store','normal') if member=='seo' else ('existing-store',)):raise Refused('existing-store profile required') # log_reconcile.take_in
  # Defense in depth; actual owner must filter before spawning the application.
  if any(k.startswith(('BACKUP_','RESTIC_','B2_')) or k in ('COORD_TOKEN','COLD_COORD_TOKEN','COLD_BACKUP_PASSWORD') for k in os.environ):raise Refused('supervisor environment leaked')
  if 'api' in sys.modules or 'serve' in sys.modules:raise Refused('application module already loaded')
@@ -46,6 +46,7 @@ def main(args=None):
    sys.path.insert(0,APP_PATHS[member])
    with workers.installed():
     serve=importlib.import_module('serve');native=serve.run
+    if member=='seo':usual=serve.uvicorn_kwargs;serve.uvicorn_kwargs=lambda:{**usual(),'timeout_graceful_shutdown':ANSWERS}
     def run(app,*a,**kw):
      nonlocal called
      if called:raise Refused('repeated server invocation')
@@ -60,7 +61,7 @@ def main(args=None):
       scheduler=getattr(service,'scheduler',None)
       if scheduler is None or scheduler.backup_state().get('ready_for_backup')is not True:raise Refused('scheduler not initially paused')
       control=Child(channel,scheduler,epoch,instance);control.start()
-     if member=='compliance':
+     if member=='compliance' and os.environ.get('COMPLIANCE_RECONCILE_MODE','').strip()!='1': # there it is not ready, and nobody is served
       try:
        from native_readiness import from_observation,encode
        receipt=from_observation(service.observe_integrity(),os.getpid(),instance,member,epoch)
@@ -80,6 +81,7 @@ def main(args=None):
      if result.get('clean')is not True or result.get('service_closed')is not True:raise Refused('service close unproved')
      result.update(pid=os.getpid(),instance=instance,member=member,epoch=epoch)
      print('PYTHON_CLEAN_SHUTDOWN '+json.dumps(result,sort_keys=True),flush=True)
+     if result['audits_left']:sys.stdout.flush();sys.stderr.flush();os._exit(exit_code) # Python itself would wait for the web page
      if exit_code:raise SystemExit(exit_code)
     serve.run=run
     try:

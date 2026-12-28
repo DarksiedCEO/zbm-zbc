@@ -18,12 +18,15 @@ from coordinator_rearm import ask_all,before,begin,ended,finish,give_up,observer
 from condition import Condition,silent,working,unheard
 from scheduled_trigger import refusal
 from under_way import work
+import after_recovery
 from restore_again import EMPTY,UNPROVED,HOLDS,UNCLEAR
 HELPS={ # words that no command ends
  'THIS_SERVICE_HOLDS_ITS_OWN_STORE_AND_IS_STARTED_IN_THE_WRONG_MODE':'set the variable BACKUP_RECOVERY_MODE of %(who)s to 0 in Railway and deploy it again. Its store is there. No recovery, and no other volume',
  'A_CONTROL_FILE_OF_THIS_VOLUME_IS_MISSING_OR_UNREADABLE':'contact the coordinator of this project first. Delete nothing on the volume of %(who)s, and give it no other one',
  'THIS_SERVICE_WAITS_FOR_A_RESTORE_ON_AN_EMPTY_VOLUME':'keep all old volumes, nothing is deleted. If the volume with the store is lost, a recovery is needed, see the runbook. The role recover needs a new empty volume of its own too',
  'THIS_RESTORED_STORE_IS_NOT_PROVED_THE_ROLE_RECOVER_AND_RECOVER_TRIGGER_COME_FIRST':'the recovery is not over. In the place of the coordinator the role recover on the volume that it had, then the same recover-trigger',
+ 'THE_SERVICE_WAITS_FOR_AN_APPROVAL_OF_ITS_LIST_ITS_LOG_NAMES_IT':'see WOULD_VOID in the log of %(who)s and the runbook, a service that would not start again. Set its RECONCILE_MODE variable to the name of the list and deploy it again',
+ 'THE_SERVICE_WOULD_NOT_START_AGAIN_ITS_LOG_NAMES_THE_LIST_TO_BE_APPROVED':'see WOULD_VOID in the log of %(who)s and the runbook, a service that would not start again. Set its RECONCILE_MODE variable to the name of the list and deploy it again',
  'ORIGINAL_STORE_MISSING_RESTORE_REQUIRED':'contact the coordinator of this project first. The store of %(who)s is not on its volume. Keep all volumes. The right volume or the full recovery brings it back',
  'MEMBER_SERVICE_TOKEN_MISSING':'set the missing service token of %(who)s in Railway, deploy %(who)s again, then repair reopen',
  'OWNER_CAPACITY_POLICY_MISMATCH':'give %(who)s the same BACKUP_CAPACITY_POLICY as the coordinator and deploy it again',
@@ -72,7 +75,7 @@ class SelfOpen:
    if result=='FINE' or not names or not set(names.split(','))<=set(MEMBERS):names=None
    if result not in ('SETTLES','REOPENS') and (self.c.last_word,self.c.last_about)!=(says,names) and not (result=='FINE' and self.c.last_word in ('OPENED','FOUND_OPEN')):
     self.c.tell(says,names,**(self.cause if result!='FINE' else {}),**({'command':command(self.c.doc)} if to_end(self.c.doc) else {}))
-   try:self.condition.measure(int(self.now()));self.notices=self.condition.notices(self.states,int(self.now()))
+   try:self.condition.measure(int(self.now()));self.notices=self.condition.notices(self.states,int(self.now()))+after_recovery.notices(self.c);self.c.told_notices=self.notices
    except Exception:pass # it decides nothing
   try:self.report(result)
   except (Refused,OSError,ValueError):pass # asked again at the next look; the observer notices a silence
@@ -105,6 +108,8 @@ class SelfOpen:
   if quiet is not None:kind,member,reason,under='shut',quiet or None,'NO_ANSWER_FOR_15_MINUTES_WHILE_'+under[0],None # told, and it goes on
   if quiet is not None and (reason,member)!=self.silence:c.tell(reason,member)
   self.silence=(reason,member) if quiet is not None else None
+  said=getattr(c,'why_shut',None) if reason=='TOO_OFTEN' else None
+  if said and said['reason']in HELPS:member,reason=said['member'],said['reason'] # why the last one was refused, if no repetition ends that
   broke=(before(c) or {}).get('broke') if reason=='REARM_NOT_DONE' else None
   if broke:member,reason=broke['member'],broke['reason']
   doubt=self.doubt() if result!='BUSY' else []

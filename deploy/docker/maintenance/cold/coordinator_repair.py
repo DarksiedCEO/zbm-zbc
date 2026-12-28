@@ -18,8 +18,11 @@ def exclusive(fn):
    with self.control_lock:self.normal_active=False
  return call
 
+def would(c):
+ """Before somebody deploys: which service would not start again. As of the last hourly look."""
+ return {n['member']:n['what'] for n in getattr(c,'told_notices',()) if n['word']=='WOULD_NOT_START_AGAIN'}
 def inspect(c):
- due=getattr(c,'next_due',None);return {'under_way':says(c),'next_due':time.strftime('%Y-%m-%d %H:%M UTC',time.gmtime(due)) if due else None,'run':c.doc['run'],'incident_sha256':digest(c.doc),'phase':c.doc['phase'],'repair':copy.deepcopy(c.doc.get('repair_rpc'))}
+ due=getattr(c,'next_due',None);return {'under_way':says(c),'next_due':time.strftime('%Y-%m-%d %H:%M UTC',time.gmtime(due)) if due else None,'run':c.doc['run'],'would_not_start_again':would(c),'incident_sha256':digest(c.doc),'phase':c.doc['phase'],'repair':copy.deepcopy(c.doc.get('repair_rpc'))}
 
 def submit(c,body):
  if set(body)!={'command','run','incident_sha256'} or body['command']not in ('retry-upload','finish-cleanup','recover-catalog'):raise Refused('fixed repair command')

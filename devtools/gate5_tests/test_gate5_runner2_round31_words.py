@@ -51,7 +51,7 @@ JUDGED = {
     ("owner.py", "say", "'INTERRUPTED_WRITE_PUT_ASIDE'"): (), ("owner.py", "say", "self.why"): (), ("coordinator.py", "say", "reason"): (), ("supervisor_log.py", "say", "word(exc)"): (),
     ("admin_entrypoint.py", "say", "'ARMED'"): (), ("admin_entrypoint.py", "say", "'ALERTS_REFUSED_' + trouble if trouble else 'ALERTS_GO_ON'"): ("ALERTS_GO_ON",), ("telling.py", "say", "'ALERT'"): ("ALERT",),
     ("self_open.py", "judge", "'STAYS_SHUT_' + word(Refused(no))"): (),  # round 11: what a service has seen on its volume: the wrong mode, unreadable, empty, or a restore that nobody proved
-    ("finance_reconcile.py", "say", "'FINANCE_WOULD_VOID'"): (), ("finance_reconcile.py", "say", "'FINANCE_HAS_VOIDED'"): (),
+    ("log_reconcile.py", "say", "'WOULD_VOID'"): (), ("log_reconcile.py", "say", "'HAS_VOIDED'"): (), ("log_reconcile.py", "say", "'ITS_CUT_OFF_WRITE_IS_SETTLED'"): (), ("owner.py", "say", "'ITS_AUDIT_WAS_INTERRUPTED'"): (),
     ("coordinator.py", "tell", "'OPENED_BUT_NOT_YET_WRITTEN'"): (),  # round 9: open, and the file does not say so yet; during a backup the copy still goes on
     ("self_open.py", "tell", "reason"): (),  # NO_ANSWER_FOR_15_MINUTES_WHILE_<work>: all five are shut
     # The role recover and BACKUP_RECOVERY_MODE=1, in no sitting: their lines have keys that the runner refuses (test_a_recovery_is_no_sitting).
@@ -97,13 +97,15 @@ STATE = {"phase", "open", "run", "member"}
 RECOVERY = {  # by programs that run in no sitting
     ("recovery_service.py", "say", "'coordinator'", "phase reason member open tries command"): {"phase", "member", "open", "tries", "command"},
     ("recovery_owner_boot.py", "say", "'owner'", "member boot reason"): {"member", "boot"},
-    # round 11: Finance with FIN_RECONCILE_MODE, which no sitting sets. The runner does not know these keys: a close with such a line is refused
-    ("finance_reconcile.py", "say", "'owner'", "member boot reason approve events names"): {"member", "boot", "approve", "events", "names"},
-    ("finance_reconcile.py", "say", "'owner'", "member boot reason approve events record"): {"member", "boot", "approve", "events", "record"}}
+    # rounds 11 and 13: a service that would not start again, or that has a list to be approved; and an audit of a client that a stop has cut off. In no sitting. The runner does not know these keys: a close with such a line is refused
+    ("owner.py", "say", "'owner'", "member boot reason audits"): {"member", "boot", "audits"},
+    ("log_reconcile.py", "say", "'owner'", "member boot reason approve events names"): {"member", "boot", "approve", "events", "names"},
+    ("log_reconcile.py", "say", "'owner'", "member boot reason approve events record"): {"member", "boot", "approve", "events", "record"}}
 KEYS = {
     ("coordinator.py", "tell", "'OPENED_BUT_NOT_YET_WRITTEN'", "cause"): [STATE], ("coordinator.py", "say", "'coordinator'", "phase open run member reason **more"): [STATE], ("self_open.py", "tell", "says", "**self.cause if result != 'FINE' else {} **{'command': command(self.c.doc)} if to_end(self.c.doc) else {}"): [STATE, STATE | MORE],
     ("coordinator_rearm.py", "tell", "c.why_shut['reason'] if str(exc) == SILENCE else 'STAYS_SHUT_' + c.why_shut['reason']", "**cause(exc) **{'command': end_command(c.doc)} if str(exc) == FIRST else {}"): [STATE, STATE | MORE],
     ("scheduled_trigger.py", "tell", "'BACKUP_REFUSED_' + value['word']", "stage due **cause(exc)"): [STATE | {"stage", "due"}],
+    ("log_reconcile.py", "say", "'owner'", "member boot reason files"): [{"member", "boot", "files"}],  # SEO settles a write that was cut off, before its start: never the last line of a start
     ("owner.py", "say", "'owner'", "member phase fenced boot reason"): [{"member", "phase", "fenced", "boot"}], ("owner.py", "say", "'owner'", "member boot reason files"): [{"member", "boot", "files"}],
     ("admin_entrypoint.py", "say", "'observer'", "reason expected_due"): [{"expected_due"}], ("admin_entrypoint.py", "say", "'observer'", "reason"): [set()],
     ("telling.py", "say", "'observer'", "reason event level"): [{"event", "level"}], ("telling.py", "say", "'observer'", "reason event"): [{"event"}],
@@ -853,13 +855,13 @@ class TheTroubles(act.Base):
         made = {ast.unparse(n.args[0]) for n in ast.walk(tree) if isinstance(n, ast.Call) and getattr(n.func, "id", None) == "add"}
         self.assertEqual(made, {"'SHUT:%s:all' % t['word']", "'SHUT:%s:%s' % (t['word'], t['member'] or 'all')", "'NOT_SETTLED:' + w['word']", "'NOT_HEARD'", "'NO_BACKUP:%d:%s' % (due, what)", "key", "'OPENED_BY_ITSELF:%d' % o['day']", "'STORAGE:' + m", "'START:' + m", "'BLOCKED'", "'DOWN:' + w['member']"})
         notices = next(ast.literal_eval(n.value) for n in ast.walk(tree) if isinstance(n, ast.Assign) and ast.unparse(n.targets[0]) == "NOTICES")
-        self.assertEqual(set(notices), {"START_AT_RISK", "STORAGE_HALF", "STORAGE_URGENT", "STORAGE_NOT_MEASURED", "APPLICATION_SAYS_ITS_STORE_IS_DAMAGED", "APPLICATION_DOES_NOT_ANSWER"})
+        self.assertEqual(set(notices), {"START_AT_RISK", "STORAGE_HALF", "STORAGE_URGENT", "STORAGE_NOT_MEASURED", "APPLICATION_SAYS_ITS_STORE_IS_DAMAGED", "APPLICATION_DOES_NOT_ANSWER", "WOULD_NOT_START_AGAIN", "NEW_MONEY_IS_HELD"})
         t = "THE_OBSERVER_TOLD_A_TROUBLE:"
         heads = {"OPENED_BY_ITSELF"}
         for key, word in (
                 ("APPLICATION_SAYS_ITS_STORE_IS_DAMAGED:ledger", "DAMAGED"), ("APPLICATION_DOES_NOT_ANSWER:seo", "NO_ANSWER"), ("STORAGE_NOT_MEASURED:legal", "STORAGE"), ("STORAGE:finance", "STORAGE"), ("STORAGE:coordinator", "STORAGE"), ("STORAGE:observer", "STORAGE"), ("START:ledger", "START_AT_RISK"),
                 ("SHUT:OWNER_WAS_NOT_LEFT_IN_ORDER:legal", "LOCKED"), ("SHUT:GOOD_LOCATOR_NOT_KNOWN:all", "LOCATOR"), ("NOT_SETTLED:WAITS_FOR_AN_OWNER", "NOT_SETTLED"), ("NOT_HEARD", "NOT_HEARD"), ("BLOCKED", "NO_BACKUP_POSSIBLE"), ("DOWN:legal,seo", "LOCKED"),
-                ("NO_BACKUP:1798542000:MISSING", "MISSING_TRIGGER"), ("NO_BACKUP:1798542000:OVERDUE", "OVERDUE"), ("NO_BACKUP:1798542000:FAILED", "BACKUP_FAILED"), ("ARCHIVE_FULL:legal", "ARCHIVE_FULL"), ("RECOVERY_LOCKED", "LOCKED"),
+                ("NO_BACKUP:1798542000:MISSING", "MISSING_TRIGGER"), ("NO_BACKUP:1798542000:OVERDUE", "OVERDUE"), ("NO_BACKUP:1798542000:FAILED", "BACKUP_FAILED"), ("ARCHIVE_FULL:legal", "ARCHIVE_FULL"), ("RECOVERY_LOCKED", "LOCKED"), ("WOULD_NOT_START_AGAIN:legal", "WOULD_NOT_START_AGAIN"), ("NEW_MONEY_IS_HELD:finance", "NEW_MONEY_IS_HELD"),
                 ("A_WORD_OF_TOMORROW:legal", "UNKNOWN"), ("A_WORD_OF_TOMORROW:MISSING", "UNKNOWN"), ("A_WORD_OF_TOMORROW:observer", "UNKNOWN"), ("", "UNKNOWN"), (7, "UNKNOWN"), ("test-0001", "UNKNOWN")):
             begins, ends, mail = {"event": key, "level": None, "reason": "TROUBLE"}, {"event": key, "reason": "OVER"}, {"event": key, "primary": "ACCEPTED", "reason": "ALERT"}
             other = {"event": "ANOTHER:legal", "reason": "OVER"}
@@ -882,7 +884,7 @@ class TheMails(unittest.TestCase):
     def test_every_subject_is_in_the_checklist(self):
         tree = ast.parse((COLD / "schedule_state.py").read_text())
         subjects = {x.value for n in ast.walk(tree) if isinstance(n, ast.Call) and getattr(n.func, "id", None) == "add" for x in ast.walk(n.args[2]) if isinstance(x, ast.Constant) and x.value.isupper()}
-        by_hand = {"TEST", "LOCKED", "LOCATOR", "STORAGE", "STORAGE_HALF", "URGENT STORAGE", "DAMAGED", "NO_ANSWER", "START AT RISK", "NO_BACKUP_POSSIBLE", "NOT_SETTLED", "NOT_HEARD", "FAILED", "OVERDUE", "MISSING", "BACKUP_FAILED", "MISSING_TRIGGER", "ARCHIVE_FULL", "OPENED_BY_ITSELF"}  # FAILED, MISSING and STORAGE_HALF: words it compares with
+        by_hand = {"TEST", "LOCKED", "LOCATOR", "STORAGE", "STORAGE_HALF", "URGENT STORAGE", "DAMAGED", "NO_ANSWER", "START AT RISK", "NO_BACKUP_POSSIBLE", "NOT_SETTLED", "NOT_HEARD", "FAILED", "OVERDUE", "MISSING", "BACKUP_FAILED", "MISSING_TRIGGER", "ARCHIVE_FULL", "OPENED_BY_ITSELF", "WOULD NOT START AGAIN", "NEW MONEY IS HELD"}  # FAILED, MISSING and STORAGE_HALF: words it compares with
         self.assertEqual(subjects, by_hand)
         text = (ROOT / "docs/deploy/gate5-sitting-checklist.md").read_text()
         part = text[text.index("- **Which mails come in a normal sitting**"):]

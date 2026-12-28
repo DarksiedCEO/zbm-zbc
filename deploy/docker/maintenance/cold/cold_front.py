@@ -21,7 +21,8 @@ class Server(DualStackMixin,ThreadingHTTPServer):
 class Front:
  def __init__(self,targets,*,bind="127.0.0.1",port=0,alive=None):
   # alive: what GET /health answers while this front is closed (200: the supervisor lives, it does not serve); None: 503 like every path.
-  self.alive=alive;self.targets=dict(targets);self.ports={};self.servers=[];self.threads=[];self.cv=threading.Condition();self.opened=False;self.active=0;self.dispatched=0;self.reading=set();self.slots=threading.BoundedSemaphore(8)
+  self.alive=alive;self.refuses=None # (method,path) -> does it wait for Andre (money_hold)
+  self.targets=dict(targets);self.ports={};self.servers=[];self.threads=[];self.cv=threading.Condition();self.opened=False;self.active=0;self.dispatched=0;self.reading=set();self.slots=threading.BoundedSemaphore(8)
   for member,target in self.targets.items():
    handler=self.handler(target);s=Server((bind,port),handler);s.daemon_threads=True;s.block_on_close=False
    t=threading.Thread(target=s.serve_forever,daemon=True);t.start();self.servers.append(s);self.threads.append(t);self.ports[member]=s.server_port
@@ -85,6 +86,9 @@ class Front:
      with owner.cv:
       if not owner.opened:return self.respond(503,b'{"error":"We cannot confirm the result right now; retry the same submission later."}',{'Retry-After':'60'})
       owner.active+=1;admitted=True
+     if owner.refuses is not None and owner.refuses(self.command,self.path):
+      from money_hold import SENTENCE
+      return self.respond(503,SENTENCE,{'Retry-After':'3600'})
      deadline=time.monotonic()+20
      lengths=self.headers.get_all('Content-Length',[])
      if self.headers.get('Transfer-Encoding') or len(lengths)>1 or sum(len(k)+len(v) for k,v in self.headers.items())>16384:raise ValueError('framing')

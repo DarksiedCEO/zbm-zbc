@@ -29,3 +29,19 @@ def wait_result(client,request,*,clock=time.monotonic,sleep=time.sleep):
   if value['state']not in ('RUNNING','CHECKS'):exc=Refused('recovery closed or unresolved');exc.status=value;raise exc # WAIT: nothing was opened, and the same request may be given again; REOPEN: everything is proved, and command opens the rest
   sleep(2)
  raise Refused('recovery operator deadline; persistent service remains authoritative')
+
+def ask(client,words,*,sleep=time.sleep):
+ """report | check | yes <what the last check names>. The report is whole or none."""
+ if words[0]=='yes':return again(lambda:client.call('/submit',{'kind':'recovery_yes','yes_to':words[1]}))
+ part=lambda n:again(lambda:client.call('/status',{'kind':'recovery_report','part':n}))
+ if words[0]=='check':
+  again(lambda:client.call('/submit',{'kind':'recovery_check'}));end=time.monotonic()+4*SILENCE
+  while (part(0)['check'] or {}).get('state')=='RUNNING':
+   if time.monotonic()>end:raise Refused('the comparison does not end; ask again later')
+   sleep(2)
+ for _ in range(3): # it may be written anew while it is read
+  rows=[part(0)]
+  while len(rows)<rows[0]['parts']:rows.append(part(len(rows)))
+  if len({r['sha256'] for r in rows})==1:
+   first=rows[0];return {**{k:first[k] for k in ('held','check','yes_to','next')},'report':decode(''.join(r['text'] for r in rows).encode())}
+ raise Refused('the report changed while it was read; ask again')

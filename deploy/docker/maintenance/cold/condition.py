@@ -3,8 +3,10 @@ from owner_wire import Refused,MEMBERS
 from backup_room import START,own,level
 NOW=.7 # seconds for the question just before a shutting: a status that waits behind it stays under a second
 TIMETABLE='its timetable does not answer; deploy it again first'
+UNSURE='THE_SERVICE_CANNOT_COMPARE_ITS_LOG_WITH_THE_LEDGER_TRY_AGAIN_IN_A_FEW_MINUTES' # an outage of this moment
 ASK=3600;AGAIN=60;BLIND=36*3600;SILENT=45;HANGS=900;HALF=50;URGENT=80
 WORKING='its own scheduled work is under way; try again in a few minutes'
+AUDIT='an audit of SEO is under way; try again in a few minutes' # a backup waits for it, but not for ever: then the stop ends it, and SEO records it as interrupted
 def silent(states):
  """If the Ledger does not answer, the others may only be waiting for it: it is the one that is named."""
  out=[m for m,v in states.items() if (v.get('application')or{}).get('silent',0)>=SILENT];return ['ledger'] if 'ledger'in out else out
@@ -13,7 +15,7 @@ def working(states):
  return [m for m,v in states.items() if (v.get('application')or{}).get('working') and m not in unheard(states)]
 def unheard(states):return [m for m,v in states.items() if (v.get('application')or{}).get('unheard',0)>=SILENT]
 class Condition:
- def __init__(self,c):self.c=c;self.sizes={};self.good={};self.tried={};self.first={}
+ def __init__(self,c):self.c=c;self.sizes={};self.again={};self.good={};self.tried={};self.first={}
  def measure(self,now):
   """Every hour, each service. One that does not answer is asked again after a minute."""
   for m in (*MEMBERS,'coordinator'):
@@ -21,9 +23,9 @@ class Condition:
    if 0<=now-self.good.get(m,-ASK-1)<ASK or 0<=now-self.tried.get(m,-AGAIN-1)<AGAIN:continue
    self.tried[m]=now
    try:
-    v={**own(self.c.root),**getattr(self.c,'rows',{})} if m=='coordinator' else self.c.clients[m].call('/status',{'member':m,'boot':'discover','inspect':'size'})['size']
+    said={'size':{**own(self.c.root),**getattr(self.c,'rows',{})}} if m=='coordinator' else self.c.clients[m].call('/status',{'member':m,'boot':'discover','inspect':'size'});v=said['size']
     if type(v)is not dict or not v or any(type(x)is not list or len(x)!=2 or any(type(n)is not int or n<0 for n in x) for x in v.values()):raise Refused('size answer')
-    self.sizes[m]=v;self.good[m]=now
+    self.sizes[m]=v;self.again[m]=said.get('again');self.good[m]=now
    except (Refused,KeyError,TypeError,OSError):pass
  def notices(self,states,now):
   out=[]
@@ -32,6 +34,8 @@ class Condition:
    says=v.get('application')or{}
    if says.get('bad'):add('APPLICATION_SAYS_ITS_STORE_IS_DAMAGED',m)
    if says.get('silent',0)>=HANGS and m in silent(states):add('APPLICATION_DOES_NOT_ANSWER',m)
+  for m,a in self.again.items():
+   if a and a['word']!=UNSURE:add('WOULD_NOT_START_AGAIN',m,a['approve'],a['events'])
   for m,sizes in self.sizes.items():
    for start in (False,True):
     n=level(m,{k:x for k,x in sizes.items() if (k in START)==start},start)

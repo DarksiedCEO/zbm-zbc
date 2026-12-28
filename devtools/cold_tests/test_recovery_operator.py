@@ -8,10 +8,10 @@ class Operator(unittest.TestCase):
  def test_nonsecret_exact_request_only(self):
   from b2_catalog import CATBASE
   run='cold-'+'a'*32;loc={'schema':'b2-catalog-locator-v1','set_id':run,'repository':CATBASE+run,**dict.fromkeys(('snapshot','catalog_sha256','members_sha256','seals_sha256'),'b'*64)}
-  scope=dict.fromkeys(('account','invoice','client','session','payment_intent','acceptance','tenant','audit'),'fixture');scope['mode']='TEST'
+  scope={'account':'acct_1','mode':'TEST','accepted':'none'}
   request={'kind':'recover','selection':{'locator':loc,'cutoff_utc':'2026-11-03T00:00:00Z'},'scope':scope}
   self.assertEqual(request_from_text(json.dumps(request)),request)
-  for value in (dict(request,password='not-allowed'),dict(request,scope=dict(scope,mode='other')),dict(request,selection={'locator':loc})):
+  for value in (dict(request,password='not-allowed'),dict(request,scope=dict(scope,mode='other')),dict(request,scope=dict(scope,invoice='x')),dict(request,selection={'locator':loc})):
    with self.assertRaises((Refused,B2Refused)):request_from_text(json.dumps(value))
   with self.assertRaises(Refused):request_from_text('x'*16385)
  def test_a_lost_submit_is_the_very_same_once_more(self):

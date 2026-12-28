@@ -81,11 +81,11 @@ class Config(unittest.TestCase):
   return {'BACKUP_CAPACITY_POLICY':__import__('json').dumps({'version':1,'sources':{m:(2097152 if m in ('ledger','compliance') else 524288) for m in ('ledger','finance','legal','compliance','seo')}}),'BACKUP_LAUNCH_ENABLED':'1','BACKUP_COORD_TOKEN':'a'*64,'BACKUP_RESTIC_PASSWORD':'pw','BACKUP_B2_KEY_ID':'id','BACKUP_B2_APPLICATION_KEY':'key','BACKUP_RECOVERY_STRIPE_KEY':'_'.join(('sk','test','disposable')),'FIN_SERVICE_TOKEN':'b'*64,'FIN_RAIL_GATEWAY_CALLER_TOKEN':'c'*64}
  def test_recover_requires_protected_existing_inputs(self):
   env=self.recovery_env();c=configuration(env,['recover'])
-  self.assertEqual(c['gateway_auth'],{'service_token':'b'*64,'caller_token':'c'*64});self.assertEqual(c['stripe_key'],env['BACKUP_RECOVERY_STRIPE_KEY'])
-  for key in ('BACKUP_RECOVERY_STRIPE_KEY','FIN_SERVICE_TOKEN','FIN_RAIL_GATEWAY_CALLER_TOKEN','BACKUP_B2_APPLICATION_KEY'):
+  self.assertEqual(c['stripe_key'],env['BACKUP_RECOVERY_STRIPE_KEY']);self.assertNotIn('gateway_auth',c)
+  for key in ('BACKUP_RECOVERY_STRIPE_KEY','BACKUP_B2_APPLICATION_KEY'):
    missing=dict(env);missing.pop(key)
    with self.assertRaises(Refused):configuration(missing,['recover'])
-  with self.assertRaises(Refused):configuration(dict(env,FIN_SERVICE_TOKEN='a'*64),['recover'])
+  with self.assertRaises(Refused):configuration(dict(env,BACKUP_RECOVERY_STRIPE_KEY=env['BACKUP_B2_APPLICATION_KEY']),['recover'])
  def test_recover_dispatch_requires_root_and_persistent_service(self):
   from unittest.mock import patch
   from admin_entrypoint import main
@@ -105,7 +105,7 @@ class Config(unittest.TestCase):
   from b2_catalog import CATBASE
   run='cold-'+'a'*32
   locator={'schema':'b2-catalog-locator-v1','set_id':run,'repository':CATBASE+run,**dict.fromkeys(('snapshot','catalog_sha256','members_sha256','seals_sha256'),'b'*64)}
-  scope=dict.fromkeys(('account','invoice','client','session','payment_intent','acceptance','tenant','audit'),'fixture');scope['mode']='TEST'
+  scope={'account':'acct_fixture','mode':'TEST','accepted':'none'}
   request={'kind':'recover','selection':{'locator':locator,'cutoff_utc':'2026-11-03T00:00:00Z'},'scope':scope}
   env={'BACKUP_LAUNCH_ENABLED':'1','BACKUP_COORD_TOKEN':'a'*64,'BACKUP_RECOVERY_REQUEST':json.dumps(request)}
   client=Mock();out=io.StringIO();result={'state':'OPEN','request_sha256':'b'*64}

@@ -6,7 +6,6 @@ import signal
 import socket
 import subprocess
 import sys
-import tempfile
 import threading
 from pathlib import Path
 from types import SimpleNamespace as NS
@@ -142,9 +141,7 @@ class Business:
         return self.ask("finance", "checkout", c.invoice)["session_id"]
 
     def scope(self):
-        """The first client, as a person names it."""
-        c = self.clients[0]
-        return {"account": "acct_test", "mode": "TEST", "invoice": c.invoice, "client": c.client, "session": c.session, "payment_intent": c.payment, "acceptance": c.contract["acceptance_id"], "tenant": c.tenant, "audit": c.audit}
+        return {"account": "acct_test", "mode": "TEST", "accepted": "none"}
 
     def native(self, name, path, caller=None):
         """As recovery_owner.native asks the application of that service."""
@@ -170,33 +167,3 @@ class Business:
             self.ask("seo", "knows", c.tenant, c.client)
             c.audit = self.ask("seo", "audit", c.tenant, c.invoice)
             self.ask("seo", "report", c.tenant, c.audit)
-
-
-def evidence(refunds=(40000, 10000), payout=0, fails=False):
-    """-> (what Stripe answers about one ordinary client with two refunds, and what the applications answer about it), and how a person names it. The last thing that Finance booked is the event of the second refund."""
-    with tempfile.TemporaryDirectory() as base:
-        b = Business(base)
-        try:
-            b.everybody()
-            b.begin()
-            b.pays()
-            b.delivers()
-            c = b.clients[0]
-            for cents in refunds:
-                for event in b.ask("stripe", "refunds", c.payment, cents):
-                    if json.loads(event)["type"] == "charge.refunded":
-                        b.deliver(event)
-            for thing in ([("pays_out", payout)] if payout else []) + ([("payout_fails",)] if fails else []):
-                for event in b.ask("stripe", thing[0], c.payment, *thing[1:]):
-                    b.deliver(event)
-            stripe = lambda path: json.loads(b.route("stripe", "GET", path, b.stripe_headers)[1])  # noqa: E731
-            events = [e for e in map(json.loads, reversed(b.ask("stripe", "all_events"))) if e["type"] in b.subscribed and e["type"] not in ("refund.created", "charge.refund.updated", "payout.created")]
-            log = b.stores["finance"] / "fin_log.jsonl"
-            return {
-                "account": stripe("/v1/account"), "session": stripe("/v1/checkout/sessions/" + c.session), "payment": stripe("/v1/payment_intents/" + c.payment + "?expand%5B%5D=latest_charge.balance_transaction"),
-                "events": events, "event": events[0], "payout": next((json.loads(b.route("stripe", "GET", "/v1/payouts/" + e["data"]["object"]["id"], b.stripe_headers)[1]) for e in events if e["type"].startswith("payout.")), None), "page": {"object": "list", "url": "/v1/events", "has_more": False},
-                "books": {"journal": b.native("finance", "/fin/v1/journal/zbm/entries", "onboarding"), "invoice": b.native("finance", "/fin/v1/invoices/" + c.invoice, "onboarding"), "finance_log": log.read_bytes(), "ledger_events": [e for e in b.native("ledger", "/ledger/entries") if e["kind"] == "event"]},
-                "acceptance": b.native("legal", "/legal/v1/acceptances/" + c.contract["acceptance_id"]), "audit": b.native("seo", f"/seo/v1/tenants/{c.tenant}/audits/{c.audit}", "dashboard"), "reports": b.native("seo", f"/seo/v1/tenants/{c.tenant}/audits/{c.audit}/client-reports", "dashboard"),
-            }, b.scope()
-        finally:
-            b.end()

@@ -1005,50 +1005,20 @@ class ARecoveryLosesAnAnswer(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch.object(owner_wire, "time", QUICK))
 
-    def test_the_profile_and_a_reading(self):
+    def test_a_reading_and_the_hold(self):
         import recovery_controller
         import test_recovery_owner
         t = test_recovery_owner.Tests()
         with tempfile.TemporaryDirectory() as d:
             (Path(d) / "fin_log.jsonl").write_bytes(b"x" * 30000)
-            _, real = t.make(d)
-            client, profile = self.lossy(real.call, {}), dict(t.profile())
-            profile["inventory"] = dict(profile["inventory"], events={"evt_%d" % i: {"n": i} for i in range(200)})
-            recovery_controller.bind(client, "finance", "b", profile)
-            with self.assertRaisesRegex(Refused, "already bound"):
-                real.call("/submit", {"action": "recovery-bind", "member": "finance", "boot": "b", "phase": "begin", "bytes": 10, "sha256": "a" * 64})
+            o, real = t.make(d)
+            client = self.lossy(real.call, {})
             co = NS(clients={"finance": client}, doc={"boots": {"finance": "b"}})
             self.assertEqual(recovery_controller.observation(co, "finance", "finance-log", 0), b"x" * 30000)
-
-    def test_a_late_beginning_takes_nothing_away(self):
-        import base64
-        import test_recovery_owner
-        t = test_recovery_owner.Tests()
-        with tempfile.TemporaryDirectory() as d:
-            _, real = t.make(d)
-            raw, base = canonical(t.profile()), {"action": "recovery-bind", "member": "finance", "boot": "b"}
-            begin = {**base, "phase": "begin", "bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest()}
-            parts = [{**base, "phase": "chunk", "offset": n, "chunk": base64.b64encode(raw[n:n + 100]).decode()} for n in range(0, len(raw), 100)]
-            for body in (begin, parts[0], begin, *parts, parts[0], begin):
-                self.assertEqual(real.call("/submit", body), {"state": "RECEIVING"})
-            with self.assertRaises(Refused):  # another one
-                real.call("/submit", {**begin, "sha256": "a" * 64})
-            self.assertEqual(real.call("/submit", {**base, "phase": "commit"}), {"state": "BOUND"})
-
-    def test_a_signed_event_is_handed_on_once(self):
-        import recovery_event
-        import test_recovery_event
-        t = test_recovery_event.Tests()
-        _, v = t.setup_owner()
-        done = []
-        v.native = lambda raw, signature, eid: done.append(raw) or {"event_id": eid}
-        client = self.lossy(lambda path, body: v.apply(body), {})
-        self.assertEqual(recovery_event.submit_signed(client, t.binding, t.raw, "t=1,v1=" + "c" * 64)["state"], "DONE")
-        self.assertEqual(done, [t.raw])
-        v.pending = {"event_id": "evt_two", "deadline": time.monotonic() + 30}
-        with self.assertRaises(Refused):  # a late part of the first one
-            v.apply(dict(t.binding, action="recovery-event", phase="commit"))
-        self.assertEqual(v.pending["event_id"], "evt_two")
+            order = {"member": "finance", "boot": "b", "action": "money-hold", "report_sha256": "a" * 64}
+            for action, phase, held in (("money-hold", "VERIFIED_CLOSED", True), ("money-yes", "OPEN", False)):
+                o.phase, o.front.opened = phase, phase == "OPEN"
+                self.assertEqual(owner_wire.again(lambda action=action: client.call("/submit", {**order, "action": action})), {"held": held})
 
     def test_an_outage_in_the_middle_of_the_restore(self):
         import recovery_controller

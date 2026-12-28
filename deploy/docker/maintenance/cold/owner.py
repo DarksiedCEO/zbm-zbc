@@ -12,7 +12,7 @@ from backup_room import READY,CHECK
 from supervisor_log import say,word
 from child_log import ChildLog,prune
 from contradiction import contradicts,marked
-import finance_reconcile
+import log_reconcile
 import gate3_restic as engine
 from restore_again import unproved,require_proved,UNPROVED
 PREFIX={'ledger':'LEDGER','finance':'FIN','legal':'LEGAL','compliance':'COMPLIANCE','seo':'SEO'}
@@ -66,7 +66,7 @@ class Owner:
   supplied=config['app_env'];prefix=PREFIX[self.member]
   if not isinstance(supplied,dict) or any(not isinstance(v,str) or len(v)>16384 or not(k.startswith(prefix+'_') or k.startswith('LEDGER_') or k in ('COLD_LEGAL_PORT','COLD_LEGAL_HOST','COLD_STRIPE_HOST')) for k,v in supplied.items()):raise Refused('child environment allowlist')
   self.env={'PATH':'/opt/venv/bin:/usr/local/bin:/usr/bin:/bin','PYTHONDONTWRITEBYTECODE':'1',**supplied}
-  self.reconcile=finance_reconcile.wanted(self.env)
+  self.reconcile=log_reconcile.wanted(self.member,self.env);self.would_void=None
   self.env[prefix+'_BIND_ADDR']='127.0.0.1';self.env[prefix+'_PORT']='27000'
   self.env[prefix+'_LOG_PATH' if self.member=='ledger' else prefix+'_DATA_DIR']=str(self.source/'ledger.jsonl') if self.member=='ledger' else str(self.source)
   self.runtime=Path('/run/cold');self.runtime.mkdir(mode=0o777,exist_ok=True);self.runtime.chmod(0o777)
@@ -92,6 +92,13 @@ class Owner:
   c=http.client.HTTPConnection('127.0.0.1',27000,timeout=timeout)
   try:c.request('GET',path,headers=headers or {});r=c.getresponse();data=r.read(1048577);assert len(data)<=1048576;return r.status,decode(data)
   finally:c.close()
+ def audits(self):
+  """How many audits SEO has under way. No answer in time is none: that it is silent is asked elsewhere."""
+  if self.member!='seo':return 0
+  from condition import NOW
+  try:return int(self.req('/seo/v1/status',self.headers(),NOW)[1].get('audits_running',0))
+  except Refused:raise
+  except Exception:return 0
  def headers(self):
   """What the own questions to the application need. A lack is known before anything is shut."""
   prefix=PREFIX[self.member]
@@ -102,13 +109,13 @@ class Owner:
    try:h['X-SEO-Caller-Token']=json.loads(self.env['SEO_CALLER_TOKENS'])['dashboard']
    except (KeyError,ValueError,TypeError):raise Refused('member service token missing') from None
   return h
- def ready(self):
+ def ready(self,ordinary=True):
   end=time.monotonic()+READY
   while self.child.poll()is None and time.monotonic()<end:
    try:healthy=self.req('/health')[0]==200
    except Exception:healthy=False
    if healthy:
-    if self.member=='compliance':self.current_readiness()
+    if self.member=='compliance' and ordinary:self.current_readiness() # in its reconcile mode it says that it is not ready
     return
    time.sleep(.1)
   raise Refused('native child not ready')
@@ -127,9 +134,9 @@ class Owner:
   if not any(p.name!=LOCK[self.member] for p in self.source.iterdir()):
    raise Refused('existing application data required; restore first')
  def start(self,initial=False):
-  if self.member=='finance' and self.reconcile:
-   if initial:self.initialize()
-   finance_reconcile.settle(self) # what stands in the way of the ordinary start
+  if initial:self.initialize()
+  if self.reconcile:log_reconcile.settle(self) # what stands in the way of the ordinary start
+  if self.member=='seo':log_reconcile.take_in(self)
   return self.launch(initial)
  def launch(self,initial,**more):
   if self.relay.boots is None:raise Refused("relay roster not bound")
@@ -142,7 +149,7 @@ class Owner:
   self.seq+=1;self.child_nonce=secrets.token_hex(16);self.epoch='owner-'+str(self.seq)
   self.log=ChildLog(self.root/('child-'+str(self.seq)+'.log'))
   cmd=['/usr/bin/setpriv','--reuid=10001','--regid=10001','--clear-groups','--no-new-privs','--bounding-set=-all','--inh-caps=-all','--ambient-caps=-all','--']+(['/opt/zbm-maintenance/bin/ledger-server'] if self.member=='ledger' else ['/opt/venv/bin/python','-B','/opt/zbm-maintenance/cold/native_entrypoint.py',self.member,self.epoch])
-  child_env=dict(self.env,**more,ZBM_STARTUP_PROFILE='existing-store',COLD_INSTANCE=self.child_nonce);child_fd=None;parent_fd=None
+  child_env={**self.env,'ZBM_STARTUP_PROFILE':'existing-store',**more,'COLD_INSTANCE':self.child_nonce};child_fd=None;parent_fd=None
   if self.member=='compliance' and self.env.get('COMPLIANCE_SCHEDULER_ENABLED','').strip()=='1':
    import socket
    from scheduler_channel import Parent
@@ -157,7 +164,7 @@ class Owner:
    raise
   finally:
    if child_fd is not None:child_fd.close()
-  began=time.monotonic();self.ready();self.took['start']=time.monotonic()-began
+  began=time.monotonic();self.ready(not more);self.took['start']=time.monotonic()-began
   from native_privilege import owned_status
   privileges=owned_status(self.child)
   self.application.start()
@@ -176,6 +183,7 @@ class Owner:
    if code!=143:raise Refused('Python nonclean exit')
    proof=python_receipt(text,pid,self.child_nonce,self.member,self.epoch)
   self.log.close()
+  if proof.get('audits_cut_off'):say('owner',member=self.member,boot=self.boot,reason='ITS_AUDIT_WAS_INTERRUPTED',audits=proof['audits_cut_off'])
   with self.mutex:self.child=None
   if self.scheduler_control is not None:self.scheduler_control.close();self.scheduler_control=None
   fd=os.open(self.source/LOCK[self.member],os.O_RDWR);fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
@@ -356,13 +364,17 @@ class Owner:
     if body.get('boot')not in ('discover',self.boot):raise Refused('boot binding')
     if body.get('inspect')=='size': # answered over every limit too
      from backup_room import room
-     return {'member':self.member,'boot':self.boot,'size':room(self)}
+     again=log_reconcile.starts_again(self) if self.phase=='OPEN' else None
+     return {'member':self.member,'boot':self.boot,'size':room(self),'again':None if again is None else {'word':word(Refused(again[0])),'approve':again[1],'events':again[2]}}
     if body.get('inspect')=='capacity':
      same(body);self.way_back()
-     from condition import WORKING,NOW
+     from condition import WORKING,NOW,AUDIT
      from incident_archive import checked_capacity
      from backup_room import require
      if self.application.works(NOW)is not False:raise Refused(WORKING)
+     if body.get('audits')!='end' and self.audits():raise Refused(AUDIT)
+     again=log_reconcile.starts_again(self)
+     if again is not None:raise Refused(again[0]) # asked of all five before anybody is shut
      require(self);checked_capacity(self.root,self.member,Client('observer','observer.railway.internal',27003,self.token))
      inventory=source_inventory(self.source,self.member);fs=os.statvfs(self.layout.backup)
      from quota_capture import preflight

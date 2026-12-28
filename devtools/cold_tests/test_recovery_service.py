@@ -8,8 +8,8 @@ class ServiceTests(unittest.TestCase):
   from recovery_service import Service
   from b2_catalog import CATBASE
   run='cold-'+'a'*32;selection={'locator':{'schema':'b2-catalog-locator-v1','set_id':run,'repository':CATBASE+run,**{k:'b'*64 for k in ('snapshot','catalog_sha256','members_sha256','seals_sha256')}},'cutoff_utc':'2026-11-03T00:00:00Z'}
-  scope={k:k+'_test' for k in ('account','invoice','client','session','payment_intent','acceptance','tenant','audit')};scope['mode']='TEST'
-  cfg={'token':'a'*64,'password':'synthetic-password','credentials':{'key_id':'id','key':'key'},'stripe_key':'_'.join(('sk','test','key')),'gateway_auth':{'service_token':'service','caller_token':'caller'}}
+  scope={'account':'acct_test','mode':'TEST','accepted':'none'}
+  cfg={'token':'a'*64,'password':'synthetic-password','credentials':{'key_id':'id','key':'key'},'stripe_key':'_'.join(('sk','test','key'))}
   with tempfile.TemporaryDirectory() as d:
    with patch('recovery_service.threading.Thread'),patch('recovery_service.threading.Timer'),patch.object(Service,'checks'),patch('recovery_service.construct_coordinator',side_effect=RuntimeError),patch('recovery_service.controller.retain_locked'):
     s=Service(Path(d).resolve(),cfg);v=s.dispatch('/submit',{'kind':'recover','selection':selection,'scope':scope})
@@ -29,21 +29,3 @@ class ServiceTests(unittest.TestCase):
    construct_coordinator(Path('/volume/control'),cfg)
    self.assertNotIn('run_id',C.call_args.kwargs);self.assertEqual(C.call_args.kwargs['serve_control'],False)
 
- def test_delivery_wait_uses_separate_pre_replay_observation(self):
-  from recovery_service import Service
-  from recovery_gateway import Inbox
-  from test_recovery_gateway import fixture
-  s=object.__new__(Service);s.co=object();s.inbox=Inbox();inv,envelope=fixture()
-  with patch('recovery_service.controller.observation',return_value=b'{"data":{"ops":[]}}\n') as observe:
-   iterator=s.deliveries(inv);received=[]
-   import threading,time
-   def producer():
-    for _ in range(100):
-     if s.inbox.inventory is not None:break
-     time.sleep(.001)
-    received.append(s.inbox.accept(envelope))
-   t=threading.Thread(target=producer);t.start();raw,sig=next(iterator);t.join(1)
-   self.assertEqual(raw.decode(),envelope['payload']);self.assertEqual(sig,envelope['signature'])
-   self.assertEqual(s.inbox.rows['evt_test']['state'],'PENDING')
-   with self.assertRaises(StopIteration):next(iterator)
-   self.assertEqual(s.inbox.rows['evt_test']['state'],'DONE');observe.assert_called_once_with(s.co,'finance','finance-log',1)

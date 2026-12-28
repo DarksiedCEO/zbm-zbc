@@ -701,6 +701,7 @@ class WhatHappensIfThePersonObeys(Sitting):
         w = self.begin(due_in=5 * DAY)
         s = recovery_service.Service.__new__(recovery_service.Service)
         s.lock, s.co, s.state, s.why, s.tries = threading.RLock(), None, "WAIT", None, 0
+        s.found_out = None
         s.worker, s.proved = NS(is_alive=lambda: True), False
         says = Standing(w.c.observer)
 

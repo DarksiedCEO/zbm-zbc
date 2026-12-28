@@ -4,6 +4,7 @@
 "stripe" is Finance's own simulator (services/finance-py/tests/stripe_sim.py) with the list of events that Stripe keeps. Synthetic data only."""
 import contextlib
 import datetime
+import functools
 import hashlib
 import http.client
 import http.server
@@ -33,6 +34,11 @@ def clock():
         def now(self):
             return super().now() - datetime.timedelta(days=self.days)
     return Clock()
+
+
+def known(store):
+    """There is a log already: it is no first start."""
+    return any(p.stat().st_size for p in Path(store).glob("*.jsonl"))
 
 
 def url(who):
@@ -162,7 +168,7 @@ class Legal(Application):
         import compliance_client
         import ports
         t = PLACE["tokens"]["compliance"]
-        return self.t.Harness(data_dir=PLACE["data"], clock=self.clock, ledger=self.ledger, ports=ports.Ports(compliance=compliance_client.HttpCompliance(url("compliance"), t["service"], t["callers"]["legal_37"])))
+        return self.t.Harness(env=PLACE.get("env"), data_dir=PLACE["data"], clock=self.clock, ledger=self.ledger, ports=ports.Ports(compliance=compliance_client.HttpCompliance(url("compliance"), t["service"], t["callers"]["legal_37"])))
 
     def contract(self, clients):
         """The founder approves the documents; the client accepts them on the page, as in client-portal-py/tests/contract_e2e_real.py."""
@@ -189,11 +195,17 @@ class Legal(Application):
 class Compliance(Application):
     def make(self):
         self.clock = self.t.FixedClock(self.t.NOW)  # its rules have a last day of validity: it lives on the day of its own tests
-        return self.t.Harness(data_dir=PLACE["data"], clock=self.clock, ledger=self.ledger)
+        h = self.t.Harness(env=PLACE.get("env"), data_dir=PLACE["data"], clock=self.clock, ledger=self.ledger)
+        if known(PLACE["data"]) and PLACE.get("env", {}).get("COMPLIANCE_RECONCILE_MODE") != "1" and h.svc.observe_integrity()["integrity"]["ok"] is not True:
+            raise RuntimeError("native startup observation refused")  # cold/native_entrypoint.py
+        return h
 
-    def refuses(self, client):
+    def looks(self):
+        return self.h.svc.observe_integrity()["integrity"]
+
+    def refuses(self, client, country="CA"):
         """The client does business from another country than it said: a hold on it, so its activation is no longer allowed."""
-        self.h.rule(client, "zbc_brand", self.t.brand_facts(network_country_signal="CA"))
+        self.h.rule(client, "zbc_brand", self.t.brand_facts(network_country_signal=country))
         return self.h.get(f"/compliance/v1/clients/{client}/activation", caller="finance_31").json()
 
     def activation(self, clients):
@@ -234,6 +246,24 @@ class Finance(Application):
     def checkout(self, invoice):
         return self.h.ok(self.h.post(f"/fin/v1/invoices/{invoice}/stripe-checkout", {"request_id": self.t.rid()}, caller="onboarding"))["checkout"]
 
+    def corrects(self, *lines):
+        """Andre books by hand: (account, subledger, debit, credit)."""
+        day = (self.clock.now() - datetime.timedelta(hours=9)).date().isoformat()
+        return self.h.ok(self.h.post("/fin/v1/journal/zbm/corrections", {"request_id": self.t.rid(), "effective_date": day, "lines": [dict(zip(("account", "subledger", "debit", "credit"), x)) for x in lines]}, andre=self.t.ANDRE_TOKEN), 201)["entry"]["entry_id"]
+
+    def bank_line(self, amount, token=None):
+        """A line of the bank statement that belongs to no client, or with the name of a payout."""
+        day = (self.clock.now() - datetime.timedelta(hours=9)).date().isoformat()
+        return self.h.ok(self.h.post("/fin/v1/bank/events", {"request_id": self.t.rid(), "lines": [{"entity": "zbm", "account": "1010", "direction": "credit", "amount": amount, "value_date": day, "txn_ref_sha256": "a" * 64, **({"reference_token": token} if token else {})}]}, caller="bank_feed"))
+
+    def releases(self):
+        """Its own job looks at the holds once more."""
+        return self.h.ok(self.h.post("/fin/v1/jobs/stripe-sessions/run", {"request_id": self.t.rid()}, caller="scheduler"))["summary"]["holds_released"]
+
+    def voids(self, invoice):
+        inv = self.h.svc.db["invoices"][invoice]
+        return self.h.ok(self.h.post(f"/fin/v1/invoices/{invoice}/void", {"request_id": self.t.rid(), "content_sha256": inv["content_sha256"], "reason": "issued_in_error"}, andre=self.t.ANDRE_TOKEN))
+
     def every_day(self):
         """Its own daily look at its books, which writes a line."""
         return self.h.svc.integrity(record=True)
@@ -260,7 +290,10 @@ class Seo(Application):
         p.fetcher = self.site.site_fetcher()
         p.finance = finance_client.FinanceClient(url("finance"), t["finance"]["service"], t["finance"]["callers"]["seo_02"])
         p.compliance = compliance_client.ComplianceClient(url("compliance"), t["compliance"]["service"], t["compliance"]["callers"]["seo_02"])
-        return self.t.Harness(Path(PLACE["outside"]), data_dir=PLACE["data"], ledger=self.ledger, clock=self.clock, ports=p, SEO_INVOICE_VERIFICATION=None)
+        env = {k: v for k, v in PLACE.get("env", {}).items() if k.startswith("SEO_")}
+        if known(PLACE["data"]) and PLACE.get("env", {}).get("ZBM_STARTUP_PROFILE", "existing-store") == "existing-store":  # as the supervisor starts it
+            self.t.SeoService = functools.partial(self.t.SeoService, observe_existing_on_start=True)
+        return self.t.Harness(Path(PLACE["outside"]), **env, data_dir=PLACE["data"], ledger=self.ledger, clock=self.clock, ports=p, SEO_INVOICE_VERIFICATION=None)
 
     def knows(self, tenant, client):
         h, rid = self.h, self.t.rid
@@ -268,22 +301,46 @@ class Seo(Application):
         h.tenant(tenant, domains=(domain,))
         h.ok(h.post(f"/tenants/{tenant}/finance-client", {"request_id": rid(), "finance_client_id": client}, andre=True))
 
+    def our_own(self, tenant):
+        """A site of ours: its audits need no invoice."""
+        self.h.tenant(tenant, kind="own", domains=("other.test",))
+
     def audit(self, tenant, invoice):
         h = self.h
         return h.ok(h.post(f"/tenants/{tenant}/audits", {"request_id": self.t.rid(), "domain": h.svc.tenants[tenant]["domains"][0], "scheme": "http", "paths": ["/", "/about"], "invoice_id": invoice}, andre=True), 201)["audit_id"]
 
     def audit_runs(self, tenant, invoice):
         """The site of the client does not answer: the audit is still at work when its process ends."""
-        for way in list(self.site.routes):
-            self.site.routes[way] = lambda h: time.sleep(600)
-        threading.Thread(target=self.audit, args=(tenant, invoice), daemon=True).start()
+        self.h.svc.ports.fetcher.robots = lambda *a, **k: time.sleep(600)
+        said = []
+
+        def runs():
+            try:
+                said.append(self.audit(tenant, invoice))
+            except BaseException as exc:  # noqa: BLE001
+                said.append(exc)
+        threading.Thread(target=runs, daemon=True).start()
         while not self.h.svc.running_audits:
+            if said:
+                raise RuntimeError(repr(said))
             time.sleep(.01)
         return next(iter(self.h.svc.running_audits))
 
     def next_job(self):
         """Its own timetable, after a start: an audit that nobody runs any more is recorded as interrupted."""
         return self.h.ok(self.h.post("/jobs/interrupted-audits/run", {"request_id": self.t.rid()}, caller="scheduler"))
+
+    def cut_off(self, tenant, anchored):
+        """It is killed in the middle of a write: after the Ledger has taken it in, or before."""
+        svc = self.h.svc
+
+        def killed(*a):
+            os._exit(9)
+        if anchored:
+            svc.log.append_prepared = killed
+        else:
+            svc._anchor = killed
+        self.h.post(f"/tenants/{tenant}/finance-client", {"request_id": self.t.rid(), "finance_client_id": "another"}, andre=True)
 
     def report(self, tenant, audit):
         h = self.h
@@ -298,6 +355,7 @@ class Stripe:
         sys.path[:0] = [str(SERVICES / "finance-py/src"), str(SERVICES / "finance-py/tests")]
         import stripe_sim
         self.sim, self.events, self.lock = stripe_sim.SimStripe(clock()), [], threading.RLock()
+        self.at, self.back, self.sent, self.disputed = {}, {}, None, None  # when a thing was made that the simulator gives no time; the place in time at which a payout came back
 
     def answer(self, method, path, headers, body):
         import httpx
@@ -306,6 +364,12 @@ class Stripe:
             at = urlsplit(path)
             if at.path == "/v1/account":
                 return 200, {"object": "account", "id": "acct_test"}
+            if at.path.removeprefix("/v1/") in self.LISTS:
+                q = dict(parse_qsl(at.query))
+                rows = list(reversed({"balance_transactions": self.balance_transactions, "charges": self.charges, "refunds": self.refunds_list, "disputes": self.disputes_list}[at.path.removeprefix("/v1/")]()))  # the newest first
+                after = next((n + 1 for n, x in enumerate(rows) if x["id"] == q.get("starting_after")), 0)
+                end = after + int(q.get("limit", 10))
+                return 200, {"object": "list", "url": at.path, "has_more": len(rows) > end, "data": rows[after:end]}
             if at.path == "/v1/events":
                 q = parse_qsl(at.query)
                 one, types = dict(q), {v for k, v in q if k == "types[]"}
@@ -313,12 +377,61 @@ class Stripe:
                 after = next((n + 1 for n, e in enumerate(rows) if e["id"] == one.get("starting_after")), 0)
                 return 200, {"object": "list", "url": "/v1/events", "has_more": len(rows) > after + 100, "data": rows[after:after + 100]}
             r = self.sim.handle(httpx.Request(method, "https://api.stripe.com" + path, content=body, headers=headers))
+            for thing in (*self.sim.charges, *self.sim.disputes, *self.sim.payouts):
+                self.born(thing)
             for s in self.sim.sessions.values():  # Stripe says it of each; the simulator does not
                 s.setdefault("created", int(self.sim.clock.now().timestamp()))
             return r.status_code, r.content
 
     def today(self):
         self.sim.clock.days = 0
+
+    # Four lists that the simulator does not have, made of its own state at the moment they are asked for. Its lines are those of its balance, and add up to it.
+    LISTS = ("balance_transactions", "charges", "refunds", "disputes")
+
+    @staticmethod
+    def number(name):
+        return int("".join(x for x in name if x.isdigit()))
+
+    def born(self, thing):
+        return self.at.setdefault(thing, int(self.sim.clock.now().timestamp()))
+
+    def lines(self):
+        """[(its place in time, the line)]. A refund has an object of its own at Stripe; the simulator only has its line. The simulator takes a payout off the balance without a line."""
+        out = []
+        for t in self.sim.txns.values():
+            out.append((self.number(t["id"]), {**t, "source": "re_of_" + self.refund_of(t)["id"]} if t["type"] in ("refund", "refund_failure") else t))
+        for po in self.sim.payouts.values():
+            line = {"object": "balance_transaction", "fee": 0, "currency": "usd", "source": po["id"], "created": self.born(po["id"])}
+            out.append((self.number(po["id"]), {**line, "id": "txn_of_" + po["id"], "type": "payout", "amount": -po["amount"], "net": -po["amount"]}))
+            if po["status"] in ("failed", "canceled"):
+                out.append((self.back[po["id"]], {**line, "id": "txn_back_of_" + po["id"], "type": "payout_failure", "amount": po["amount"], "net": po["amount"]}))
+        return sorted(out, key=lambda x: x[0])
+
+    def refund_of(self, t):
+        """The line of the refund that this line is about: itself, or the last one of that payment and that sum before the money came back."""
+        if t["type"] == "refund":
+            return t
+        return [x for x in self.sim.txns.values() if x["type"] == "refund" and x["source"] == t["source"] and x["amount"] == -t["amount"] and self.number(x["id"]) < self.number(t["id"])][-1]
+
+    def balance_transactions(self):
+        return [t for _, t in self.lines()]
+
+    def charges(self):
+        return [{**c, "created": self.born(c["id"])} for c in self.sim.charges.values()]
+
+    def refunds_list(self):
+        out = {}
+        for t in self.sim.txns.values():
+            if t["type"] == "refund":
+                out[t["id"]] = {"id": "re_of_" + t["id"], "object": "refund", "amount": -t["amount"], "currency": "usd", "charge": t["source"], "payment_intent": self.sim.charges[t["source"]]["payment_intent"], "status": "succeeded", "balance_transaction": t["id"],
+                                "failure_balance_transaction": None, "created": t["created"]}
+            elif t["type"] == "refund_failure":
+                out[self.refund_of(t)["id"]].update(status="failed", failure_balance_transaction=t["id"])
+        return list(out.values())
+
+    def disputes_list(self):
+        return [{**{k: v for k, v in d.items() if k != "_txns"}, "balance_transactions": [self.sim.txns[t] for t in d["_txns"]], "created": self.born(d["id"])} for d in self.sim.disputes.values()]
 
     def headers(self):
         import stripe_incoming
@@ -330,6 +443,8 @@ class Stripe:
             body, _ = self.sim.event(kind, json.loads(json.dumps(thing)))
             self.events.append(body)
             out.append(body)
+        for name in (*self.sim.charges, *self.sim.disputes, *self.sim.payouts):
+            self.born(name)
         return out
 
     def public(self, session):
@@ -344,7 +459,11 @@ class Stripe:
     def payout_fails(self, payment):
         with self.lock:
             self.sent["status"] = "failed"
+            self.back[self.sent["id"]] = self.sim.next_n()
             return self.happens(("payout.failed", self.sent))
+
+    def last_payout(self):
+        return self.sent["id"]
 
     def balance(self):
         return self.sim.balance_cents()
@@ -386,17 +505,66 @@ class Stripe:
             refund = {"id": "re_%dsim" % self.sim.next_n(), "object": "refund", "amount": cents, "charge": charge["id"], "payment_intent": payment, "status": "failed"}
             return self.happens(("refund.updated", refund), ("refund.failed", refund), ("charge.refund.updated", refund))
 
-    def disputes(self, payment):
+    def earlier(self):
+        """400 days ago somebody else sold on this account: 30 payments with their fees, a refund, two payouts. -> what is left of it."""
         with self.lock:
-            d = self.sim.disputes[self.sim.dispute(payment)]
+            sim, days = self.sim, self.sim.clock.days
+            sim.clock.days = days + 400
+            for n in range(30):
+                pi, ch = "pi_%04dold" % sim.next_n(), "ch_%04dold" % sim.next_n()
+                sim.charges[ch] = {"id": ch, "object": "charge", "amount": 10000 + n, "currency": "usd", "status": "succeeded", "payment_intent": pi, "balance_transaction": sim._txn(10000 + n, 320, ch, "charge"), "failure_balance_transaction": None, "livemode": False, "amount_refunded": 0, "refunded": False}
+                self.born(ch)
+            sim._txn(-5000, 0, ch, "refund")
+            for cents in (100000, 50000):
+                self.born(sim.payout(cents, status="paid"))
+            sim.clock.days = days
+            return sim.balance_cents()
+
+    def monthly_fee(self, payment, cents):
+        """Stripe's own charge for a month: a line that belongs to no payment, and no event for it."""
+        with self.lock:
+            self.sim._txn(-cents, 0, "fee_monthly", "stripe_fee")
+            return []
+
+    def said(self, kind):
+        """The dispute as Stripe's events and answers have it."""
+        d = next(x for x in self.disputes_list() if x["id"] == self.disputed)
+        return self.happens(*((k, d) for k in kind))
+
+    def disputes(self, payment, cents=None):
+        with self.lock:
+            self.disputed = self.sim.dispute(payment, amount=cents)
             self.sim.charges[self.sim.pis[payment]["latest_charge"]]["disputed"] = True
-            return self.happens(("charge.dispute.created", d), ("charge.dispute.funds_withdrawn", d))
+            return self.said(("charge.dispute.created", "charge.dispute.funds_withdrawn"))
+
+    def dispute_ends(self, payment, won):
+        with self.lock:
+            self.sim.close_dispute(self.disputed, won, fee_back=1500 if won else 0)
+            return self.said(("charge.dispute.closed", "charge.dispute.funds_reinstated") if won else ("charge.dispute.closed",))
+
+    def debits(self, session):
+        """A bank debit that is under way: the page is done, the money is not there."""
+        with self.lock:
+            pi = self.sim.pay(session, method="us_bank_account", settle=False)
+            return {"payment": pi, "events": self.happens(("checkout.session.completed", self.public(session)))}
+
+    def settles(self, payment):
+        with self.lock:
+            self.sim.succeed(payment)
+            session = next(s["id"] for s in self.sim.sessions.values() if s["payment_intent"] == payment)
+            return self.happens(("payment_intent.succeeded", self.sim.pis[payment]), ("checkout.session.async_payment_succeeded", self.public(session)))
+
+    def bounces(self, payment):
+        """A bank debit that fails after it had succeeded."""
+        with self.lock:
+            self.sim.fail_after_success(payment)
+            return self.happens(("payment_intent.payment_failed", self.sim.pis[payment]), ("charge.failed", self.sim.charges[self.sim.pis[payment]["latest_charge"]]))
 
     def pays_out(self, payment, cents):
+        """Less than nothing: Stripe takes back from the bank what the balance lacks."""
         with self.lock:
             self.sent = p = self.sim.payouts[self.sim.payout(cents, status="paid")]
             return self.happens(("payout.created", {**p, "status": "pending"}), ("payout.paid", p))
-
 
 
 class Http(http.server.BaseHTTPRequestHandler):

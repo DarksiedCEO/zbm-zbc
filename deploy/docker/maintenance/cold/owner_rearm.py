@@ -36,6 +36,10 @@ def check(o,permit):
  from original_repair import LOCK
  first(o,permit,'close');require_quiescent();o.headers()
  if o.child is not None and o.application.works(NOW)is not False:raise Refused(WORKING) # asked now, not what is remembered
+ if o.phase=='OPEN' and o.child is not None:
+  from log_reconcile import starts_again,SILENT
+  again=starts_again(o)
+  if again is not None and again[0]!=SILENT:raise Refused(again[0]) # the Ledger may be one of those that this reopening brings back
  if o.member=='ledger':
   used,limit=start(o,sizes(o.source)[0])['bytes that every service reads at its start']
   if used>limit:raise Refused('the Ledger is too large for a start; contact the coordinator of this project first')

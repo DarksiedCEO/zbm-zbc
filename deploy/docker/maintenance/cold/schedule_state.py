@@ -14,7 +14,7 @@ OVER=('COMPLETE','REPAIRED_COMPLETE','GIVEN_UP') # the next due counts
 MEMBERS=('ledger','finance','legal','compliance','seo')
 ANOTHER='the observer is armed for another first due'
 NOBODY={'trouble':None,'way':None,'epoch':0,'heard':0,'command':None,'opened':None,'open':None,'start':0,'count':0,'notices':{},'refusal':None,'blocked':None}
-NOTICES=('START_AT_RISK','STORAGE_HALF','STORAGE_URGENT','STORAGE_NOT_MEASURED','APPLICATION_SAYS_ITS_STORE_IS_DAMAGED','APPLICATION_DOES_NOT_ANSWER')
+NOTICES=('START_AT_RISK','STORAGE_HALF','STORAGE_URGENT','STORAGE_NOT_MEASURED','APPLICATION_SAYS_ITS_STORE_IS_DAMAGED','APPLICATION_DOES_NOT_ANSWER','NEW_MONEY_IS_HELD','WOULD_NOT_START_AGAIN')
 STAGES={'before':'before it began','notify_started':'when it was announced to the observer','capture':'in the look before it, or while the five were shut','retire':'at its end','notify_complete':'when its end was announced','advance':'when the next one was prepared'}
 
 def check(ok):
@@ -24,11 +24,11 @@ def valid_run(run):check(type(run)is str and re.fullmatch('cold-[0-9a-f]{32}',ru
 def natural(v):return type(v)is int and 0<=v<2**60
 def notices(rows):
  check(type(rows)is list and len(rows)<=32)
- for n in rows:check(type(n)is dict and set(n)=={'word','member','what','used','limit'} and n['word']in NOTICES and n['member']in (*MEMBERS,'coordinator') and (n['what']is None or type(n['what'])is str and re.fullmatch('[a-z ]{1,64}',n['what'])is not None) and natural(n['used']) and natural(n['limit']))
+ for n in rows:check(type(n)is dict and set(n)=={'word','member','what','used','limit'} and n['word']in NOTICES and n['member']in (*MEMBERS,'coordinator') and (n['what']is None or type(n['what'])is str and re.fullmatch('[a-z ]{1,64}|[0-9a-f]{16}|[0-9a-f]{64}',n['what'])is not None) and natural(n['used']) and natural(n['limit']))
 def refusal(r):check(r is None or type(r)is dict and set(r)=={'due','stage','member','word'} and natural(r['due']) and type(r['stage'])is str and re.fullmatch('[a-z_]{1,32}',r['stage'])is not None and (r['member']is None or r['member']in MEMBERS) and type(r['word'])is str and re.fullmatch('[A-Z0-9_]{1,96}',r['word'])is not None)
 def digest(v):return hashlib.sha256(canonical(v)).hexdigest()
 LAUNCHER='/opt/venv/bin/python -I -B /opt/zbm-maintenance/admin_launcher.py '
-COMMANDS='repair (?:inspect|reopen|end-backup cold-[0-9a-f]{32})'
+COMMANDS='repair (?:inspect|reopen|end-backup cold-[0-9a-f]{32})|recovery (?:report|check|yes [0-9a-f]{64})'
 def whole(lines):
  """Each command that these lines name, as it is typed, and where."""
  named=list(dict.fromkeys(re.findall(COMMANDS,' '.join(lines))));return [*lines,*(['to be typed in the container of the coordinator:'] if named else []),*(LAUNCHER+c for c in named)]
@@ -247,6 +247,7 @@ class Schedule:
    'THE_COORDINATOR_HAS_NO_ROOM_FOR_A_BACKUP_AND_ITS_WAY_BACK':'call the coordinator of this project: the volume of the coordinator is nearly full. Until then every backup is refused, of all five',
    'THE_COORDINATOR_CANNOT_WRITE':'call the coordinator of this project: the volume of the coordinator is full or broken. Until then every backup is refused, of all five',
    'NO_ROOM_FOR_A_BACKUP':'call the coordinator: the volume of %s has no room for a backup. Until then every backup is refused, of all five'%who,
+   'THE_SERVICE_WOULD_NOT_START_AGAIN_ITS_LOG_NAMES_THE_LIST_TO_BE_APPROVED':'see the log of %s, WOULD_VOID, and the runbook, a service that would not start again. Until then every backup is refused, of all five'%who,
    'OWNER_CAPACITY_POLICY_MISMATCH':'give %s the same BACKUP_CAPACITY_POLICY as the coordinator and deploy it again. Until then every backup is refused, of all five'%who}.get(r['word'])
   return [why,command if command and ('end-backup'in command or not more) else 'what to do: '+more if more else 'what to do: look at the line BACKUP_REFUSED in the log of the coordinator. If the cause stays, the next one is refused as well']
  @staticmethod
@@ -263,6 +264,13 @@ class Schedule:
     'what to do: no more clients until the storage release is in; call the coordinator')
   elif w=='START_AT_RISK':add('START:'+m,w+(':FULL' if n['used']>n['limit'] else ':URGENT' if 100*n['used']>=80*max(1,n['limit']) else ''),'START AT RISK','what: %s has used %d %% of what a start allows: %s, %d of %d.'%(m,100*n['used']//max(1,n['limit']),n['what'],n['used'],n['limit']),'At the limit a deployment or restart of any service shuts all five, and nothing opens them again.',since,'what to do: call the coordinator of this project; deploy only what cannot wait')
   elif w=='STORAGE_NOT_MEASURED':add(key,n['since'],'STORAGE','what: nobody has been able to measure the storage of %s for more than a day'%m,since,'what to do: look at the log of %s, and deploy %s again'%(m,m))
+  elif w=='WOULD_NOT_START_AGAIN':
+   var={'finance':'FIN','legal':'LEGAL','compliance':'COMPLIANCE'}.get(m,'')+'_RECONCILE_MODE'
+   add(key,n['since'],'WOULD NOT START AGAIN','what: %s works, but it would not start again. The Ledger holds something that %s never did: it was away in the middle of a write.'%(m,m),'The business is open. Until this is ended no backup is made, and any restart of %s shuts all five.'%m,since,
+    'what to do: call the coordinator of this project; its log and the Ledger contradict each other in another way. Deploy nothing' if n['what']is None else 'what to do: this is your decision. The log of %s names the %d events that would be declared void (WOULD_VOID). If they may be: set %s to %s in Railway and deploy %s. It voids exactly this list and all open again by themselves. Then take the variable away'%(m,n['used'],var,n['what'],m))
+  elif w=='NEW_MONEY_IS_HELD':add(key,n['since'],'NEW MONEY IS HELD','what: all five are open after the recovery, and what Stripe sends is booked. New invoices, payment pages and payouts wait for your yes.',
+   'Nobody knows the decisions from between the backup and the loss: a hold, a stop, an approval.',since,*(['what to do: set the start command of this service to recover again. Only that role has the key of Stripe'] if n['limit'] else
+   ['%d movements of Stripe are missing in the books.'%n['used'],'what to do: recovery report names each and what to do about it. Then recovery check'] if n['used'] else ['Nothing is missing in the books.','what to do: recovery check, and if it says the same: recovery yes '+n['what']]))
   elif w=='APPLICATION_SAYS_ITS_STORE_IS_DAMAGED':add(key,n['since'],'DAMAGED','what: the application of %s says that its own store is damaged or that a write to it failed'%m,since,'what to do: deploy %s again, then repair reopen. It is checked in full when it starts; for that all five are shut, and if the damage is real they stay shut until a recovery. If the business is in use, ask the coordinator of this project first'%m)
   elif w=='APPLICATION_DOES_NOT_ANSWER':add(key,n['since'],'NO_ANSWER','what: the application of %s runs, but does not answer'%m,since,'what to do: deploy %s again. If it does not open by itself within a minute: repair reopen'%m)
  def troubles(self,now):

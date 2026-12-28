@@ -293,7 +293,10 @@ class TheVolumesOfARecovery(Volumes):
         for p in (root / "control").iterdir():
             if p.name not in ("member-restore-intent.json", "member-restore-complete.json", "owner-state.lock"):
                 shutil.rmtree(p) if p.is_dir() else p.unlink()
-        self.assertEqual(self.said(root, "finance"), restore_again.UNCLEAR)  # it has booked an event
+        self.assertEqual(restore_again.look(root, "finance", LOCATOR), "AGAIN")  # a recovery books nothing before it opens
+        with (root / "finance/fin_log.jsonl").open("ab") as f:
+            f.write(b"booked")
+        self.assertEqual(self.said(root, "finance"), restore_again.UNCLEAR)
         (root / "finance/fin_log.jsonl").write_bytes(whole.FILES["finance"]["fin_log.jsonl"])
         self.assertEqual(restore_again.look(root, "finance", LOCATOR), "AGAIN")
         (root / "finance/new").touch()
@@ -455,7 +458,7 @@ class OnlyWithTheProof(Volumes):
         s, real, call = self.role(), recovery_service.Service.line, whole.Client.call
         if name == "before":
             return s
-        at = {"two are restored": ("legal", "recovery-restore", "/submit"), "all are restored": ("finance", "recovery-source", "/status"), "two are started": ("compliance", "start", "/submit"), "all are checked": ("finance", "recovery-bind", "/submit"),
+        at = {"two are restored": ("legal", "recovery-restore", "/submit"), "all are restored": ("finance", "recovery-source", "/status"), "two are started": ("compliance", "start", "/submit"), "all are checked": ("ledger", "recovery-bootstrap-retire", "/submit"),
               "two have the proof": ("legal", "recovery-bootstrap-retire", "/submit")}.get(name)
 
         def cut(client, path, body):

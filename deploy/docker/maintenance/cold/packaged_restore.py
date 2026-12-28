@@ -18,11 +18,10 @@ def read(stream):
   return v
  return json.loads(raw,object_pairs_hook=pairs,parse_constant=lambda _:(_ for _ in ()).throw(b.Refused('nonfinite')))
 
-FIELDS=('account','invoice','client','session','payment_intent','acceptance','tenant','audit','mode')
+FIELDS=('account','mode','accepted')
 def scope_fits(v):
- """The nine fields of a request. A client who has paid and has no audit yet: audit null; and tenant null too if SEO does not know the client yet. The restored store has to say the same."""
- named=lambda x:type(x)is str and re.fullmatch('[A-Za-z0-9_-]{1,128}',x)is not None
- return type(v)is dict and set(v)==set(FIELDS) and v['mode']in ('TEST','LIVE') and all(named(x) or k in ('tenant','audit') and x is None and v['audit']is None for k,x in v.items())
+ """Which Stripe account, and nothing about a client. accepted: 'none', or the digest of the disagreements that an earlier try has found and that Andre opens on."""
+ return type(v)is dict and set(v)==set(FIELDS) and all(type(x)is str for x in v.values()) and v['mode']in ('TEST','LIVE') and re.fullmatch('acct_[A-Za-z0-9_]{1,120}',v['account'])is not None and re.fullmatch('none|[0-9a-f]{64}',v['accepted'])is not None
 def selection(value):
  if type(value)is not dict or set(value)!={'locator','cutoff_utc'}:raise b.Refused('exact selection required')
  loc=value['locator'];keys={'schema','set_id','repository','snapshot','catalog_sha256','members_sha256','seals_sha256'}

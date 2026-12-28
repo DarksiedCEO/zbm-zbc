@@ -122,13 +122,14 @@ class Owner:
     release_guard = owner.Owner.release_guard
     headers = owner.Owner.headers
     pause = owner.Owner.pause
+    audits = owner.Owner.audits
     took = {}
 
-    def req(self, path, headers=None):
+    def req(self, path, headers=None, timeout=3):
         """The application's own port. says: what it answers, or None if it hangs."""
         if self.says is None:
             raise TimeoutError
-        return self.says if self.says != "well" else (200, {"valid": True, "status": "ok"})
+        return self.says if self.says != "well" else (200, {"valid": True, "status": "ok", "fatal": [], "epoch": "e", "head_sha256": "0" * 64, "voidable": {"lines": [], "event_ids": []}, "audits_running": 0})
 
     def view(self, operation=None):
         d = self.journal.doc

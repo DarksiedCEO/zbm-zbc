@@ -3742,6 +3742,8 @@ TROUBLES = {
     'STORAGE': ('STORAGE', 'no client before the storage release. Contact the coordinator of this project: the mail says what is near its limit, the store or the time that its copy takes'),
     'START': ('START AT RISK', 'deploy only what cannot wait. Contact the coordinator of this project: the mail says how full it is'),
     'SHUT': ('LOCKED', 'what the mail says: a command, or to wait and give none'), 'NOT_SETTLED': ('NOT_SETTLED', 'what the mail says: a command, or contact the coordinator of this project before anything is started anew'), 'NOT_HEARD': ('NOT_HEARD', 'look on Railway whether the coordinator service runs. If it has stopped, deploy it again. If it runs, leave it alone and contact the coordinator of this project'),
+    'WOULD_NOT_START_AGAIN': ('WOULD NOT START AGAIN', 'let every service run as it runs: the business stays open only as long as nobody starts one anew. Contact the coordinator of this project: the mail names a list, and what is done with it is the decision of the founder'),
+    'NEW_MONEY_IS_HELD': ('NEW MONEY IS HELD', 'this belongs to a recovery, not to a sitting. Contact the coordinator of this project'),
     'DOWN': ('LOCKED', 'wait until the work that is under way has ended; the next mail then names the command'),
     'BLOCKED': ('NO_BACKUP_POSSIBLE', 'what the mail says: it names the reason and one command. The business is open, only the next backup cannot begin'),
     'NO_BACKUP': ('BACKUP_FAILED', 'contact the coordinator of this project'), 'ARCHIVE_FULL': ('ARCHIVE_FULL', 'contact the coordinator of this project'),

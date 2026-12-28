@@ -20,6 +20,7 @@ def ordinary(c):
  return {'state':'NO_RECOVERY_HERE','request_sha256':None,'why':{'word':word(Refused(EMPTY if EMPTY in c.restores.values() else next(iter(c.restores.values())))) if c.restores else 'THIS_IS_AN_ORDINARY_COORDINATOR','member':','.join(c.restores) or None},'tries':0,'command':NO_RECOVERY}
 class Coordinator:
  silences=Silences(time.monotonic);restores={} # the services that wait for a restore, and what each has seen on its volume (self_open)
+ stripe_key=None # only the role recover has it
  recovers=None # which copy: only the role recover sets it, for one try and until the line
  shut_until=None;unheard=None # the end of all silences while all are shut; since when no order of this step was answered
  def __init__(self,root,token,password,*,recover=False,transport_credentials=None,run_id=None,serve_control=True):
@@ -237,16 +238,20 @@ class Coordinator:
  @exclusive
  def cycle(self):
   from schedule_advance import require_no_pending
-  from condition import WORKING
+  from condition import WORKING,AUDIT
   from could_book import writes
   require_no_pending(self)
-  waits={WORKING:APPLICATION,LOST:ANSWER,AWAY:ANSWER};since={};asked=[];end=time.monotonic()+APPLICATION+ANSWER # one end for all of it: nobody is shut for a backup that is that late
+  from log_reconcile import SILENT
+  waits={WORKING:APPLICATION,LOST:ANSWER,AWAY:ANSWER,SILENT:ANSWER};audits={};since={};asked=[];end=time.monotonic()+APPLICATION+ANSWER # one end for all of it: nobody is shut for a backup that is that late
   while asked!=list(MEMBERS): # all five are open: the end of a scheduled run is waited for, and an answer. After a wait all five are asked anew
    m=self.about=MEMBERS[len(asked)]
-   try:v=self.clients[m].call('/status',{'member':m,'boot':self.doc['boots'][m],'inspect':'capacity','talk':TALK})
+   try:v=self.clients[m].call('/status',{'member':m,'boot':self.doc['boots'][m],'inspect':'capacity','talk':TALK,**audits})
    except Refused as exc:
     why=str(exc);now=time.monotonic()
     if why!=LOST:since.pop((m,LOST),None) # it is heard again
+    if why==AUDIT:
+     if now-since.setdefault((m,why),now)>APPLICATION:audits={'audits':'end'} # a night without a backup is worse than an audit that is run once more
+     asked=[];time.sleep(2);continue
     if why not in waits or now>end or now-since.setdefault((m,why),now)>waits[why]:raise # each service has its own time for each reason; another one that answers does not set it back
     asked=[];time.sleep(2);continue
    since={k:t for k,t in since.items() if k[0]!=m};same(v)
@@ -322,6 +327,9 @@ class Coordinator:
  def catalog_status(self,path,body):
   if path=='/status' and body=={'kind':'way-back'}:return {'talk':TALK}
   if body.get('kind')in ('recover','recovery_status') and path in ('/submit','/status'):return ordinary(self)
+  if body.get('kind')in ('recovery_report','recovery_check','recovery_yes'):
+   from after_recovery import control
+   return control(self,path,body)
   if path=='/status' and set(body)=={'kind','order'} and body['kind']=='order-permit':return self.permit(body['order'])
   if path=='/status' and body.get('kind')=='start-over-permit':
    from start_over import permit

@@ -31,8 +31,18 @@ class Workers:
    if remaining<=0:return False
    for t in current:t.join(max(0,end-time.monotonic()))
 
+ANSWERS=10 # seconds that an open request of SEO gets at a stop: an audit may last longer than any stop
+def cut_off(service):
+ """SEO with an audit under way: it is recorded as interrupted, in SEO's own way, and SEO is closed in the same breath: a closed one writes nothing more, and the audit ends at its next step on the web."""
+ if not getattr(service,'running_audits',None):return 0
+ with service.lock:
+  n=len(service.running_audits);service.running_audits.clear()
+  try:service.mark_interrupted_audits()
+  except Exception:pass # the Ledger is away: SEO shows it as running elsewhere or interrupted, and its own job records it
+  service.close()
+ return n
 def finish(service,workers,seconds=20):
- end=time.monotonic()+seconds;scheduler=getattr(service,'scheduler',None)
+ end=time.monotonic()+seconds;scheduler=getattr(service,'scheduler',None);audits=cut_off(service);left=0
  if scheduler is not None:
   if not scheduler.pause_and_drain(max(0,end-time.monotonic())):raise RuntimeError('scheduler drain incomplete')
   scheduler.stop();scheduler._thread.join(max(0,end-time.monotonic()))
@@ -43,6 +53,8 @@ def finish(service,workers,seconds=20):
  for t in threading.enumerate():
   if t.name=='AnyIO worker thread':
    t.join(max(0,end-time.monotonic()))
-   if t.is_alive():raise RuntimeError('native request worker remains')
+   if t.is_alive():
+    left+=1
+    if left>audits:raise RuntimeError('native request worker remains') # only an audit of a closed service may still wait for a web page
  service.close()
- return {'clean':True,'scheduler_joined':scheduler is not None,'workers_started':workers.started,'workers_finished':workers.finished,'service_closed':service.closed}
+ return {'clean':True,'scheduler_joined':scheduler is not None,'workers_started':workers.started,'workers_finished':workers.finished,'service_closed':service.closed,'audits_cut_off':audits,'audits_left':left}

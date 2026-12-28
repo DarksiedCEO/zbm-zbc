@@ -2,7 +2,7 @@
 import os,sys,signal,threading,time,re
 from pathlib import Path
 from datetime import datetime,timezone
-ROLES={'coordinator','observer','trigger','repair','recover','recover-trigger','test-alert'}
+ROLES={'coordinator','observer','trigger','repair','recover','recover-trigger','recovery','test-alert'}
 REPAIRS={'inspect','retry-upload','finish-cleanup','recover-catalog','finish-repaired-run','reopen','end-backup'}
 ROOT={'coordinator','observer','recover'} # they own the volume's control folder
 OPENS={'inspect','reopen','end-backup'} # typed by a person, wherever that person is
@@ -18,14 +18,17 @@ def configuration(env,argv):
  if not argv or argv[0]not in ROLES or env.get('BACKUP_LAUNCH_ENABLED')!='1':raise Refused('explicit fixed role required')
  run=argv[2] if len(argv)==3 and argv[:2]==['repair','end-backup'] and re.fullmatch('cold-[0-9a-f]{32}',argv[2]) else None
  if run:argv=argv[:2]
- if len(argv)!=(2 if argv[0]in ('repair','test-alert') else 1) or (argv[0]=='repair' and argv[1]not in REPAIRS) or (argv[0]=='test-alert' and re.fullmatch('[1-9][0-9]{0,3}',argv[1])is None):raise Refused('fixed role/command required')
+ if argv[0]=='recovery':
+  if argv[1:]not in (['report'],['check']) and not (len(argv)==3 and argv[1]=='yes' and re.fullmatch('[0-9a-f]{64}',argv[2])):raise Refused('fixed role/command required')
+ elif len(argv)!=(2 if argv[0]in ('repair','test-alert') else 1) or (argv[0]=='repair' and argv[1]not in REPAIRS) or (argv[0]=='test-alert' and re.fullmatch('[1-9][0-9]{0,3}',argv[1])is None):raise Refused('fixed role/command required')
  role=argv[0];token=env.get('BACKUP_COORD_TOKEN','')
  if not re.fullmatch('[0-9a-f]{64}',token):raise Refused('dedicated coordination credential required')
  result={'role':role,'token':token}
  if role=='repair':result['command']=argv[1]
  if run:result['run']=run
  if role=='test-alert':result['number']=int(argv[1])
- if role=='test-alert' or role=='repair' and argv[1]in OPENS:return result # only the token is used: it may be typed inside the container of the coordinator or the observer
+ if role=='recovery':result['words']=argv[1:]
+ if role in ('test-alert','recovery') or role=='repair' and argv[1]in OPENS:return result # only the token is used: it may be typed inside the container of the coordinator or the observer
  if role in ('coordinator','recover'):
   from capacity_policy import parse
   policy=parse(env.get('BACKUP_CAPACITY_POLICY'))
@@ -38,9 +41,9 @@ def configuration(env,argv):
   if any(not 1<=len(v)<=4096 or any(ord(c)<33 or ord(c)>126 for c in v) for v in (pw,kid,key)) or len({token,pw,kid,key})!=4:raise Refused('distinct supervisor credentials required')
   result.update(password=pw,credentials={'key_id':kid,'key':key})
   if role=='recover':
-   stripe=env.get('BACKUP_RECOVERY_STRIPE_KEY','');service=env.get('FIN_SERVICE_TOKEN','');caller=env.get('FIN_RAIL_GATEWAY_CALLER_TOKEN','')
-   if not re.fullmatch(r'sk_(test|live)_[A-Za-z0-9_]{1,256}',stripe) or not all(re.fullmatch('[0-9a-f]{64}',v) for v in (service,caller)) or len({token,pw,kid,key,stripe,service,caller})!=7:raise Refused('fixed distinct recovery inputs required')
-   result.update(stripe_key=stripe,gateway_auth={'service_token':service,'caller_token':caller})
+   stripe=env.get('BACKUP_RECOVERY_STRIPE_KEY','')
+   if not re.fullmatch(r'[sr]k_(test|live)_[A-Za-z0-9_]{1,256}',stripe) or stripe in (token,pw,kid,key):raise Refused('fixed distinct recovery inputs required')
+   result['stripe_key']=stripe
  elif role=='observer':
   raw=env.get('BACKUP_FIRST_DUE_UTC_SECONDS','')
   if not raw.isdecimal() or not 0<=int(raw)<=253402214399:raise Refused('fixed first due required')
@@ -85,6 +88,11 @@ def main(env=None,argv=None):
   except Exception as exc:
    if hasattr(exc,'status'):print(canonical(exc.status).decode(),flush=True) # state and why
    raise
+  return 0
+ if c['role']=='recovery':
+  import json
+  from recovery_operator import ask
+  print(json.dumps(ask(Client('coordinator','coordinator.railway.internal',27002,c['token']),c['words']),indent=1),flush=True)
   return 0
  if c['role']=='test-alert':
   from owner_wire import canonical
@@ -150,7 +158,7 @@ def main(env=None,argv=None):
   from recovery_service import begun
   if begun(root/'control'):raise Refused('this volume holds a recovery that is not over; use the role recover')
   retained=(root/'control/run.json').exists()
-  co=Coordinator(root/'control',c['token'],c['password'],recover=retained,transport_credentials=c['credentials'])
+  co=Coordinator(root/'control',c['token'],c['password'],recover=retained,transport_credentials=c['credentials']);co.stripe_key=c.get('stripe_key')
   srv=server(co.front);thread=threading.Thread(target=srv.serve_forever,daemon=True);thread.start()
   try:
    # A new run, a first start that never opened anything, or five owners that are
