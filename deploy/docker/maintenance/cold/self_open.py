@@ -19,6 +19,7 @@ from condition import Condition,silent,working,unheard
 from scheduled_trigger import refusal
 from under_way import work
 import after_recovery
+from log_reconcile import ROUTE
 from restore_again import EMPTY,UNPROVED,HOLDS,UNCLEAR
 HELPS={ # words that no command ends
  'THIS_SERVICE_HOLDS_ITS_OWN_STORE_AND_IS_STARTED_IN_THE_WRONG_MODE':'set the variable BACKUP_RECOVERY_MODE of %(who)s to 0 in Railway and deploy it again. Its store is there. No recovery, and no other volume',
@@ -33,6 +34,7 @@ HELPS={ # words that no command ends
  'THE_DUE_IS_TOO_FAR_AHEAD':'contact the coordinator of this project first. BACKUP_FIRST_DUE_UTC_SECONDS of the observer or a clock is wrong',
  'THE_COORDINATOR_HAS_NO_ROOM_FOR_A_BACKUP_AND_ITS_WAY_BACK':'contact the coordinator of this project first. The volume of the coordinator is nearly full, and give no other command before',
  'THE_COORDINATOR_CANNOT_WRITE':'contact the coordinator of this project first. The volume of the coordinator is full or broken'}
+NOT_READY='repair reopen once. If %(who)s does not start again, set its RECONCILE_MODE variable to 1, deploy it, then repair reopen, and see the runbook, a service that would not start again' # the Ledger may have died in a write of it
 NOT_PROVED='THIS_RESTORED_STORE_IS_NOT_PROVED_THE_ROLE_RECOVER_AND_RECOVER_TRIGGER_COME_FIRST'
 EARLIER='keep all volumes. The recovery is over and the volume of %(who)s is older. Put back the one that it had then. If that is lost, contact the coordinator of this project'
 def over(root):
@@ -42,7 +44,7 @@ HEARD='wait, it goes on by itself. Look in Railway whether the service that is n
 EVERY=5;HOUR=3600;MOST=3;PATIENCE=840 # shorter than the time after which the observer calls a waiting endless (WAY): one mail, about the service
 class SelfOpen:
  def __init__(self,c,now=time.time):
-  self.condition=Condition(c);self.states={};self.notices=[];self.late=None;self.c=c;self.now=now;self.path=c.root/'self-open.json';self.said=None;self.seen=None;self.missing=None;self.silence=None;self.about=None;self.cause={};self.standing=Standing(c.observer);self.down={}
+  self.condition=c.condition=Condition(c);self.states={};self.notices=[];self.late=None;self.c=c;self.now=now;self.path=c.root/'self-open.json';self.said=None;self.seen=None;self.missing=None;self.silence=None;self.about=None;self.cause={};self.standing=Standing(c.observer);self.down={}
  def number(self):return (before(self.c) or {}).get('number',0)
  def record(self):
   """opened: when. shut: after which reopening it was too often. counted, days: how often it opened by itself, day by day."""
@@ -74,8 +76,11 @@ class SelfOpen:
    names=(','.join(self.doubt()) if result.startswith('STAYS_SHUT_') else '') or self.about # all of them, and the line is written anew when they change
    if result=='FINE' or not names or not set(names.split(','))<=set(MEMBERS):names=None
    if result not in ('SETTLES','REOPENS') and (self.c.last_word,self.c.last_about)!=(says,names) and not (result=='FINE' and self.c.last_word in ('OPENED','FOUND_OPEN')):
-    self.c.tell(says,names,**(self.cause if result!='FINE' else {}),**({'command':command(self.c.doc)} if to_end(self.c.doc) else {}))
-   try:self.condition.measure(int(self.now()));self.notices=self.condition.notices(self.states,int(self.now()))+after_recovery.notices(self.c);self.c.told_notices=self.notices
+    broke=(before(self.c) or {}).get('broke') if says=='STAYS_SHUT_REARM_NOT_DONE' else None
+    self.c.tell(says,names,**({'broke':broke['reason'],'at':broke['member'],**({'then':NOT_READY%{'who':broke['member']}} if broke['reason']=='NATIVE_CHILD_NOT_READY' and broke['member']in ROUTE else {})} if broke else {}),**(self.cause if result!='FINE' else {}),**({'command':command(self.c.doc)} if to_end(self.c.doc) else {}))
+   try:after_recovery.watch(self.c,int(self.now()))
+   except Exception:pass
+   try:self.condition.measure(int(self.now()));self.notices=self.condition.notices(self.states,int(self.now()))+after_recovery.notices(self.c,self.states,int(self.now()))
    except Exception:pass # it decides nothing
   try:self.report(result)
   except (Refused,OSError,ValueError):pass # asked again at the next look; the observer notices a silence
@@ -120,6 +125,7 @@ class SelfOpen:
    talks={'coordinator':TALK,**{m:speaks(v) for m,v in self.states.items()}};ends=['deploy %s again, of the same commit as the others'%' and '.join(m for m,n in talks.items() if n<max(talks.values()))]
   elif reason.startswith('THE_LEDGER_IS_TOO_LARGE'):ends=['contact the coordinator of this project first, and deploy no service until then']
   elif reason==NOT_PROVED and over(c.root):ends=[EARLIER%{'who':member or 'that service'}]
+  elif reason=='NATIVE_CHILD_NOT_READY' and member in ROUTE:ends=[NOT_READY%{'who':member}]
   elif reason in HELPS:ends=[HELPS[reason]%{'who':member or 'that service'}]
   elif reason.endswith('_CONTACT_THE_COORDINATOR_OF_THIS_PROJECT_FIRST'):ends=['contact the coordinator of this project first. Keep all volumes. Then the newer volume of %s back, or all six of one moment, or the full recovery'%(member or 'that service')]
   elif kind in ('shut','blocked') and reason!='GOOD_LOCATOR_NOT_KNOWN':

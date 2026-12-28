@@ -65,7 +65,7 @@ WHY_NOT = {  # table -> (how many of its entries no case notices, why)
     "sitting_runner.OWN_VOLUME": (2, "the words of the two mails: test_gate5_runner2_round31_words.TheTroubles.test_the_own_volumes_of_the_two"),
     "sitting_runner.FILLS_UP": (2, "a store and a start that are half full: test_gate5_runner2_round31_words.TheTroubles"),
     "sitting_runner.DEPLOYS": (4, "whose advice names a deployment: test_gate5_runner2_round31_words.TheTroubles.test_no_advice_breaks_what_is_under_way"),
-    "sitting_runner.TROUBLES": (39, "the word and the advice of each trouble by hand: test_gate5_runner2_round31_words.TheTroubles, and the words of the mails: round27_orders"),
+    "sitting_runner.TROUBLES": (57, "the word and the advice of each trouble by hand: test_gate5_runner2_round31_words.TheTroubles, and the words of the mails: round27_orders"),
     "sitting_runner.LOG_REFUSED": (4, "the line of a program that did not start, whole: test_gate5_runner2_round30_activation.OneOwner"),
     "sitting_runner.OWNER_HEALTH_KEYS": (2, "the old form that only the frozen test_sitting_runner still gives (r30/TEXTS-B.md, part 3); no close takes it: test_gate5_runner2_round30_activation"),
     "sitting_runner.STAGED_EXTRA": (2, "each owner's activation: test_gate5_runner2_round30_activation.OneOwner.test_no_close_takes_the_old_form"),

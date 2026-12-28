@@ -1,5 +1,6 @@
 """R40-SPL-3. An audit of SEO is under way when a backup, a release or a reopening stops SEO. A backup waits for it, within its window; a stop that comes nevertheless ends it as SEO's own `interrupted`, with a clean
 receipt and in time, and the business opens again by itself. With the real SEO behind its real server and the bootstrap of the image (native_entrypoint.py), and with the walk of the whole business."""
+import contextlib
 import http.client
 import json
 import os
@@ -57,6 +58,27 @@ def default(cls, settings=None):
         p.fetcher.fetch = p.fetcher.robots = fetch
     return p
 ports.Ports.default = classmethod(default)
+import service
+S, ended = service.SeoService, []
+run, view = S._execute_audit, S.audit_view
+def one_after_the_other(self, *a, **k):
+    if ended:  # the second one of the same request
+        self.ports.fetcher.fetch = self.ports.fetcher.robots = lambda *a, **k: time.sleep(600)
+    v = run(self, *a, **k)
+    ended.append(1)
+    print("ONE_HAS_ENDED", flush=True)
+    time.sleep(12)
+    return v
+def done_at_this_moment(self, tid, aid, full=True):
+    v = view(self, tid, aid, full)
+    if v["status"] == "completed" and aid in self.running_audits:
+        print("ONE_HAS_ENDED", flush=True)
+        time.sleep(12)
+    return v
+if way == "between":
+    S._execute_audit = one_after_the_other
+if way == "done":
+    S.audit_view = done_at_this_moment
 sys.modules.pop("api", None)
 sys.modules.pop("serve", None)
 raise SystemExit(native_entrypoint.main(["seo", "owner-1"]))
@@ -73,7 +95,7 @@ class TheRealSeo(unittest.TestCase):
         self.ports = {n: real_business.free() for n in (*real_business.APPS, "stripe")}
         self.ledger = real_business.Process("ledger", {"data": str(self.base / "ledger"), "outside": str(self.base / "out"), "ports": self.ports, "tokens": {}})
         self.addCleanup(self.ledger.end)
-        self.service, self.andre, self.caller = (secrets.token_hex(24) for _ in range(3))
+        self.service, self.andre, self.caller, self.timetable = (secrets.token_hex(24) for _ in range(4))
 
     def start(self, way, profile="existing-store"):
         key = self.base / "out" / "key"
@@ -81,7 +103,7 @@ class TheRealSeo(unittest.TestCase):
             key.write_text(secrets.token_hex(32) + "\n")
             key.chmod(0o600)
         env = {"PATH": os.environ["PATH"], "HOME": str(self.base), "PYTHONDONTWRITEBYTECODE": "1", "COLD_INSTANCE": "c" * 32, "ZBM_STARTUP_PROFILE": profile, "SEO_SERVICE_TOKEN": self.service, "SEO_ANDRE_APPROVAL_TOKEN": self.andre,
-               "SEO_CALLER_TOKENS": json.dumps({"dashboard": self.caller}), "SEO_NON_PRODUCTION": "1", "SEO_INVOICE_VERIFICATION": "trust", "SEO_DATA_DIR": str(self.base / "seo"), "SEO_LOG_HASH_KEY_FILE": str(key),
+               "SEO_CALLER_TOKENS": json.dumps({"dashboard": self.caller, "scheduler": self.timetable}), "SEO_NON_PRODUCTION": "1", "SEO_INVOICE_VERIFICATION": "trust", "SEO_DATA_DIR": str(self.base / "seo"), "SEO_LOG_HASH_KEY_FILE": str(key),
                "SEO_BIND_ADDR": "127.0.0.1", "SEO_PORT": str(self.ports["seo"]), "LEDGER_SERVICE_URL": "http://127.0.0.1:%d" % self.ports["ledger"], "LEDGER_SERVICE_TOKEN": "l" * 40}
         self.out = open(self.base / "out" / "log", "w+")
         self.addCleanup(self.out.close)
@@ -99,10 +121,10 @@ class TheRealSeo(unittest.TestCase):
     def log(self):
         return Path(self.out.name).read_text()
 
-    def ask(self, method, path, body=None, timeout=120):
+    def ask(self, method, path, body=None, timeout=120, who=None):
         c = http.client.HTTPConnection("127.0.0.1", self.ports["seo"], timeout=timeout)
         try:
-            c.request(method, path, None if body is None else json.dumps(body), {"Authorization": "Bearer " + self.service, "X-SEO-Caller-Token": self.caller, "X-Andre-Approval-Token": self.andre, "Content-Type": "application/json"})
+            c.request(method, path, None if body is None else json.dumps(body), {"Authorization": "Bearer " + self.service, "X-SEO-Caller-Token": who or self.caller, "X-Andre-Approval-Token": self.andre, "Content-Type": "application/json"})
             r = c.getresponse()
             return r.status, json.loads(r.read())
         finally:
@@ -161,6 +183,37 @@ class TheRealSeo(unittest.TestCase):
                 proof, took = self.stop()
                 self.assertEqual((proof["audits_cut_off"], proof["audits_left"]), (0, 0))
                 self.assertLess(took, 9)
+
+    def test_one_request_with_several_audits(self):
+        """R41-SPL-1: SEO's own job runs one audit after the other. The stop comes when none is running, and the next one begins; or when one is just done."""
+        for way, stands in (("between", ["completed", "interrupted"]), ("done", ["completed"])):
+            with self.subTest(way):
+                self.doCleanups()
+                self.setUp()
+                self.start(way, "normal")
+
+                def do(path, code, who=None, **body):
+                    said = self.ask("POST", "/seo/v1/" + path, {"request_id": str(uuid.uuid4()), **body}, who=who)
+                    self.assertEqual(said[0], code, said)
+                do("tenants", 201, tenant_id="own", kind="own")
+                do("tenants/own/domains", 200, domains=["site.test"])
+                for paths in (["/"], ["/", "/about"])[:len(stands)]:
+                    do("tenants/own/schedules", 201, domain="site.test", scheme="http", paths=paths, every_days=1)
+
+                def tick():
+                    with contextlib.suppress(OSError, ValueError, AssertionError, http.client.HTTPException):
+                        do("jobs/schedule-tick/run", 200, self.timetable)
+                threading.Thread(target=tick, daemon=True).start()
+                end = time.monotonic() + 60
+                while "ONE_HAS_ENDED" not in self.log():
+                    self.assertLess(time.monotonic(), end, self.log())
+                    time.sleep(.05)
+                proof, took = self.stop()
+                self.assertEqual(proof["audits_cut_off"], len(stands) - 1)
+                self.assertLess(took, STOP - 5)
+                self.start("quick")
+                self.assertEqual(sorted(a["status"] for a in self.ask("GET", "/seo/v1/tenants/own/audits")[1]), stands)
+                self.assertEqual(self.ask("GET", "/seo/v1/audit/integrity")[1]["integrity"]["ok"], True)
 
     def test_the_ledger_is_away_at_that_moment(self):
         self.audit("silent")

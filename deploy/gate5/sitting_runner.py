@@ -3656,6 +3656,8 @@ def supervisor_lines(logs, services):
                 line = None
             if type(line) is dict and type(line.get('cause')) is str:  # round 7 of the programs: free text beside a word (an answer that was lost, and how). Nobody judges by it and no screen shows it
                 line = {k: v for k, v in line.items() if k != 'cause'}
+            if type(line) is dict and line.get('reason') == 'STAYS_SHUT_REARM_NOT_DONE':  # round 14 of the programs: what broke, at which service, and what to do. Also only for the person who reads the log
+                line = {k: v for k, v in line.items() if k not in ('broke', 'at', 'then') or type(v) is not str}
             if type(line) is not dict or not all(k in line for k in ('who', 'reason')) or set(line) not in (*LOG_FIELDS[who], LOG_REFUSED):
                 raise refused_with('SUPERVISOR_LOG_LINE:' + name, [{'line': number, 'it_is': credential_plan.outside(text)}])
             need(line['who'] == who and (who != 'owner' or line['member'] == name), 'SUPERVISOR_LOG_OF_ANOTHER:' + name)
@@ -3744,6 +3746,10 @@ TROUBLES = {
     'SHUT': ('LOCKED', 'what the mail says: a command, or to wait and give none'), 'NOT_SETTLED': ('NOT_SETTLED', 'what the mail says: a command, or contact the coordinator of this project before anything is started anew'), 'NOT_HEARD': ('NOT_HEARD', 'look on Railway whether the coordinator service runs. If it has stopped, deploy it again. If it runs, leave it alone and contact the coordinator of this project'),
     'WOULD_NOT_START_AGAIN': ('WOULD NOT START AGAIN', 'let every service run as it runs: the business stays open only as long as nobody starts one anew. Contact the coordinator of this project: the mail names a list, and what is done with it is the decision of the founder'),
     'NEW_MONEY_IS_HELD': ('NEW MONEY IS HELD', 'this belongs to a recovery, not to a sitting. Contact the coordinator of this project'),
+    'NEW_MONEY_IS_HELD_BOOKS_AND_STRIPE_DISAGREE': ('NEW MONEY IS HELD', 'this belongs to a recovery, not to a sitting. Contact the coordinator of this project'),
+    'BOOKS_AND_STRIPE_DIFFER': ('BOOKS AND STRIPE DIFFER', 'this belongs to a recovery, not to a sitting. Contact the coordinator of this project'),
+    'NOBODY_COMPARES_BOOKS_AND_STRIPE': ('NOBODY COMPARES', 'this belongs to a recovery, not to a sitting. Contact the coordinator of this project'),
+    'THE_WATCH_AFTER_THE_RECOVERY_IS_OVER': ('RECOVERY IS OVER', 'this belongs to a recovery, not to a sitting. Contact the coordinator of this project'),
     'DOWN': ('LOCKED', 'wait until the work that is under way has ended; the next mail then names the command'),
     'BLOCKED': ('NO_BACKUP_POSSIBLE', 'what the mail says: it names the reason and one command. The business is open, only the next backup cannot begin'),
     'NO_BACKUP': ('BACKUP_FAILED', 'contact the coordinator of this project'), 'ARCHIVE_FULL': ('ARCHIVE_FULL', 'contact the coordinator of this project'),

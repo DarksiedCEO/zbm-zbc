@@ -161,7 +161,7 @@ def the_locator_is_lost(s):
 # what happens; the words that the mail must have; whether the coordinator still looks; whether the daily trigger comes; how long it may take to be told
 TABLE = (
     (killed, ("LOCKED", "ledger stays shut", "OWNER_WAS_NOT_LEFT_IN_ORDER", "what to do: repair reopen"), True, True, 0),
-    (a_reopening_breaks, ("LOCKED", "legal stays shut", "NATIVE_CHILD_NOT_READY"), True, True, 0),
+    (a_reopening_breaks, ("LOCKED", "legal stays shut", "NATIVE_CHILD_NOT_READY", "set its RECONCILE_MODE variable to 1"), True, True, 0),
     (too_often, ("LOCKED", "TOO_OFTEN", "what to do: repair reopen"), True, True, 0),
     (a_failed_backup_and_a_shut_service, ("LOCKED", "seo stays shut", "what to do: repair end-backup cold-", ", then repair reopen"), True, True, 0),
     (nobody_answers, ("LOCKED", "finance stays shut", "OWNER_DOES_NOT_ANSWER", "deploy finance again"), True, True, 900),

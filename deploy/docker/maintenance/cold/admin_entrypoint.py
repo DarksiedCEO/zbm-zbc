@@ -92,8 +92,8 @@ def main(env=None,argv=None):
  if c['role']=='recovery':
   import json
   from recovery_operator import ask
-  print(json.dumps(ask(Client('coordinator','coordinator.railway.internal',27002,c['token']),c['words']),indent=1),flush=True)
-  return 0
+  said=ask(Client('coordinator','coordinator.railway.internal',27002,c['token']),c['words']);print(json.dumps(said,indent=1),flush=True)
+  return 3 if c['words'][0]=='check' and (said['check']or{}).get('state')!='COMPARED' else 0 # nothing was compared: what is printed is older
  if c['role']=='test-alert':
   from owner_wire import canonical
   client=Client('observer','observer.railway.internal',27003,c['token'])

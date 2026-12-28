@@ -33,6 +33,9 @@ The four rules:
 - Finance's own bookings are found by its keys. Refunds have the running total as their key, so what the books hold of one
   payment is compared as a sum. An entry by hand (a correction on 1060) is laid against what is missing by its amount, and named.
 - A booking twice, or a broken chain of Finance's log or journal: this copy proves nothing, and there is no digest that opens it.
+- The comparison goes by the thing and its state at Stripe (2026-12-28): what Finance books later by itself, above all a payout until it arrives, is on its way and never missing. An entry by hand counts with its reversals as one sum, and never for a
+  younger movement. What is missing, on its way and in disagreement has to explain the whole difference of the balances.
+- For each missing movement one way is named, never two: its event as long as that can come, a correction only after that. The yes does not end the comparison: for 31 days it is made once a day, and a difference is told.
 - That Stripe keeps balance transactions listed for good: no such promise was found. If one were gone, the sum would not be the
   balance, and nothing opens. A run with Stripe TEST keys has to show the rest.
 

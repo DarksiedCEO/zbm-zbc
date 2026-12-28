@@ -67,6 +67,10 @@ def mark(root,found=()):
   if not found:raise
   os.replace(found[0],Path(root)/MARK)
  sync(root)
-def marked(root):p=Path(root)/MARK;return p.exists() or p.is_symlink()
+def there(path):
+ """Is anything at this place, also a link to nothing? Only a clear no is a no: a disk that gives an error raises (os.path.exists and lexists say no to every error)."""
+ try:os.lstat(path);return True
+ except (FileNotFoundError,NotADirectoryError):return False
+def marked(root):return there(Path(root)/MARK)
 def settled(root):
  if marked(root):(Path(root)/MARK).unlink();sync(root)

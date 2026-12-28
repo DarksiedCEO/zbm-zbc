@@ -12,7 +12,7 @@ from backup_room import READY,CHECK
 from supervisor_log import say,word
 from child_log import ChildLog,prune
 from contradiction import contradicts,marked
-import log_reconcile
+import log_reconcile,money_hold
 import gate3_restic as engine
 from restore_again import unproved,require_proved,UNPROVED
 PREFIX={'ledger':'LEDGER','finance':'FIN','legal':'LEGAL','compliance':'COMPLIANCE','seo':'SEO'}
@@ -91,6 +91,16 @@ class Owner:
  def req(self,path,headers=None,timeout=3):
   c=http.client.HTTPConnection('127.0.0.1',27000,timeout=timeout)
   try:c.request('GET',path,headers=headers or {});r=c.getresponse();data=r.read(1048577);assert len(data)<=1048576;return r.status,decode(data)
+  finally:c.close()
+ def ledger_answers(self,seconds):
+  """The same reading as the application's own, by the same way, whole and in time."""
+  end=time.monotonic()+seconds;c=http.client.HTTPConnection('127.0.0.1',27110,timeout=seconds)
+  try:
+   c.request('GET','/ledger/entries',headers={'Authorization':'Bearer '+self.env.get('LEDGER_SERVICE_TOKEN','')});r=c.getresponse()
+   while r.read1(65536):
+    if time.monotonic()>end:return False
+   return r.status==200 and time.monotonic()<=end
+  except (OSError,http.client.HTTPException):return False
   finally:c.close()
  def audits(self):
   """How many audits SEO has under way. No answer in time is none: that it is silent is asked elsewhere."""
@@ -302,7 +312,7 @@ class Owner:
    with self.front.cv:self.front.opened=False
   if self.guard is not None:self.guard_identity()
   resources={n:(Path('/sys/fs/cgroup')/n).read_text() for n in ('memory.current','memory.peak','memory.events','memory.swap.current','pids.current','pids.events') if (Path('/sys/fs/cgroup')/n).exists()}
-  return {'talk':TALK,'unproved':unproved(self.root,self.journal.doc)is not None,'capacity_policy_sha256':fingerprint(),'relay':{'mode':self.relay_mode,'active':self.relay.active,'unknown':self.relay.unknown,'counts':dict(self.relay.counts)},'backup_failure':getattr(self,'backup_failure',None),'last_success':self.journal.doc.get('last_success'),'failure':getattr(self,'failure',None),'resources':resources,'member':self.member,'boot':self.boot,'phase':self.phase,'run':self.journal.doc['run'],'child_pid':child.pid if child else None,'fenced':self.fenced or self.journal.recovered,'in_doubt':self.fenced,'number':self.journal.doc.get('number',0),'busy':bool(self.worker and self.worker.is_alive() or self.repairs.worker and self.repairs.worker.is_alive()),'left_in_order':self.left_in_order()is not None,'application':self.application.says(),'operations':{k:{kk:vv for kk,vv in v.items() if kk!='receipt' or k==operation} for k,v in self.visible_operations().items()}}
+  return {'talk':TALK,'new_money_held':self.member=='finance' and money_hold.waits(self.root),'unproved':unproved(self.root,self.journal.doc)is not None,'capacity_policy_sha256':fingerprint(),'relay':{'mode':self.relay_mode,'active':self.relay.active,'unknown':self.relay.unknown,'counts':dict(self.relay.counts)},'backup_failure':getattr(self,'backup_failure',None),'last_success':self.journal.doc.get('last_success'),'failure':getattr(self,'failure',None),'resources':resources,'member':self.member,'boot':self.boot,'phase':self.phase,'run':self.journal.doc['run'],'child_pid':child.pid if child else None,'fenced':self.fenced or self.journal.recovered,'in_doubt':self.fenced,'number':self.journal.doc.get('number',0),'busy':bool(self.worker and self.worker.is_alive() or self.repairs.worker and self.repairs.worker.is_alive()),'left_in_order':self.left_in_order()is not None,'application':self.application.says(),'operations':{k:{kk:vv for kk,vv in v.items() if kk!='receipt' or k==operation} for k,v in self.visible_operations().items()}}
  def visible_operations(self):
   ops=dict(self.journal.doc['operations']);old=self.journal.doc.get('last_retirement')
   if old:ops[old['operation']]=old['record']

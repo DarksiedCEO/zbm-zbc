@@ -6,6 +6,7 @@ import time
 import unittest
 
 import _runtime_path  # noqa: F401
+import after_recovery
 import real_business
 import recovery_operator
 import test_a_whole_role as whole
@@ -108,6 +109,39 @@ FEE = by_hand(("5020", None, "10.00", "0.00"), ("1060", None, "0.00", "10.00"))
 TWO_FEES = by_hand(("5020", None, "20.00", "0.00"), ("1060", None, "0.00", "20.00"))
 MONTH, REFUND, PAYOUT = at_stripe("monthly_fee", 1000), at_stripe("refunds", 40000), at_stripe("pays_out", 50000)
 BACK = at_stripe("refund_fails", 40000)
+LEAVES, ARRIVES, FAILS, CANCELLED = at_stripe("leaves", 50000), at_stripe("arrives"), at_stripe("payout_fails"), at_stripe("payout_cancelled")
+WAITS, ANOTHER = at_stripe("refund_waits", 10000), at_stripe("refund_waits", 20000)
+PAID, NOT_PAID = at_stripe("refund_ends", True), at_stripe("refund_ends", False)
+OUT, ON_WAY = ("payout", -50000), "in_transit"
+
+
+def hand_then_event_then_reversed(t, r):
+    """R41-NEM-1. A payout is booked by hand, its event comes after all, and the entry by hand is taken back exactly."""
+    events = r.ask("stripe", "pays_out", r.clients[0].payment, 50000)
+    entry = r.ask("finance", "corrects", *PAYOUT_BY_HAND)
+    for e in events:
+        r.deliver(e)
+    r.ask("finance", "reverses", entry)
+
+
+PAYOUT_BY_HAND = (("1010", None, "500.00", "0.00"), ("1060", None, "0.00", "500.00"))
+# R41-REV-1, REV-2: name: (clients, before the backup, after it, what is missing, [(type, state, Stripe's part minus that of the books)] on its way, how it ends after the yes, one after the other)
+ON_ITS_WAY = {
+    "a payout made before the backup arrives": (1, (pays, LEAVES), (), [], [("payout", ON_WAY, -50000)], (ARRIVES,)),
+    "it fails": (1, (pays, LEAVES), (), [], [("payout", ON_WAY, -50000)], (FAILS,)),
+    "it is cancelled": (1, (pays, LEAVES), (), [], [("payout", ON_WAY, -50000)], (CANCELLED,)),
+    "a payout made after the backup arrives, with two clients": (2, (pays,), (LEAVES,), [], [("payout", ON_WAY, -50000)], (ARRIVES,)),
+    "it fails, with two clients": (2, (pays,), (LEAVES,), [], [("payout", ON_WAY, -50000)], (FAILS,)),
+    "it is cancelled, with two clients": (2, (pays,), (LEAVES,), [], [("payout", ON_WAY, -50000)], (CANCELLED,)),
+    "it arrived and nobody heard of it": (1, (pays, LEAVES), (ARRIVES,), [OUT], [], ()),
+    "it failed and nobody heard of it": (1, (pays, LEAVES), (FAILS,), [], [], ()),
+    "one that is on its way, and one that came back": (1, (pays, PAYOUT, FAILS, LEAVES), (), [], [("payout", ON_WAY, -50000)], (ARRIVES,)),
+    "a refund that waits and is paid": (1, (pays, WAITS), (), [], [("refund", "pending", 10000)], (PAID,)),
+    "a refund that waits and fails": (1, (pays, WAITS), (), [], [("refund", "pending", 10000)], (NOT_PAID,)),
+    "two refunds wait, and Finance has heard of one": (1, (pays, WAITS), (ANOTHER,), [], [("refund", "pending", 10000), ("refund", "pending", 0)], (PAID, NOT_PAID)),
+    "two wait, nobody heard of the second, and both fail": (1, (pays, WAITS), (ANOTHER,), [], [("refund", "pending", 10000), ("refund", "pending", 0)], (NOT_PAID, NOT_PAID)),
+    "a refund that waited has failed and nobody heard of it": (1, (pays, WAITS), (NOT_PAID,), [("refund that failed before it was paid", 10000)], [], ()),
+}
 DAYS = {  # name: (how many clients, days ago, before the backup, after it, [(what, cents)] missing)
     "a contract and an invoice, nobody has paid": (1, 0, (), (), []),
     "the first client pays after the backup": (1, 0, (), (pays,), [("charge", 120000), ("fee of charge", -3510)]),
@@ -151,7 +185,7 @@ DAYS = {  # name: (how many clients, days ago, before the backup, after it, [(wh
 
 
 class EveryDay(real.Books):
-    happens = real.TheWalk.happens
+    happens, same_books = real.TheWalk.happens, real.TheWalk.same_books
 
     def lived(self, clients, days, before, after):
         r = self.w.real = real_business.Business(self.base / "real", clients, days)
@@ -183,6 +217,84 @@ class EveryDay(real.Books):
                 self.assertEqual((report["disagree"], report["business"]["to_look_at"]), ([], []))
                 self.assertTrue(all(m["do"] for m in report["missing"]))
 
+    def asks(self, s):
+        c = self.its_place(s, s.co, "recover")
+        c.stripe_key = "_".join(("sk", "test", "x"))
+        return c, lambda *words: recovery_operator.ask(self.client, words, sleep=lambda n: time.sleep(.05))
+
+    def test_what_is_on_its_way(self):
+        """It refuses no yes, nothing is to be booked for it, and however it ends the books are those of Stripe."""
+        for name, (clients, before, after, missing, ways, ends) in ON_ITS_WAY.items():
+            with self.subTest(name):
+                self.doCleanups()
+                self.setUp()
+                self.lived(clients, 0, before, after)
+                s = self.recovers()
+                report, r = self.opens(s), self.w.real
+                self.assertEqual(([(m["type"], m["cents"]) for m in report["missing"]], [(w["type"], w["state"], w["differs"]) for w in report["on_its_way"]], report["disagree"]), (missing, ways, []))
+                self.assertTrue(all(w["do"].startswith("wait, and book nothing") for w in report["on_its_way"]))
+                c, ask = self.asks(s)
+                if missing:
+                    self.assertTrue(all(m["by"] == "event" for m in report["missing"]))
+                    for event in r.ask("stripe", "all_events"):
+                        r.deliver(event)
+                got = ask("check")
+                self.assertEqual((got["check"]["missing"], got["check"]["disagree"], ask("yes", got["yes_to"])), (0, "none", {"held": False}))
+                for end in ends:
+                    end(self, r)
+                self.same_books()
+                got = ask("check")["report"]  # and so says the watch after the yes
+                self.assertEqual((got["missing"], got["disagree"], got["on_its_way"], got["explained"]["difference_cents"]), ([], [], [], 0))
+                self.sound(r)
+
+    def test_an_entry_and_its_reversal(self):
+        """R41-NEM-1: they hide no payout that is missing, and lock no sound books."""
+        self.lived(1, 0, (pays, hand_then_event_then_reversed), (PAYOUT,))
+        s = self.recovers()
+        report = self.opens(s)
+        self.assertEqual(([(m["type"], m["cents"], m["by"]) for m in report["missing"]], report["disagree"], report["by_hand"]), ([("payout", -50000, "event")], [], []))
+        _, ask = self.asks(s)
+        with self.assertRaisesRegex(Refused, "still missing"):
+            ask("yes", ask("check")["yes_to"])
+
+    def test_by_hand_and_then_its_event(self):
+        """R41-NEM-3: somebody books by hand against the advice, says yes, and Stripe's event comes after all. It is told, nobody is shut, and a reversal ends it."""
+        self.lived(1, 0, (pays,), (PAYOUT,))
+        s = self.recovers()
+        do, r = self.opens(s)["missing"][0]["do"], self.w.real
+        self.assertEqual(("Book nothing by hand" in do, "correction" in do), (True, False))
+        entry = r.ask("finance", "corrects", *PAYOUT_BY_HAND)
+        c, ask = self.asks(s)
+        self.assertEqual(ask("yes", ask("check")["yes_to"]), {"held": False})
+        for event in r.ask("stripe", "all_events"):
+            r.deliver(event)
+        now = int(time.time()) + after_recovery.DAY + 60
+        for at in (now, now + after_recovery.TWICE + 1):
+            after_recovery.watch(c, at)
+            c.check_worker.join()
+        self.assertEqual([(n["word"], n["used"]) for n in after_recovery.notices(c, {}, at)], [("BOOKS_AND_STRIPE_DIFFER", 1)])
+        self.assertEqual((self.gates(c), self.held()), ([True] * 6, False))
+        r.ask("finance", "reverses", entry)
+        got = ask("check")
+        self.assertEqual((got["check"]["missing"], got["check"]["disagree"], after_recovery.notices(c, {}, at)), (0, "none", []))
+        self.same_books()
+
+    def test_by_hand_while_it_is_on_its_way(self):
+        self.lived(1, 0, (pays, LEAVES), ())
+        s = self.recovers()
+        self.opens(s)
+        r = self.w.real
+        entry = r.ask("finance", "corrects", *PAYOUT_BY_HAND)
+        _, ask = self.asks(s)
+        got = ask("check")
+        self.assertEqual([(m["type"], m["id"]) for m in got["report"]["missing"]], [("by hand, and on its way", entry)])
+        with self.assertRaisesRegex(Refused, "still missing"):
+            ask("yes", got["yes_to"])
+        r.ask("finance", "reverses", entry)
+        self.assertEqual(ask("yes", ask("check")["yes_to"]), {"held": False})
+        ARRIVES(self, r)
+        self.same_books()
+
     def test_from_the_opening_to_the_yes(self):
         """What a person does after it: the report, what is missing is booked, a new comparison, the yes; and the role is deployed again in between."""
         self.lived(1, 0, (pays, second_invoice, page_for_it), (REFUND, and_paid))
@@ -202,7 +314,7 @@ class EveryDay(real.Books):
         self.assertEqual((second["check"]["missing"], second["next"], second["report"]["books_until"]), (0, "recovery check, then recovery yes " + second["yes_to"], first["report"]["books_until"]))
         self.assertTrue(door("POST", "/fin/v1/invoices"))
         self.assertEqual(ask("yes", second["yes_to"]), {"held": False})
-        self.assertEqual((door("POST", "/fin/v1/invoices"), self.held(), ask("report")["next"]), (False, False, "nothing. new money is not held"))
+        self.assertEqual((door("POST", "/fin/v1/invoices"), self.held(), ask("report")["next"]), (False, False, "new money is not held. nothing is to be done"))
         self.shift += 86400
         self.a_day(c, 10)
         self.assertFalse(self.held())

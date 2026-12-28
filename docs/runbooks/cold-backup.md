@@ -63,7 +63,7 @@ The fixed data restore consumes an exact retained catalog locator from outside t
 
 ## Explicit fresh-volume recovery entry
 
-The existing maintenance image exposes a persistent `admin_launcher.py recover` role, enabled only with the approved root supervisor profile and an existing `/volume` mount. It receives the dedicated `BACKUP_COORD_TOKEN`, existing scoped B2 credentials and Restic password through protected service variables. Recovery also needs `BACKUP_RECOVERY_STRIPE_KEY`, a key that may read Account, Balance, Balance transactions, Charges, Refunds and Disputes (a restricted key is enough; nothing but reading is ever asked). No token of Finance is needed any more. No secret is supplied in argv, a recovery request, or a file.
+The existing maintenance image exposes a persistent `admin_launcher.py recover` role, enabled only with the approved root supervisor profile and an existing `/volume` mount. It receives the dedicated `BACKUP_COORD_TOKEN`, existing scoped B2 credentials and Restic password through protected service variables. Recovery also needs `BACKUP_RECOVERY_STRIPE_KEY`, a key that may read Account, Balance, Balance transactions, Charges, Refunds, Disputes and Payouts (a restricted key is enough; nothing but reading is ever asked). No token of Finance is needed any more. No secret is supplied in argv, a recovery request, or a file.
 
 The separate supported command is `admin_launcher.py recover-trigger`. It has only the coordination token and `BACKUP_RECOVERY_REQUEST`, a nonsecret JSON object with exactly `kind: recover`, `selection` and `scope`. Selection contains the exact retained catalog locator and cutoff annotation; scope names the Stripe account, the mode, and `accepted`: `{"account":"acct_...","mode":"LIVE","accepted":"none"}`. Nobody types anything about a client. It submits once to the fixed private coordinator and polls the exact request digest for at most two hours. A lost answer is asked for again; the same request once more begins nothing twice. An outage of up to five minutes between the programs, or of Stripe, does not end a recovery. The trigger exits successfully only on a matching OPEN result; otherwise its output says `state`, `why`, `tries` and `command`.
 
@@ -100,9 +100,9 @@ This is a recovery procedure, not an automatic rollout toggle. Missing catalog, 
 
 If the Ledger goes away in the middle of one write of Finance, Legal or Compliance, it holds something that the service never did. The service works on, but it would refuse its next start, and a nightly backup, a release and a reopening all start it again. So each is asked
 while all are open: every hour, just before a backup and before a reopening. Then nobody is shut. The backup of that night is refused with `THE_SERVICE_WOULD_NOT_START_AGAIN_ITS_LOG_NAMES_THE_LIST_TO_BE_APPROVED`, and a mail (`WOULD NOT START AGAIN`) comes every day
-until it is ended. Finance often ends it by itself, when Stripe sends the event again; then the mail stops. **Look for that mail, or at `would_not_start_again` in `repair inspect`, before you deploy one of these services:** a deployment cannot be asked, and it would shut all five.
+until it is ended. Finance often ends it by itself, when Stripe sends the event again; then the mail stops. **Look for that mail, or at `would_not_start_again` in `repair inspect`: only `WOULD_START_AGAIN` with a recent `last_answer` is a yes; `NOBODY_HAS_ASKED_YET` and `COULD_NOT_BE_ASKED` (the Ledger was away) say nothing, so wait ten minutes and look again, before you deploy one of these services:** a deployment cannot be asked, and it would shut all five.
 
-1. The log of the service has a line `WOULD_VOID`: how many entries of the Ledger it would declare void, their names, and `approve`, the name of exactly this list. The mail names it too. **This is Andre's decision**: the entries are declared void with his approval token. If in doubt, contact the
+1. The log of the service has a line `WOULD_VOID`: how many entries of the Ledger it would declare void, their names, and `approve`, the name of exactly this list. The mail names it too. One write that was cut off is a handful of events and at most one of its own lines (`lines`). **More lines than one: the name begins with `ask-first-`. Do not approve it.** Then the volume of the service is older than the Ledger, and the services themselves would declare real work void; contact the coordinator of this project. **This is Andre's decision**: the entries are declared void with his approval token. If in doubt, contact the
    coordinator of this project.
 2. Set `FIN_RECONCILE_MODE`, `LEGAL_RECONCILE_MODE` or `COMPLIANCE_RECONCILE_MODE` of that service to the name, and deploy it. Its log says `HAS_VOIDED`, and all open again by themselves. If the list has changed meanwhile, it voids nothing, shows the new one and stays shut
    (`THE_SERVICE_WAITS_FOR_AN_APPROVAL_OF_ITS_LIST_ITS_LOG_NAMES_IT`): set the new name and deploy it once more, then `repair reopen`.
@@ -135,19 +135,32 @@ lines and corrections are booked, and a page that was opened before can be paid.
 In the container of the coordinator (there stands the role `recover`), or from a job on the private network with the coordination token:
 
 1. `admin_launcher.py recovery report`: `next` says what comes next. Under `missing` stands each movement of Stripe that the books lack, with what to do about it (`do`). Under `stands` and `business`: holds, open disputes, breaks, audits that were interrupted. `not_known_here`: since when decisions
-   can be lost that no provider knows (a hold, a stop, an acceptance, an invoice, an approval). **The yes covers exactly that time; look at it before you give it.**
-2. Do what stands at each line: have Stripe send the event again, or book it by a correction on account 1060. The recovery itself books nothing.
-3. `admin_launcher.py recovery check` compares again. It ends with a digest (`yes_to`).
+   can be lost that no provider knows (a hold, a stop, an acceptance, an invoice, an approval). **Money that came by bank in that time is not at Stripe either:** its invoice is open again, and the client could be asked a second time.
+   Look at the statement of the bank first, and enter its lines again. **The yes covers exactly that time; look at it before you give it.**
+2. Do what stands at each line, and nothing else. **First the event:** as long as Stripe can send it again, the line says so, and then nothing is booked by hand; if both come, the money is in the books twice. A correction on account 1060 only where the line says it: Finance has heard of it and does not book it,
+   or no event brings it any more. The recovery itself books nothing. **What stands under `on_its_way` is not missing: wait, and book nothing.** Stripe takes a payout off its balance when it is made, and Finance books it when it arrives, days later.
+3. `admin_launcher.py recovery check` compares again. It ends with a digest (`yes_to`). Exit 3: nothing was compared (`check` says why), and what is printed is older; give it again. If `next` says THE BOOKS AND STRIPE DISAGREE, there is something in the books that Stripe does not have, most often an entry by hand
+   whose event came later: take the entry back by a correction that reverses it, then check again.
 4. `admin_launcher.py recovery yes DIGEST`: only for the latest check, at most an hour old, with nothing missing. New money is free again. If nothing was missing from the start, the way is only `recovery check`, then this.
+
+**After the yes leave the start command `recover` for 31 days.** Once a day the service compares books and Stripe again, and only reads: Stripe keeps an event for 30 days, and so long somebody can have it sent again after it was booked by hand. If they differ at two looks, 15 minutes apart, a mail comes every day
+(`BOOKS AND STRIPE DIFFER`): `recovery report` names what, a reversal of the entry by hand ends it, then `recovery check`. Nobody is shut and no money is held by it. When it is over a mail says so: give the service the start command of the coordinator back, and take `BACKUP_RECOVERY_STRIPE_KEY` away.
+A volume of Finance from before the yes that is put back holds new money again: `recovery check`, then `recovery yes`.
+
+**The key** (`BACKUP_RECOVERY_STRIPE_KEY`) is a restricted key that may only read: Account, Balance, Balance transactions, Charges, Refunds, Disputes, **Payouts**. If one right is missing, nothing is restored and the refusal names it (`payouts 403`).
 
 Whoever holds the coordination token can say yes; that is Andre's own Railway account, and nothing else asks who it is.
 
 What does not end by itself: a payout below zero (Stripe takes back from the bank what its balance lacks) and Stripe's own monthly fee; Finance books neither, and Andre books them by correction. A refund that failed and was made again with the same sum:
-today's Finance never books the second one, also by correction. A movement whose event Stripe no longer sends, after about 30 days: by correction. An entry by hand is laid against the missing movements by its amount, and `by_hand` names which.
+today's Finance never books the second one, also by correction; the report says that Finance has heard of it. A movement whose event Stripe no longer sends, after about 30 days: by correction. An entry by hand and its reversals are one sum. It is laid against a missing movement of exactly that sum that is not younger than itself, and `by_hand` names which; if another one would have done too, `could_also_be` and
+`perhaps_booked_by` name both. The report has the whole difference of the two balances (`explained`): missing, on its way, and disagreement add up to it, or there is no report and no yes. One entry for several movements is recognised only where no event brings them, or where all belong to one payment or dispute;
+the search ends at 20,000 sums (about 14 different movements), so book larger ones apart.
 Movements from before Finance wrote its first line (an earlier business on the same Stripe account) are one thing that is missing, however many they are: `older than Finance`, with the sum of the one entry by hand that ends it. If they add up to nothing, nothing is missing.
 
 **Books and Stripe disagree.** `BOOKS_AND_STRIPE_DISAGREE` leaves everything closed: the books hold money that Stripe does not have, or has with another sum. `recovery report` names each line. If Andre opens on exactly these lines, give `recover-trigger` again with
 `"accepted":"DIGEST"`, the digest that `command` names; the volumes stay. Any other difference refuses again.
+
+`A_LIST_OF_STRIPE_IS_SHORT_ASK_AGAIN`: Stripe gave a list without the object of one of its own movements. That says nothing about the books and nothing about this copy: give the same `recover-trigger` again later. Take no other copy for it.
 
 A client of whom Legal does not hold the acceptance any more, although money came for the invoice (`LEGAL_DOES_NOT_HOLD_THE_ACCEPTANCE_OF_A_PAID_INVOICE`), keeps everything closed: take the catalog entry before this one. Everything else about contracts, audits and holds is only told in the report. No audit is run
 again and nobody is billed again by a recovery. The proof of all this is `devtools/cold_tests/test_every_day_of_a_business.py`, with the real applications and a simulator of Stripe; real Stripe, B2 and Railway are still to be shown.

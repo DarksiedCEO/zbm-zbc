@@ -1991,6 +1991,26 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                       'look on Railway whether the coordinator service runs. If it has '
                                                       'stopped, deploy it again. If it runs, leave it alone and contact the '
                                                       'coordinator of this project']}],
+                                          ['WOULD_NOT_START_AGAIN',
+                                           {'tuple': ['WOULD NOT START AGAIN',
+                                                      'let every service run as it runs: the business stays open only as long as nobody starts '
+                                                      'one anew. Contact the coordinator of this project: the mail names a list, and what is done'
+                                                      ' with it is the decision of the founder']}],
+                                          ['NEW_MONEY_IS_HELD',
+                                           {'tuple': ['NEW MONEY IS HELD',
+                                                      'this belongs to a recovery, not to a sitting. Contact the coordinator of this project']}],
+                                          ['NEW_MONEY_IS_HELD_BOOKS_AND_STRIPE_DISAGREE',
+                                           {'tuple': ['NEW MONEY IS HELD',
+                                                      'this belongs to a recovery, not to a sitting. Contact the coordinator of this project']}],
+                                          ['BOOKS_AND_STRIPE_DIFFER',
+                                           {'tuple': ['BOOKS AND STRIPE DIFFER',
+                                                      'this belongs to a recovery, not to a sitting. Contact the coordinator of this project']}],
+                                          ['NOBODY_COMPARES_BOOKS_AND_STRIPE',
+                                           {'tuple': ['NOBODY COMPARES',
+                                                      'this belongs to a recovery, not to a sitting. Contact the coordinator of this project']}],
+                                          ['THE_WATCH_AFTER_THE_RECOVERY_IS_OVER',
+                                           {'tuple': ['RECOVERY IS OVER',
+                                                      'this belongs to a recovery, not to a sitting. Contact the coordinator of this project']}],
                                           ['DOWN',
                                            {'tuple': ['LOCKED',
                                                       'wait until the work that is under way has ended; the next mail then '

@@ -49,7 +49,7 @@ class PatientReads(unittest.TestCase):
         with patch.object(provider_recovery, "time", NS(monotonic=lambda: 0, sleep=lambda s: None, time=lambda: 0)):
             read = recovery_controller.account(NS(_call=call), {"account": "acct_x", "mode": "TEST"})
         self.assertEqual((len(read.lines), {p: n % 2 for p, n in tried.items()}), (1, dict.fromkeys(tried, 0)))
-        self.assertEqual(set(tried), {"/v1/" + p for p in ("account", "balance", "balance_transactions", "charges", "refunds", "disputes")})
+        self.assertEqual(set(tried), {"/v1/" + p for p in ("account", "balance", "balance_transactions", "charges", "refunds", "disputes", "payouts")})
 
     def test_a_clear_no_is_not_asked_again_and_nothing_is_ever_sent(self):
         for no in (("http", 401, {}), ("http", 404, None)):

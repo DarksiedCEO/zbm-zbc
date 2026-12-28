@@ -25,6 +25,7 @@ import coordinator
 import coordinator_rearm as rearm
 import distributed_transfer
 import left_in_order as note
+import money_hold
 import original_repair
 import owner
 import owner_rearm
@@ -123,6 +124,9 @@ class Owner:
     headers = owner.Owner.headers
     pause = owner.Owner.pause
     audits = owner.Owner.audits
+
+    def ledger_answers(self, seconds):
+        return True
     took = {}
 
     def req(self, path, headers=None, timeout=3):
@@ -133,7 +137,7 @@ class Owner:
 
     def view(self, operation=None):
         d = self.journal.doc
-        return {"talk": owner_wire.TALK, "unproved": restore_again.unproved(self.root, d) is not None, "member": self.member, "boot": self.boot, "phase": self.phase, "run": d["run"], "child_pid": 7 if self.child else None, "fenced": self.fenced or self.journal.recovered, "in_doubt": self.fenced, "number": d.get("number", 0), "busy": False,
+        return {"talk": owner_wire.TALK, "new_money_held": self.member == "finance" and money_hold.waits(self.root), "unproved": restore_again.unproved(self.root, d) is not None, "member": self.member, "boot": self.boot, "phase": self.phase, "run": d["run"], "child_pid": 7 if self.child else None, "fenced": self.fenced or self.journal.recovered, "in_doubt": self.fenced, "number": d.get("number", 0), "busy": False,
                 "left_in_order": self.left_in_order() is not None, "application": self.application.says(), "last_success": d.get("last_success"), "failure": getattr(self, "failure", None), "operations": copy.deepcopy(owner.Owner.visible_operations(self))}
 
     def start(self, initial=False):

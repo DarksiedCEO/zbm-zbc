@@ -13,6 +13,7 @@ from supervisor_log import say
 ROUTE={'finance':('/fin/v1/reconcile','FIN_RECONCILE_MODE'),'legal':('/legal/v1/reconcile','LEGAL_RECONCILE_MODE'),'compliance':('/compliance/v1/reconcile','COMPLIANCE_RECONCILE_MODE')}
 WAITS='the service waits for an approval of its list; its log names it';FATAL='the service cannot be reconciled with the Ledger; restore a backup';UNREAD='the service does not say what is to be reconciled'
 AGAIN='the service would not start again; its log names the list to be approved';SILENT='the service cannot compare its log with the Ledger; try again in a few minutes'
+ASK_FIRST='ask-first-' # the name of a list with more than one line of the service begins with it: one cut-off write has at most one, so real work may be among them (a volume that is older than the Ledger)
 LEFT=('pending.line','pending.discarded') # of SEO
 def wanted(member,env):
  """Taken out of the environment of the application: 1 shows the list, the name of a list approves it."""
@@ -32,14 +33,15 @@ def plan(o,seconds):
   if v['fatal']:raise Refused(FATAL)
   this={'head_sha256':v['head_sha256'],'void_lines':v['voidable']['lines'],'void_event_ids':v['voidable']['event_ids']}
   if not this['void_event_ids']:return None
-  return hashlib.sha256(canonical([o.member,v['epoch'],this['void_lines'],this['void_event_ids']])).hexdigest()[:16],this
+  return (ASK_FIRST if len(this['void_lines'])>1 else '')+hashlib.sha256(canonical([o.member,v['epoch'],this['void_lines'],this['void_event_ids']])).hexdigest()[:16],this
  except (KeyError,TypeError):raise Refused(UNREAD) from None
 def shown(o,name,this):
- if getattr(o,'would_void',None)!=name:say('owner',member=o.member,boot=o.boot,reason='WOULD_VOID',approve=name,events=len(this['void_event_ids']),names=this['void_event_ids'][:20])
+ if getattr(o,'would_void',None)!=name:say('owner',member=o.member,boot=o.boot,reason='WOULD_VOID',approve=name,events=len(this['void_event_ids']),lines=len(this['void_lines']),names=this['void_event_ids'][:20])
  o.would_void=name
 def starts_again(o,seconds=2):
  """Asked of an application that works. None: it would. Else (word, the name of the list, how many events)."""
  if o.member not in ROUTE:return None
+ if not o.ledger_answers(seconds):return SILENT,None,0 # the service reads the Ledger under its own lock, up to 30 s, and answers nobody meanwhile: it is not asked while the Ledger hangs
  try:found=plan(o,seconds)
  except Refused as exc:
   if str(exc)==FATAL:return FATAL,None,0

@@ -673,11 +673,11 @@ class WhatHappensIfThePersonObeys(Sitting):
             for x in self.every_mail(w, limit):
                 lines = [line for line in x["lines"] if line.startswith("/opt/")]
                 text = " ".join(line for line in x["lines"] if not line.startswith("/opt/"))
-                named = {"repair " + c for c in re.findall(r"(?<!a )\brepair ((?:[a-z]+-)?[a-z]+(?: cold-[0-9a-f]{32})?)", text)}
+                named = {"repair " + c for c in re.findall(r"(?<!a )\brepair ((?:[a-z]+-)?[a-z]+(?: cold-[0-9a-f]{32})?)", text)} | {"recovery " + c for c in re.findall(r"\brecovery (report|check)\b", text)}
                 self.assertEqual({line.split("admin_launcher.py ")[1] for line in lines}, named, x["lines"])
                 self.assertEqual(bool(named), "to be typed in the container of the coordinator:" in x["lines"])
                 typed |= {tuple(line.split()) for line in lines}
-        self.assertEqual({t[4:6] for t in typed}, {("repair", c) for c in admin_entrypoint.OPENS})
+        self.assertEqual({t[4:6] for t in typed}, {("repair", c) for c in admin_entrypoint.OPENS} | {("recovery", "report"), ("recovery", "check")})
         words = " ".join([*self_open.HELPS.values(), given_up.command({"run": told.RUN})])  # what the look says in the log
         self.assertLessEqual(set(re.findall(r"\brepair ([a-z-]+)", words)), admin_entrypoint.OPENS)
         for line in typed:

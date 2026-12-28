@@ -6,6 +6,7 @@ no complete backup, whatever became of it. SQLite DELETE journaling bounds datab
 approximately 2 MiB plus FS metadata.
 """
 import copy,hashlib,re,sqlite3
+from log_reconcile import ASK_FIRST
 from pathlib import Path
 from owner_wire import canonical,decode,Refused
 from telling import when
@@ -14,7 +15,7 @@ OVER=('COMPLETE','REPAIRED_COMPLETE','GIVEN_UP') # the next due counts
 MEMBERS=('ledger','finance','legal','compliance','seo')
 ANOTHER='the observer is armed for another first due'
 NOBODY={'trouble':None,'way':None,'epoch':0,'heard':0,'command':None,'opened':None,'open':None,'start':0,'count':0,'notices':{},'refusal':None,'blocked':None}
-NOTICES=('START_AT_RISK','STORAGE_HALF','STORAGE_URGENT','STORAGE_NOT_MEASURED','APPLICATION_SAYS_ITS_STORE_IS_DAMAGED','APPLICATION_DOES_NOT_ANSWER','NEW_MONEY_IS_HELD','WOULD_NOT_START_AGAIN')
+NOTICES=('START_AT_RISK','STORAGE_HALF','STORAGE_URGENT','STORAGE_NOT_MEASURED','APPLICATION_SAYS_ITS_STORE_IS_DAMAGED','APPLICATION_DOES_NOT_ANSWER','NEW_MONEY_IS_HELD','NEW_MONEY_IS_HELD_BOOKS_AND_STRIPE_DISAGREE','WOULD_NOT_START_AGAIN','BOOKS_AND_STRIPE_DIFFER','NOBODY_COMPARES_BOOKS_AND_STRIPE','THE_WATCH_AFTER_THE_RECOVERY_IS_OVER')
 STAGES={'before':'before it began','notify_started':'when it was announced to the observer','capture':'in the look before it, or while the five were shut','retire':'at its end','notify_complete':'when its end was announced','advance':'when the next one was prepared'}
 
 def check(ok):
@@ -24,7 +25,7 @@ def valid_run(run):check(type(run)is str and re.fullmatch('cold-[0-9a-f]{32}',ru
 def natural(v):return type(v)is int and 0<=v<2**60
 def notices(rows):
  check(type(rows)is list and len(rows)<=32)
- for n in rows:check(type(n)is dict and set(n)=={'word','member','what','used','limit'} and n['word']in NOTICES and n['member']in (*MEMBERS,'coordinator') and (n['what']is None or type(n['what'])is str and re.fullmatch('[a-z ]{1,64}|[0-9a-f]{16}|[0-9a-f]{64}',n['what'])is not None) and natural(n['used']) and natural(n['limit']))
+ for n in rows:check(type(n)is dict and set(n)=={'word','member','what','used','limit'} and n['word']in NOTICES and n['member']in (*MEMBERS,'coordinator') and (n['what']is None or type(n['what'])is str and re.fullmatch('[a-z ]{1,64}|(?:ask-first-)?[0-9a-f]{16}|[0-9a-f]{64}',n['what'])is not None) and natural(n['used']) and natural(n['limit']))
 def refusal(r):check(r is None or type(r)is dict and set(r)=={'due','stage','member','word'} and natural(r['due']) and type(r['stage'])is str and re.fullmatch('[a-z_]{1,32}',r['stage'])is not None and (r['member']is None or r['member']in MEMBERS) and type(r['word'])is str and re.fullmatch('[A-Z0-9_]{1,96}',r['word'])is not None)
 def digest(v):return hashlib.sha256(canonical(v)).hexdigest()
 LAUNCHER='/opt/venv/bin/python -I -B /opt/zbm-maintenance/admin_launcher.py '
@@ -267,10 +268,16 @@ class Schedule:
   elif w=='WOULD_NOT_START_AGAIN':
    var={'finance':'FIN','legal':'LEGAL','compliance':'COMPLIANCE'}.get(m,'')+'_RECONCILE_MODE'
    add(key,n['since'],'WOULD NOT START AGAIN','what: %s works, but it would not start again. The Ledger holds something that %s never did: it was away in the middle of a write.'%(m,m),'The business is open. Until this is ended no backup is made, and any restart of %s shuts all five.'%m,since,
-    'what to do: call the coordinator of this project; its log and the Ledger contradict each other in another way. Deploy nothing' if n['what']is None else 'what to do: this is your decision. The log of %s names the %d events that would be declared void (WOULD_VOID). If they may be: set %s to %s in Railway and deploy %s. It voids exactly this list and all open again by themselves. Then take the variable away'%(m,n['used'],var,n['what'],m))
+    'what to do: call the coordinator of this project; its log and the Ledger contradict each other in another way. Deploy nothing' if n['what']is None else 'what to do: call the coordinator of this project BEFORE anything is approved or deployed. The list is longer than one write that was cut off: the volume may be older than the Ledger, and then real work would be declared void' if n['what'].startswith(ASK_FIRST)else 'what to do: this is your decision. The log of %s names the %d events that would be declared void (WOULD_VOID). If they may be: set %s to %s in Railway and deploy %s. It voids exactly this list and all open again by themselves. Then take the variable away'%(m,n['used'],var,n['what'],m))
   elif w=='NEW_MONEY_IS_HELD':add(key,n['since'],'NEW MONEY IS HELD','what: all five are open after the recovery, and what Stripe sends is booked. New invoices, payment pages and payouts wait for your yes.',
    'Nobody knows the decisions from between the backup and the loss: a hold, a stop, an approval.',since,*(['what to do: set the start command of this service to recover again. Only that role has the key of Stripe'] if n['limit'] else
    ['%d movements of Stripe are missing in the books.'%n['used'],'what to do: recovery report names each and what to do about it. Then recovery check'] if n['used'] else ['Nothing is missing in the books.','what to do: recovery check, and if it says the same: recovery yes '+n['what']]))
+  elif w=='NEW_MONEY_IS_HELD_BOOKS_AND_STRIPE_DISAGREE':add(key,n['since'],'NEW MONEY IS HELD','what: all five are open after the recovery, but the books hold money that Stripe does not have, or has with another sum: %d lines. No yes is possible.'%n['used'],since,
+   'what to do: recovery report names each under disagree. An entry by hand whose event came later is taken back by a correction that reverses it. Then recovery check')
+  elif w=='BOOKS_AND_STRIPE_DIFFER':add(key,n['since'],'BOOKS AND STRIPE DIFFER','what: after the recovery and your yes the books and Stripe differ in %d things, at two looks. The business is open and new money is free.'%n['used'],'It may be that something was booked by hand and its event came later.',since,
+   'what to do: recovery report names each. Where something is in the books twice, take the entry by hand back by a correction that reverses it. Then recovery check')
+  elif w=='NOBODY_COMPARES_BOOKS_AND_STRIPE':add(key,n['since'],'NOBODY COMPARES','what: after a recovery the books are compared with Stripe every day, for %d more days. This service has no key of Stripe, so nobody does it.'%n['used'],'The business is open and new money is free.',since,'what to do: set the start command of this service to recover again until then')
+  elif w=='THE_WATCH_AFTER_THE_RECOVERY_IS_OVER':add(key,n['since'],'RECOVERY IS OVER','what: no event from before the recovery can come any more, and the books are not compared by themselves any longer. All is open.',since,'what to do: give this service the start command of the coordinator back, and take BACKUP_RECOVERY_STRIPE_KEY away from it')
   elif w=='APPLICATION_SAYS_ITS_STORE_IS_DAMAGED':add(key,n['since'],'DAMAGED','what: the application of %s says that its own store is damaged or that a write to it failed'%m,since,'what to do: deploy %s again, then repair reopen. It is checked in full when it starts; for that all five are shut, and if the damage is real they stay shut until a recovery. If the business is in use, ask the coordinator of this project first'%m)
   elif w=='APPLICATION_DOES_NOT_ANSWER':add(key,n['since'],'NO_ANSWER','what: the application of %s runs, but does not answer'%m,since,'what to do: deploy %s again. If it does not open by itself within a minute: repair reopen'%m)
  def troubles(self,now):

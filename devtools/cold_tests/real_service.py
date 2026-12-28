@@ -223,7 +223,7 @@ class Finance(Application):
 
         class ToStripe(httpx.BaseTransport):
             def handle_request(self, request):
-                with httpx.Client(trust_env=False) as c:
+                with httpx.Client(trust_env=False, timeout=30) as c:
                     r = c.request(request.method, url("stripe") + request.url.raw_path.decode(), content=request.read(), headers={k: v for k, v in request.headers.items() if k != "host"})
                 return httpx.Response(r.status_code, content=r.content)
         back = ("https://zbestmedia.com/pay/thanks", "https://zbestmedia.com/pay/cancelled")
@@ -250,6 +250,10 @@ class Finance(Application):
         """Andre books by hand: (account, subledger, debit, credit)."""
         day = (self.clock.now() - datetime.timedelta(hours=9)).date().isoformat()
         return self.h.ok(self.h.post("/fin/v1/journal/zbm/corrections", {"request_id": self.t.rid(), "effective_date": day, "lines": [dict(zip(("account", "subledger", "debit", "credit"), x)) for x in lines]}, andre=self.t.ANDRE_TOKEN), 201)["entry"]["entry_id"]
+
+    def reverses(self, entry):
+        day = (self.clock.now() - datetime.timedelta(hours=9)).date().isoformat()
+        return self.h.ok(self.h.post("/fin/v1/journal/zbm/corrections", {"request_id": "back-" + entry, "effective_date": day, "reverses_entry_id": entry}, andre=self.t.ANDRE_TOKEN), 201)["entry"]["entry_id"]
 
     def bank_line(self, amount, token=None):
         """A line of the bank statement that belongs to no client, or with the name of a payout."""
@@ -355,7 +359,7 @@ class Stripe:
         sys.path[:0] = [str(SERVICES / "finance-py/src"), str(SERVICES / "finance-py/tests")]
         import stripe_sim
         self.sim, self.events, self.lock = stripe_sim.SimStripe(clock()), [], threading.RLock()
-        self.at, self.back, self.sent, self.disputed = {}, {}, None, None  # when a thing was made that the simulator gives no time; the place in time at which a payout came back
+        self.at, self.back, self.sent, self.disputed, self.loose = {}, {}, None, None, []  # when a thing was made that the simulator gives no time; the place in time at which a payout came back
 
     def answer(self, method, path, headers, body):
         import httpx
@@ -366,7 +370,7 @@ class Stripe:
                 return 200, {"object": "account", "id": "acct_test"}
             if at.path.removeprefix("/v1/") in self.LISTS:
                 q = dict(parse_qsl(at.query))
-                rows = list(reversed({"balance_transactions": self.balance_transactions, "charges": self.charges, "refunds": self.refunds_list, "disputes": self.disputes_list}[at.path.removeprefix("/v1/")]()))  # the newest first
+                rows = list(reversed({"balance_transactions": self.balance_transactions, "charges": self.charges, "refunds": self.refunds_list, "disputes": self.disputes_list, "payouts": self.payouts_list}[at.path.removeprefix("/v1/")]()))  # the newest first
                 after = next((n + 1 for n, x in enumerate(rows) if x["id"] == q.get("starting_after")), 0)
                 end = after + int(q.get("limit", 10))
                 return 200, {"object": "list", "url": at.path, "has_more": len(rows) > end, "data": rows[after:end]}
@@ -386,8 +390,8 @@ class Stripe:
     def today(self):
         self.sim.clock.days = 0
 
-    # Four lists that the simulator does not have, made of its own state at the moment they are asked for. Its lines are those of its balance, and add up to it.
-    LISTS = ("balance_transactions", "charges", "refunds", "disputes")
+    # Five lists that the simulator does not have, made of its own state at the moment they are asked for. Its lines are those of its balance, and add up to it.
+    LISTS = ("balance_transactions", "charges", "refunds", "disputes", "payouts")
 
     @staticmethod
     def number(name):
@@ -400,7 +404,7 @@ class Stripe:
         """[(its place in time, the line)]. A refund has an object of its own at Stripe; the simulator only has its line. The simulator takes a payout off the balance without a line."""
         out = []
         for t in self.sim.txns.values():
-            out.append((self.number(t["id"]), {**t, "source": "re_of_" + self.refund_of(t)["id"]} if t["type"] in ("refund", "refund_failure") else t))
+            out.append((self.number(t["id"]), {**t, "source": "re_of_" + self.refund_of(t)["id"]} if t["type"] in ("refund", "refund_failure") and not t["source"].startswith("re_") else t))
         for po in self.sim.payouts.values():
             line = {"object": "balance_transaction", "fee": 0, "currency": "usd", "source": po["id"], "created": self.born(po["id"])}
             out.append((self.number(po["id"]), {**line, "id": "txn_of_" + po["id"], "type": "payout", "amount": -po["amount"], "net": -po["amount"]}))
@@ -423,12 +427,15 @@ class Stripe:
     def refunds_list(self):
         out = {}
         for t in self.sim.txns.values():
-            if t["type"] == "refund":
+            if t["type"] == "refund" and not t["source"].startswith("re_"):
                 out[t["id"]] = {"id": "re_of_" + t["id"], "object": "refund", "amount": -t["amount"], "currency": "usd", "charge": t["source"], "payment_intent": self.sim.charges[t["source"]]["payment_intent"], "status": "succeeded", "balance_transaction": t["id"],
                                 "failure_balance_transaction": None, "created": t["created"]}
             elif t["type"] == "refund_failure":
                 out[self.refund_of(t)["id"]].update(status="failed", failure_balance_transaction=t["id"])
-        return list(out.values())
+        return [*out.values(), *self.loose]
+
+    def payouts_list(self):
+        return [{**po, "created": self.born(po["id"])} for po in self.sim.payouts.values()]
 
     def disputes_list(self):
         return [{**{k: v for k, v in d.items() if k != "_txns"}, "balance_transactions": [self.sim.txns[t] for t in d["_txns"]], "created": self.born(d["id"])} for d in self.sim.disputes.values()]
@@ -559,6 +566,45 @@ class Stripe:
         with self.lock:
             self.sim.fail_after_success(payment)
             return self.happens(("payment_intent.payment_failed", self.sim.pis[payment]), ("charge.failed", self.sim.charges[self.sim.pis[payment]["latest_charge"]]))
+
+    def leaves(self, payment, cents):
+        """A payout is made: it is off the balance at once, and at the bank days later."""
+        with self.lock:
+            self.sent = p = self.sim.payouts[self.sim.payout(cents, status="in_transit")]
+            return self.happens(("payout.created", p), ("payout.updated", p))
+
+    def arrives(self, payment):
+        with self.lock:
+            self.sent["status"] = "paid"
+            return self.happens(("payout.paid", self.sent))
+
+    def payout_cancelled(self, payment):
+        with self.lock:
+            self.sent["status"] = "canceled"
+            self.back[self.sent["id"]] = self.sim.next_n()
+            return self.happens(("payout.canceled", self.sent))
+
+    def refund_waits(self, payment, cents):
+        """The balance does not cover it yet: the charge has it as given back, and no line moves."""
+        with self.lock:
+            charge = self.sim.charges[self.sim.pis[payment]["latest_charge"]]
+            charge["amount_refunded"] += cents
+            r = {"id": "re_%dsim" % self.sim.next_n(), "object": "refund", "amount": cents, "currency": "usd", "charge": charge["id"], "payment_intent": payment, "status": "pending", "balance_transaction": None, "failure_balance_transaction": None, "created": int(self.sim.clock.now().timestamp())}
+            self.loose.append(r)
+            return self.happens(("refund.created", r), ("charge.refunded", charge))
+
+    def refund_ends(self, payment, well):
+        """The oldest one that waits: it is paid, or it fails without a line."""
+        with self.lock:
+            r = next(x for x in self.loose if x["status"] == "pending")
+            charge = self.sim.charges[r["charge"]]
+            if well:
+                r["status"], r["balance_transaction"] = "succeeded", self.sim._txn(-r["amount"], 0, r["id"], "refund")
+                return self.happens(("refund.updated", r))
+            r["status"] = "failed"
+            charge["amount_refunded"] -= r["amount"]
+            charge["refunded"] = False
+            return self.happens(("refund.updated", r), ("refund.failed", r))
 
     def pays_out(self, payment, cents):
         """Less than nothing: Stripe takes back from the bank what the balance lacks."""

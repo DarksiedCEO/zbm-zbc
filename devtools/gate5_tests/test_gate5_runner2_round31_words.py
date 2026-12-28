@@ -59,6 +59,7 @@ JUDGED = {
     **{("recovery_service.py", "why", x): () for x in (
         "t.get('why') or {'word': 'THE_PROGRAM_ENDED_IN_THE_MIDDLE', 'member': None}", "{'word': told(exc), 'member': getattr(exc, 'member', None) or getattr(co, 'about', None)}", "self.why or {'word': 'THE_TRY_BROKE_OFF', 'member': None}", "{'word': word, 'member': member}", "{'word': why, 'member': None}", "self.why or {'word': '', 'member': None}",
         "{'word': OTHERS, 'member': None}", "None")},
+    ("recovery_books.py", "why", "'Finance has heard of it and does not book it by itself' if heard else 'no event brings it any more'"): (),
     ("repair_cli.py", "why", "v['why'] or {'reason': 'it stays shut', 'member': None}"): ()}  # for the person's screen, no log
 ACTIONS = {"start", "verify", "publish", "close", "stop", "seal", "restart", "upload", "verify_remote", "cleanup", "retire"}  # what owner.dispatch takes: each is a word of its log
 
@@ -99,10 +100,10 @@ RECOVERY = {  # by programs that run in no sitting
     ("recovery_owner_boot.py", "say", "'owner'", "member boot reason"): {"member", "boot"},
     # rounds 11 and 13: a service that would not start again, or that has a list to be approved; and an audit of a client that a stop has cut off. In no sitting. The runner does not know these keys: a close with such a line is refused
     ("owner.py", "say", "'owner'", "member boot reason audits"): {"member", "boot", "audits"},
-    ("log_reconcile.py", "say", "'owner'", "member boot reason approve events names"): {"member", "boot", "approve", "events", "names"},
+    ("log_reconcile.py", "say", "'owner'", "member boot reason approve events lines names"): {"member", "boot", "approve", "events", "lines", "names"},
     ("log_reconcile.py", "say", "'owner'", "member boot reason approve events record"): {"member", "boot", "approve", "events", "record"}}
 KEYS = {
-    ("coordinator.py", "tell", "'OPENED_BUT_NOT_YET_WRITTEN'", "cause"): [STATE], ("coordinator.py", "say", "'coordinator'", "phase open run member reason **more"): [STATE], ("self_open.py", "tell", "says", "**self.cause if result != 'FINE' else {} **{'command': command(self.c.doc)} if to_end(self.c.doc) else {}"): [STATE, STATE | MORE],
+    ("coordinator.py", "tell", "'OPENED_BUT_NOT_YET_WRITTEN'", "cause"): [STATE], ("coordinator.py", "say", "'coordinator'", "phase open run member reason **more"): [STATE], ("self_open.py", "tell", "says", "**{'broke': broke['reason'], 'at': broke['member'], **({'then': NOT_READY % {'who': broke['member']}} if broke['reason'] == 'NATIVE_CHILD_NOT_READY' and broke['member'] in ROUTE else {})} if broke else {} **self.cause if result != 'FINE' else {} **{'command': command(self.c.doc)} if to_end(self.c.doc) else {}"): [STATE, STATE | MORE],
     ("coordinator_rearm.py", "tell", "c.why_shut['reason'] if str(exc) == SILENCE else 'STAYS_SHUT_' + c.why_shut['reason']", "**cause(exc) **{'command': end_command(c.doc)} if str(exc) == FIRST else {}"): [STATE, STATE | MORE],
     ("scheduled_trigger.py", "tell", "'BACKUP_REFUSED_' + value['word']", "stage due **cause(exc)"): [STATE | {"stage", "due"}],
     ("log_reconcile.py", "say", "'owner'", "member boot reason files"): [{"member", "boot", "files"}],  # SEO settles a write that was cut off, before its start: never the last line of a start
@@ -166,6 +167,18 @@ class TheCause(act.Base):
         self.each(CONTROL, [("two services", act.more_lines(ev, "coordinator", *names), "COORDINATOR_NOT_OPEN")])
         self.assertEqual(self.told[0]["service"], '"legal,seo":NOT_OUR_WORDS')
         self.assertIsNone(self.close(CONTROL, act.more_lines(ev, "coordinator", *names, said("WAITS_FOR_AN_OWNER", cause="response deadline"), said("FOUND_OPEN"))))
+
+
+class WhatBroke(act.Base):
+    """Round 14 of the programs: a reopening that was not done says what broke, where, and what to do. An honest log with it is read, and still only its last word counts."""
+
+    def test_it_is_read_and_it_opens_nothing(self):
+        def said(word="STAYS_SHUT_REARM_NOT_DONE", **more):
+            return "ZBM_BACKUP " + json.dumps({**json.loads(coordinator(word).split(" ", 1)[1]), **more}, sort_keys=True)
+        ev, more = self.opened(CONTROL), {"broke": "NATIVE_CHILD_NOT_READY", "at": "finance", "then": "repair reopen once"}
+        self.each(CONTROL, [(str(n), act.more_lines(ev, "coordinator", said(**dict(list(more.items())[:n]))), "COORDINATOR_NOT_OPEN") for n in (0, 2, 3)])
+        self.each(CONTROL, [("another word", act.more_lines(ev, "coordinator", said("FOUND_OPEN", **more)), "SUPERVISOR_LOG_LINE:coordinator"), ("no text", act.more_lines(ev, "coordinator", said(**{**more, "broke": 7})), "SUPERVISOR_LOG_LINE:coordinator")])
+        self.assertIsNone(self.close(CONTROL, act.more_lines(ev, "coordinator", said(**more), said("FOUND_OPEN"))))
 
 
 class RoundNine(act.Base):
@@ -855,13 +868,15 @@ class TheTroubles(act.Base):
         made = {ast.unparse(n.args[0]) for n in ast.walk(tree) if isinstance(n, ast.Call) and getattr(n.func, "id", None) == "add"}
         self.assertEqual(made, {"'SHUT:%s:all' % t['word']", "'SHUT:%s:%s' % (t['word'], t['member'] or 'all')", "'NOT_SETTLED:' + w['word']", "'NOT_HEARD'", "'NO_BACKUP:%d:%s' % (due, what)", "key", "'OPENED_BY_ITSELF:%d' % o['day']", "'STORAGE:' + m", "'START:' + m", "'BLOCKED'", "'DOWN:' + w['member']"})
         notices = next(ast.literal_eval(n.value) for n in ast.walk(tree) if isinstance(n, ast.Assign) and ast.unparse(n.targets[0]) == "NOTICES")
-        self.assertEqual(set(notices), {"START_AT_RISK", "STORAGE_HALF", "STORAGE_URGENT", "STORAGE_NOT_MEASURED", "APPLICATION_SAYS_ITS_STORE_IS_DAMAGED", "APPLICATION_DOES_NOT_ANSWER", "WOULD_NOT_START_AGAIN", "NEW_MONEY_IS_HELD"})
+        self.assertEqual(set(notices), {"START_AT_RISK", "STORAGE_HALF", "STORAGE_URGENT", "STORAGE_NOT_MEASURED", "APPLICATION_SAYS_ITS_STORE_IS_DAMAGED", "APPLICATION_DOES_NOT_ANSWER", "WOULD_NOT_START_AGAIN", "NEW_MONEY_IS_HELD",
+                                        "NEW_MONEY_IS_HELD_BOOKS_AND_STRIPE_DISAGREE", "BOOKS_AND_STRIPE_DIFFER", "NOBODY_COMPARES_BOOKS_AND_STRIPE", "THE_WATCH_AFTER_THE_RECOVERY_IS_OVER"})
         t = "THE_OBSERVER_TOLD_A_TROUBLE:"
         heads = {"OPENED_BY_ITSELF"}
         for key, word in (
                 ("APPLICATION_SAYS_ITS_STORE_IS_DAMAGED:ledger", "DAMAGED"), ("APPLICATION_DOES_NOT_ANSWER:seo", "NO_ANSWER"), ("STORAGE_NOT_MEASURED:legal", "STORAGE"), ("STORAGE:finance", "STORAGE"), ("STORAGE:coordinator", "STORAGE"), ("STORAGE:observer", "STORAGE"), ("START:ledger", "START_AT_RISK"),
                 ("SHUT:OWNER_WAS_NOT_LEFT_IN_ORDER:legal", "LOCKED"), ("SHUT:GOOD_LOCATOR_NOT_KNOWN:all", "LOCATOR"), ("NOT_SETTLED:WAITS_FOR_AN_OWNER", "NOT_SETTLED"), ("NOT_HEARD", "NOT_HEARD"), ("BLOCKED", "NO_BACKUP_POSSIBLE"), ("DOWN:legal,seo", "LOCKED"),
                 ("NO_BACKUP:1798542000:MISSING", "MISSING_TRIGGER"), ("NO_BACKUP:1798542000:OVERDUE", "OVERDUE"), ("NO_BACKUP:1798542000:FAILED", "BACKUP_FAILED"), ("ARCHIVE_FULL:legal", "ARCHIVE_FULL"), ("RECOVERY_LOCKED", "LOCKED"), ("WOULD_NOT_START_AGAIN:legal", "WOULD_NOT_START_AGAIN"), ("NEW_MONEY_IS_HELD:finance", "NEW_MONEY_IS_HELD"),
+                ("NEW_MONEY_IS_HELD_BOOKS_AND_STRIPE_DISAGREE:finance", "NEW_MONEY_IS_HELD"), ("BOOKS_AND_STRIPE_DIFFER:finance", "BOOKS_AND_STRIPE_DIFFER"), ("NOBODY_COMPARES_BOOKS_AND_STRIPE:finance", "NOBODY_COMPARES"), ("THE_WATCH_AFTER_THE_RECOVERY_IS_OVER:finance", "RECOVERY_IS_OVER"),
                 ("A_WORD_OF_TOMORROW:legal", "UNKNOWN"), ("A_WORD_OF_TOMORROW:MISSING", "UNKNOWN"), ("A_WORD_OF_TOMORROW:observer", "UNKNOWN"), ("", "UNKNOWN"), (7, "UNKNOWN"), ("test-0001", "UNKNOWN")):
             begins, ends, mail = {"event": key, "level": None, "reason": "TROUBLE"}, {"event": key, "reason": "OVER"}, {"event": key, "primary": "ACCEPTED", "reason": "ALERT"}
             other = {"event": "ANOTHER:legal", "reason": "OVER"}
@@ -884,7 +899,7 @@ class TheMails(unittest.TestCase):
     def test_every_subject_is_in_the_checklist(self):
         tree = ast.parse((COLD / "schedule_state.py").read_text())
         subjects = {x.value for n in ast.walk(tree) if isinstance(n, ast.Call) and getattr(n.func, "id", None) == "add" for x in ast.walk(n.args[2]) if isinstance(x, ast.Constant) and x.value.isupper()}
-        by_hand = {"TEST", "LOCKED", "LOCATOR", "STORAGE", "STORAGE_HALF", "URGENT STORAGE", "DAMAGED", "NO_ANSWER", "START AT RISK", "NO_BACKUP_POSSIBLE", "NOT_SETTLED", "NOT_HEARD", "FAILED", "OVERDUE", "MISSING", "BACKUP_FAILED", "MISSING_TRIGGER", "ARCHIVE_FULL", "OPENED_BY_ITSELF", "WOULD NOT START AGAIN", "NEW MONEY IS HELD"}  # FAILED, MISSING and STORAGE_HALF: words it compares with
+        by_hand = {"TEST", "LOCKED", "LOCATOR", "STORAGE", "STORAGE_HALF", "URGENT STORAGE", "DAMAGED", "NO_ANSWER", "START AT RISK", "NO_BACKUP_POSSIBLE", "NOT_SETTLED", "NOT_HEARD", "FAILED", "OVERDUE", "MISSING", "BACKUP_FAILED", "MISSING_TRIGGER", "ARCHIVE_FULL", "OPENED_BY_ITSELF", "WOULD NOT START AGAIN", "NEW MONEY IS HELD", "BOOKS AND STRIPE DIFFER", "NOBODY COMPARES", "RECOVERY IS OVER"}  # FAILED, MISSING and STORAGE_HALF: words it compares with
         self.assertEqual(subjects, by_hand)
         text = (ROOT / "docs/deploy/gate5-sitting-checklist.md").read_text()
         part = text[text.index("- **Which mails come in a normal sitting**"):]

@@ -1,7 +1,11 @@
 """After a recovery (ADR 0062): Finance's door and its hold, what an open service may be asked, the new comparison, Andre's yes, and the daily reminder."""
+import contextlib
+import errno
 import http.client
 import http.server
+import io
 import json
+import os
 import re
 import tempfile
 import threading
@@ -56,6 +60,26 @@ class Door(unittest.TestCase):
         (self.root / money_hold.NAME).symlink_to(self.root / "nowhere")
         self.assertTrue(money_hold.refuses(self.root)("POST", "/fin/v1/invoices"))
 
+    def test_a_disk_that_gives_an_error_holds(self):
+        """R41-BLA-2: only a clear no is a no."""
+        for error in (errno.EIO, errno.EACCES, errno.ESTALE, errno.ELOOP):
+            with patch.object(os, "lstat", side_effect=OSError(error, "x")):
+                self.assertTrue(money_hold.refuses(self.root)("POST", "/fin/v1/invoices"))
+                self.assertTrue(money_hold.waits(self.root))
+                with self.assertRaises(OSError):
+                    money_hold.held(self.root)
+        self.assertFalse(money_hold.waits(self.root))
+        self.assertTrue(money_hold.refuses(self.root / "not_mounted")("POST", "/fin/v1/invoices"))  # nobody can say what was on it
+
+    def test_no_program_asks_in_the_way_that_takes_an_error_for_a_no(self):
+        """os.path.exists, lexists, isfile and isdir say no to every error. Path.exists raises on the Python of the images; on one that does not, this is red."""
+        for p in _runtime_path.RUNTIME.parent.rglob("*.py"):
+            self.assertIsNone(re.search(r"os[.]path[.](l?exists|isfile|isdir|islink)[(]", p.read_text()), p.name)
+        with patch.object(os, "stat", side_effect=OSError(errno.EIO, "x")):
+            for ask_it in (Path.exists, Path.is_file, Path.is_dir):
+                with self.assertRaises(OSError):
+                    ask_it(self.root)
+
     def test_the_real_front_asks_before_it_passes_anything_on(self):
         seen = []
 
@@ -85,7 +109,9 @@ class Door(unittest.TestCase):
             money_hold.begin(self.root, SHA)
             self.assertEqual((post("/fin/v1/invoices"), post("/fin/v1/stripe/events")), ((503, money_hold.SENTENCE), (200, b"{}")))
             money_hold.end(self.root, SHA)
-            self.assertEqual((post("/fin/v1/invoices")[0], seen, front.active), (200, ["/fin/v1/stripe/events", "/fin/v1/invoices"], 0))
+            self.assertEqual((post("/fin/v1/invoices")[0], seen), (200, ["/fin/v1/stripe/events", "/fin/v1/invoices"]))
+            front.close()  # it counts a request until its answer is out, and ends when none is left: the caller may have his answer a moment before
+            self.assertEqual(front.active, 0)
         finally:
             front.stop()
             native.shutdown()
@@ -173,10 +199,12 @@ class Yes(unittest.TestCase):
 
     def setUp(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.ways = []
         self.said, self.missing, self.disagree, self.asked, self.readings = [], [], [], [], []
         (root / "recovery-selection.json").write_bytes(canonical({"scope": {"account": "acct_x", "mode": "TEST", "accepted": "none"}}))
         (root / "recovery-service-result.json").write_bytes(b"{}")
-        self.c = NS(root=root, stripe_key="k", front=NS(opened=True), control_lock=threading.RLock(), doc={"boots": {"finance": "b"}}, clients={"finance": NS(call=lambda p, b: self.said.append(b) or {"held": False})})
+        self.holds = False  # what Finance says
+        self.c = NS(root=root, stripe_key="k", front=NS(opened=True), control_lock=threading.RLock(), doc={"boots": {"finance": "b"}}, clients={"finance": NS(call=lambda p, b: {"new_money_held": self.holds} if p == "/status" else self.said.append(b) or {"held": False})})
         self.me = NS(call=lambda p, b: json.loads(canonical(after_recovery.control(self.c, p, b))))
         recovery_controller.keep_report(root, {**self.report(), "business": {"to_look_at": [1]}})
 
@@ -190,7 +218,7 @@ class Yes(unittest.TestCase):
         self.enterContext(patch("provider_recovery.transport_from_key", lambda *_: None))
 
     def report(self, until="day 1"):
-        return {"account": "acct_x", "mode": "TEST", "books_until": until, "missing": self.missing, "disagree": self.disagree, "long": "x\"" * 22000}
+        return {"account": "acct_x", "mode": "TEST", "books_until": until, "missing": self.missing, "disagree": self.disagree, "on_its_way": self.ways, "long": "x\"" * 22000}
 
     def check(self):
         return ask(self.me, ["check"], sleep=lambda _: time.sleep(.001))
@@ -208,8 +236,128 @@ class Yes(unittest.TestCase):
         self.assertEqual([ask(self.me, ["yes", got["yes_to"]]) for _ in range(2)], [{"held": False}] * 2)  # its answer may be lost
         self.assertEqual(self.said, [{"member": "finance", "boot": "b", "action": "money-yes", "report_sha256": got["yes_to"]}])
         self.assertEqual((after_recovery.notices(self.c), ask(self.me, ["report"])["held"]), ([], False))
+        self.assertEqual(self.check()["next"], "new money is not held. nothing is to be done")
         with self.assertRaisesRegex(Refused, "not held here"):
-            self.check()
+            ask(self.me, ["yes", OTHER])
+
+    def test_finance_is_asked_each_time(self):
+        """R41-REV-3: a volume of Finance from before the yes is put back, and it holds again."""
+        yes = self.check()["yes_to"]
+        ask(self.me, ["yes", yes])
+        self.holds = True
+        self.c.check = None
+        self.assertEqual([(n["word"], n["what"]) for n in after_recovery.notices(self.c, {"finance": {"new_money_held": True}})], [("NEW_MONEY_IS_HELD", yes)])
+        self.assertTrue(ask(self.me, ["report"])["held"])
+        with self.assertRaisesRegex(Refused, "latest recovery check"):
+            ask(self.me, ["yes", yes])
+        self.check()
+        self.assertEqual((ask(self.me, ["yes", yes]), len(self.said)), ({"held": False}, 2))
+
+    def test_no_yes_while_a_comparison_is_under_way(self):
+        """R41-SPL-2: the yes names the check that is the latest when Finance hears it."""
+        yes = self.check()["yes_to"]
+        go, real = threading.Event(), recovery_controller.judged
+        with patch.object(recovery_controller, "judged", lambda *a: go.wait(20) and real(*a)):
+            after_recovery.control(self.c, "/submit", {"kind": "recovery_check"})
+            with self.assertRaisesRegex(Refused, "under way"):
+                ask(self.me, ["yes", yes])
+            self.missing = [{"id": "x", "cents": 1}]
+            go.set()
+            self.c.check_worker.join()
+        with self.assertRaises(Refused):
+            ask(self.me, ["yes", yes])
+        self.missing = []
+        yes, begun = self.check()["yes_to"], []
+
+        def slow(p, b):
+            """While Finance has the order nobody begins a comparison."""
+            t = threading.Thread(target=lambda: begun.append(after_recovery.control(self.c, "/submit", {"kind": "recovery_check"})), daemon=True)
+            t.start()
+            time.sleep(.2)
+            self.assertEqual((begun, t.is_alive()), ([], True))
+            return {"held": False}
+        self.c.clients["finance"].call = lambda p, b: slow(p, b) if p == "/submit" else {"new_money_held": False}
+        self.assertEqual(ask(self.me, ["yes", yes]), {"held": False})
+
+    def test_the_books_hold_more_than_stripe(self):
+        """R41-CF-1: every text comes from what the comparison says."""
+        self.disagree = [{"cents": 0, "booked_cents": 5}]
+        got = self.check()
+        self.assertIn("THE BOOKS AND STRIPE DISAGREE", got["next"])
+        self.assertNotIn("yes", got["next"])
+        self.assertEqual([(n["word"], n["what"], n["used"]) for n in after_recovery.notices(self.c)], [("NEW_MONEY_IS_HELD_BOOKS_AND_STRIPE_DISAGREE", None, 1)])
+        self.missing = [{"id": "x", "cents": 1}]
+        self.assertIn("DISAGREE", self.check()["next"])
+        self.missing = []
+        (self.c.root / "recovery-selection.json").write_bytes(canonical({"scope": {"account": "acct_x", "mode": "TEST", "accepted": recovery_books.digest(self.disagree)}}))
+        self.assertEqual((self.check()["next"], after_recovery.notices(self.c)[0]["word"]), ("recovery check, then recovery yes " + got["yes_to"], "NEW_MONEY_IS_HELD"))
+
+    def test_a_comparison_that_was_refused(self):
+        """R41-CF-6: it does not end as a good one, and what is printed says that it is older."""
+        out = io.StringIO()
+
+        def command(*words):
+            with patch("owner_wire.Client", lambda *_: self.me), contextlib.redirect_stdout(out), patch("recovery_operator.time.sleep"):
+                return admin_entrypoint.main({"BACKUP_LAUNCH_ENABLED": "1", "BACKUP_COORD_TOKEN": "c" * 64}, ["recovery", *words])
+        self.assertEqual(command("check"), 0)
+        self.missing = None
+        self.assertEqual(command("check"), 3)
+        said = json.loads(out.getvalue()[out.getvalue().rindex("\n{"):])
+        self.assertTrue(said["next"].startswith("the last comparison was refused: the lists of Stripe do not add up"), said["next"])
+        self.assertEqual(command("report"), 0)
+
+    def test_the_days_after_the_yes(self):
+        """R41-NEM-3: once a day, twice before it is told, until no event can come any more."""
+        now = int(time.time())
+        ask(self.me, ["yes", self.check()["yes_to"]])
+
+        def look(at):
+            before = len(self.readings)
+            after_recovery.watch(self.c, at)
+            self.c.check_worker.join()
+            return len(self.readings) - before, [(n["word"], n["used"]) for n in after_recovery.notices(self.c, {}, at)]
+        day = after_recovery.DAY
+        self.assertEqual(look(now + day - 60), (0, []))
+        self.assertEqual(look(now + day + 60), (1, []))
+        self.assertEqual(look(now + day + 120), (0, []))
+        self.missing = [{"id": "late", "cents": 1}]
+        two = now + 2 * day + 120
+        self.assertEqual((look(two), look(two + 60)), ((1, []), (0, [])))
+        self.missing = [{"id": "another", "cents": 1}]  # that one had just happened, and is there now
+        self.assertEqual(look(two + 901), (1, []))
+        self.disagree = [{"cents": 5}]
+        three = two + 901 + day
+        self.assertEqual((look(three), look(three + 901)), ((1, []), (1, [("BOOKS_AND_STRIPE_DIFFER", 2)])))
+        self.assertEqual(look(three + 5000), (0, [("BOOKS_AND_STRIPE_DIFFER", 2)]))  # told every day
+        self.missing, self.disagree = [], []
+        self.check()  # a person has put it right
+        self.assertEqual(look(three + 5060)[1], [])
+        # it cannot compare: tried again after an hour
+        self.missing, four = None, three + 2 * day
+        self.assertEqual((look(four)[0], look(four + 60)[0], look(four + 3700)[0]), (1, 0, 1))
+        self.missing = []
+        self.c.front.opened = False
+        self.assertEqual(look(four + 8000)[0], 0)
+        self.c.front.opened = True
+        self.c.stripe_key = None
+        self.assertEqual(look(now + 30 * day), (0, [("NOBODY_COMPARES_BOOKS_AND_STRIPE", 2)]))
+        self.c.stripe_key = "k"
+        self.ways = [{"id": "po"}]
+        self.assertEqual(look(now + 30 * day)[0], 1)
+        self.assertEqual(look(now + 32 * day), (1, []))  # something is still on its way
+        self.ways = []
+        self.assertEqual(look(now + 34 * day), (1, [("THE_WATCH_AFTER_THE_RECOVERY_IS_OVER", 0)]))
+        self.assertEqual(look(now + 36 * day), (0, [("THE_WATCH_AFTER_THE_RECOVERY_IS_OVER", 0)]))
+        self.c.stripe_key = None
+        self.assertEqual(look(now + 37 * day), (0, []))
+        self.assertEqual(len(self.said), 1)  # Finance was asked for nothing
+
+    def test_the_mails_after_the_yes(self):
+        for word, wants in (("NEW_MONEY_IS_HELD_BOOKS_AND_STRIPE_DISAGREE", "3 lines. No yes is possible"), ("BOOKS_AND_STRIPE_DIFFER", "differ in 3 things"), ("NOBODY_COMPARES_BOOKS_AND_STRIPE", "for 3 more days"), ("THE_WATCH_AFTER_THE_RECOVERY_IS_OVER", "take BACKUP_RECOVERY_STRIPE_KEY away")):
+            told, n = [], {"word": word, "member": "finance", "what": None, "used": 3, "limit": 0}
+            schedule_state.notices([n])
+            schedule_state.Schedule.notice(lambda key, epoch, error, *lines, **k: told.extend(lines), "x", {**n, "since": 1})
+            self.assertIn(wants, " ".join(told))
 
     def test_no_yes_without_a_good_and_fresh_check(self):
         line = {"cents": 1}

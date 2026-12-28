@@ -1,6 +1,10 @@
 """R40-BLA-1. The Ledger goes away in the middle of ONE write of Finance, Legal or Compliance, or SEO is killed in one: the application works on, but it would never start again, and a nightly backup, a release and a
 reopening all start it again. It is asked while all are open, nobody is shut for it, a person hears which list is to be approved, and one deployment with its name heals it. With the real applications."""
+import contextlib
+import http.client
+import http.server
 import json
+import shutil
 import tempfile
 import threading
 import time
@@ -10,8 +14,12 @@ from types import SimpleNamespace as NS
 from unittest.mock import patch
 
 import _runtime_path  # noqa: F401
+import cold_shutdown
 import condition
+import coordinator_repair
 import log_reconcile
+import owner
+import owner_rearm
 import owner_wire
 import real_business
 import repair_cli
@@ -81,7 +89,12 @@ class TheQuestion(unittest.TestCase):
         def req(path, headers, seconds):
             status, raw = r.route(member, "GET", path, headers)
             return status, json.loads(raw)
-        return NS(member=member, boot="b", headers=lambda: dict(head), env={{"finance": "FIN", "legal": "LEGAL", "compliance": "COMPLIANCE"}[member] + "_ANDRE_APPROVAL_TOKEN": t["andre"]}, req=req, would_void=None)
+
+        def ledger_answers(seconds):
+            with contextlib.suppress(OSError, http.client.HTTPException):
+                return r.route("ledger", "GET", "/ledger/entries", {"Authorization": "Bearer " + "l" * 40})[0] == 200
+            return False
+        return NS(member=member, boot="b", ledger_answers=ledger_answers, headers=lambda: dict(head), env={{"finance": "FIN", "legal": "LEGAL", "compliance": "COMPLIANCE"}[member] + "_ANDRE_APPROVAL_TOKEN": t["andre"]}, req=req, would_void=None)
 
     def test_it_says_what_happens(self):
         met = {}
@@ -211,6 +224,26 @@ class OnlyThisList(unittest.TestCase):
                 self.assertEqual(len(voided), 1)
                 self.assertIsNone(log_reconcile.plan(o, 9))
 
+    def test_a_list_longer_than_one_write_says_ask_first(self):
+        """The volume may be older than the Ledger, and then real work is on the list. Its name says so, in the log and in the mail, and the name without it approves nothing."""
+        lines, sent = [], []
+        o = NS(member="finance", boot="b", headers=dict, env={}, would_void=None, launch=lambda *a, **k: None, stop_for_good=lambda: None,
+               req=lambda *a: (200, {"fatal": [], "epoch": "e", "head_sha256": "h", "voidable": {"lines": lines, "event_ids": ["a", "b"]}}))
+        for some, first in (([], ""), (["1"], ""), (["1", "2"], "ask-first-"), (["1", "2", "3"], "ask-first-")):
+            lines[:] = some
+            name = log_reconcile.plan(o, 1)[0]
+            self.assertRegex(name, "^" + first + "[0-9a-f]{16}$")
+        o.reconcile = name.removeprefix("ask-first-")
+        with patch.object(log_reconcile, "say", lambda *a, **k: None), self.assertRaisesRegex(Refused, log_reconcile.WAITS):
+            log_reconcile.settle(o, lambda *a: sent.append(a))
+        self.assertEqual(sent, [])
+        for what, wants, never in ((name, "BEFORE anything is approved or deployed", "in Railway"), (o.reconcile, "set FIN_RECONCILE_MODE to " + o.reconcile + " in Railway", "BEFORE anything")):
+            told, notice = [], {"word": "WOULD_NOT_START_AGAIN", "member": "finance", "what": what, "used": 2, "limit": 0}
+            schedule_state.notices([notice])
+            schedule_state.Schedule.notice(lambda key, epoch, error, *lines, told=told, **k: told.extend(lines), "x", {**notice, "since": 1})
+            self.assertIn(wants, told[-1])
+            self.assertNotIn(never, told[-1])
+
     def test_it_changes_between_the_look_and_the_deed(self):
         lists = [["a"], ["a", "b"]]
         said, sent = [], []
@@ -230,6 +263,189 @@ class OnlyThisList(unittest.TestCase):
         with patch.object(log_reconcile, "say", lambda *a, **k: None):
             log_reconcile.settle(o, lambda *a: sent.append(a) or (409, {}))
         self.assertEqual((ended, len(sent)), ([1], 1))
+
+
+class TheLedgerHangs(unittest.TestCase):
+    """R41-BLA-3: the service would read the Ledger under its own lock and answer nobody meanwhile. So the Ledger is asked first, by the same way and with a short time."""
+
+    def test_the_service_is_not_asked_then(self):
+        asked = []
+        o = NS(member="finance", headers=dict, env={}, ledger_answers=lambda seconds: False, req=lambda *a: asked.append(a))
+        self.assertEqual((log_reconcile.starts_again(o)[0], asked), (log_reconcile.SILENT, []))
+
+    def test_the_real_question(self):
+        how = {}
+
+        class Relay(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+            def do_GET(self):
+                how["seen"] = (self.path, self.headers["Authorization"])
+                if how["way"] == "hangs":
+                    time.sleep(1.2)
+                    return
+                self.send_response(503 if how["way"] == "refuses" else 200)
+                self.send_header("Content-Length", "20")
+                self.end_headers()
+                for _ in range(20):
+                    with contextlib.suppress(OSError):
+                        self.wfile.write(b"x")
+                        self.wfile.flush()
+                    if how["way"] == "trickles":
+                        time.sleep(.1)
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Relay)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(lambda: (server.shutdown(), server.server_close()))
+        real_connection = http.client.HTTPConnection
+        with patch("owner.http.client.HTTPConnection", lambda host, port, timeout: real_connection(host, server.server_port if port == 27110 else 1, timeout=timeout)):
+            for way, says in (("answers", True), ("refuses", False), ("hangs", False), ("trickles", False)):
+                how["way"], began = way, time.monotonic()
+                self.assertEqual(owner.Owner.ledger_answers(NS(env={"LEDGER_SERVICE_TOKEN": "t"}), .5), says, way)
+                self.assertLess(time.monotonic() - began, 1.1)
+        self.assertEqual(how["seen"], ("/ledger/entries", "Bearer t"))
+
+
+class ANoAnswerIsNoGoodOne(unittest.TestCase):
+    """R41-CF-2: what a person reads before a deployment."""
+
+    def test_the_words(self):
+        said, boots = {m: None for m in log_reconcile.ROUTE}, dict.fromkeys(owner_wire.MEMBERS, "b1")
+
+        def client(m):
+            def call(path, body):
+                word_, approve = said.get(m) or (None, None)
+                return {"boot": boots[m], "size": {"bytes": [1, 100]}, "again": word_ and {"word": word(Refused(word_)), "approve": approve, "events": 1}}
+            return NS(call=call)
+        c = NS(root=None, rows={}, clients={m: client(m) for m in owner_wire.MEMBERS}, doc={"run": "r", "phase": "OPEN"}, next_due=None)
+
+        def reads():
+            with patch.object(coordinator_repair, "says", lambda c: None):
+                return coordinator_repair.inspect(c)["would_not_start_again"]
+        self.assertEqual({m: (v["says"], v["last_answer"]) for m, v in reads().items()}, {m: ("NOBODY_HAS_ASKED_YET", None) for m in log_reconcile.ROUTE})
+        with patch.object(condition, "own", lambda root: {"x": [1, 100]}):
+            c.condition = look = condition.Condition(c)
+            now = 1798480000
+
+            def asked(at):
+                look.measure(at)
+                return [n["what"] for n in look.notices({m: {"boot": b} for m, b in boots.items()}, at)]
+            said["legal"], said["compliance"] = (log_reconcile.AGAIN, "a" * 16), (log_reconcile.SILENT, None)
+            self.assertEqual(asked(now), ["a" * 16])
+            first = "2026-12-28 17:46 UTC"
+            self.assertEqual(reads(), {"finance": {"says": "WOULD_START_AGAIN", "last_answer": first}, "legal": {"says": "WOULD_NOT_START_AGAIN", "last_answer": first, "approve": "a" * 16}, "compliance": {"says": "COULD_NOT_BE_ASKED", "last_answer": None}})
+            # the Ledger is away: what was known stands, with the time of the answer
+            said.update(dict.fromkeys(said, (log_reconcile.SILENT, None)))
+            self.assertEqual(asked(now + 3601), ["a" * 16])
+            self.assertEqual({m: (v["says"], v["last_answer"]) for m, v in reads().items()}, {"finance": ("COULD_NOT_BE_ASKED", first), "legal": ("WOULD_NOT_START_AGAIN", first), "compliance": ("COULD_NOT_BE_ASKED", None)})
+            said.update(dict.fromkeys(said))
+            self.assertEqual(asked(now + 3601 + 300), ["a" * 16])
+            self.assertEqual(asked(now + 3601 + 700), [])  # asked again soon, and a real answer ends it
+            self.assertEqual({v["says"] for v in reads().values()}, {"WOULD_START_AGAIN"})
+            said["legal"] = (log_reconcile.FATAL, None)
+            self.assertEqual(asked(now + 9000), [None])
+            boots["legal"], said["legal"] = "b2", None  # it was put right and started again
+            self.assertEqual((asked(now + 9010), reads()["legal"]["says"]), ([], "NOBODY_HAS_ASKED_YET"))
+            asked(now + 9020)
+            self.assertEqual(reads()["legal"]["says"], "WOULD_START_AGAIN")
+
+
+class EachRule(unittest.TestCase):
+    """R41-CF-5: a rule that can be taken away without a red test is none."""
+
+    def test_a_ledger_that_is_older_than_the_service(self):
+        """An older volume of the Ledger comes back under a service that works. No voiding heals that, and it is never said to start again."""
+        for member in log_reconcile.ROUTE:
+            with self.subTest(member), tempfile.TemporaryDirectory() as base:
+                r = real_business.Business(base)
+                self.addCleanup(r.end)
+                r.everybody()
+                r.begin()
+                r.pays()
+                r.end("ledger", clean=True)
+                shutil.copytree(r.stores["ledger"], Path(base) / "older")
+                r.start("ledger")
+                self.assertEqual(getattr(Writes(r), member)()(), 200)
+                o = TheQuestion.supervisor(self, r, member)
+                self.assertIsNone(log_reconcile.starts_again(o, 9))
+                r.end("ledger", clean=True)
+                shutil.rmtree(r.stores["ledger"])
+                shutil.copytree(Path(base) / "older", r.stores["ledger"])
+                r.start("ledger")
+                self.assertEqual(log_reconcile.starts_again(o, 9), (log_reconcile.FATAL, None, 0))
+                r.end(member, clean=True)
+                with self.assertRaisesRegex(real_business.No, "refusing to start"):
+                    r.start(member)
+
+    def test_a_voiding_that_leaves_something(self):
+        for code, left, good in ((200, [], True), (200, ["x"], False), (500, [], False), (200, None, False)):
+            o = NS(member="legal", boot="b", headers=dict, env={}, would_void=None, launch=lambda *a, **k: None, stop_for_good=lambda: None,
+                   req=lambda *a: (200, {"fatal": [], "epoch": "e", "head_sha256": "h", "voidable": {"lines": [], "event_ids": ["a"]}}))
+            o.reconcile = log_reconcile.plan(o, 1)[0]
+            with patch.object(log_reconcile, "say", lambda *a, **k: None):
+                if good:
+                    log_reconcile.settle(o, lambda *a: (code, {"remaining_problems": left}))
+                else:
+                    with self.assertRaisesRegex(Refused, log_reconcile.UNREAD):
+                        log_reconcile.settle(o, lambda *a: (code, {"remaining_problems": left}))
+
+    def test_seo_that_is_not_whole_after_it_settled(self):
+        for code, whole, valid, good in ((200, True, True, True), (200, False, True, False), (200, True, False, False), (503, True, True, False)):
+            with self.subTest(code=code, whole=whole, valid=valid), tempfile.TemporaryDirectory() as base:
+                source, ended = Path(base) / "seo", []
+                source.mkdir()
+                (source / "pending.line").write_text("x")
+                o = NS(member="seo", boot="b", source=source, root=Path(base), headers=dict, launch=lambda *a, **k: None, stop_for_good=lambda ended=ended: ended.append(1), req=lambda *a, code=code, whole=whole, valid=valid: (code, {"integrity": {"ok": whole}, "ledger_valid": valid}))
+                with patch.object(log_reconcile, "say", lambda *a, **k: None), contextlib.ExitStack() as stack:
+                    if not good:
+                        stack.enter_context(self.assertRaisesRegex(Refused, log_reconcile.SILENT))
+                    log_reconcile.take_in(o)
+                self.assertEqual((ended, (source / "pending.line").exists()), ([1] if good else [], not good))
+
+    def test_an_outage_of_the_ledger_does_not_stop_a_reopening(self):
+        """The Ledger may be the one that this reopening brings back."""
+        o = NS(phase="OPEN", child=NS(), member="legal", boot="b", headers=dict, application=NS(works=lambda s: False), source=None, guard=1)
+        with patch.object(owner_rearm, "first"), patch.object(owner_rearm, "require_quiescent"), patch("cold_capture.entries", lambda source: ["store"]):
+            for says, good in ((None, True), ((log_reconcile.SILENT, None, 0), True), ((log_reconcile.AGAIN, "a", 1), False), ((log_reconcile.FATAL, None, 0), False)):
+                with patch.object(log_reconcile, "starts_again", lambda o, says=says: says):
+                    if good:
+                        self.assertEqual(owner_rearm.check(o, {}), {"member": "legal", "boot": "b", "ready": True})
+                    else:
+                        with self.assertRaisesRegex(Refused, says[0]):
+                            owner_rearm.check(o, {})
+
+    def test_an_audit_that_is_done_at_this_very_moment(self):
+        """It stays done, and is not counted as cut off."""
+        done = NS(lock=threading.RLock(), running_audits={"a", "b"}, audits={"a": {"status": "completed"}, "b": {"status": "running"}}, mark_interrupted_audits=lambda: None, close=lambda: None)
+        self.assertEqual((cold_shutdown.cut_off(done), done.running_audits), ((1, 2), set()))
+
+    def test_a_request_that_is_no_audit_never_ends_as_clean(self):
+        class Service:
+            def __init__(self, audits):
+                self.lock, self.closed, self.running_audits, self.audits = threading.RLock(), False, set(audits), {a: {"status": "running"} for a in audits}
+
+            def mark_interrupted_audits(self):
+                pass
+
+            def close(self):
+                self.closed = True
+        for audits, requests, good in ((0, 0, True), (1, 1, True), (0, 1, False), (1, 2, False), (2, 2, True)):
+            with self.subTest(audits=audits, requests=requests):
+                go = threading.Event()
+                threads = [threading.Thread(target=go.wait, args=(20,), name="AnyIO worker thread", daemon=True) for _ in range(requests)]
+                for t in threads:
+                    t.start()
+                try:
+                    if good:
+                        said = cold_shutdown.finish(Service(range(audits)), cold_shutdown.Workers(), .3)
+                        self.assertEqual((said["audits_cut_off"], said["audits_left"], said["service_closed"]), (audits, requests, True))
+                    else:
+                        with self.assertRaisesRegex(RuntimeError, "native request worker remains"):
+                            cold_shutdown.finish(Service(range(audits)), cold_shutdown.Workers(), .3)
+                finally:
+                    go.set()
+                    for t in threads:
+                        t.join()
 
 
 class ANight(real.Books):

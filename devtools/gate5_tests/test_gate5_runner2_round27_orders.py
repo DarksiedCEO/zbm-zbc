@@ -74,6 +74,8 @@ SAYS = {
     ("(module)", "DOWN"): "LOCKED|wait until the work that is under way has ended; the next mail then names the command",
     ("(module)", "BLOCKED"): "NO_BACKUP_POSSIBLE|it names the reason and one command. The business is open, only the next backup cannot begin",
     ("(module)", "NO_BACKUP"): "BACKUP_FAILED|contact the coordinator of this project", ("(module)", "ARCHIVE_FULL"): "contact the coordinator of this project", ("(module)", "RECOVERY_LOCKED"): "LOCKED|contact the coordinator of this project",
+    ("(module)", "WOULD_NOT_START_AGAIN"): "let every service run as it runs|only as long as nobody starts one anew|the decision of the founder", ("(module)", "NEW_MONEY_IS_HELD"): "belongs to a recovery, not to a sitting. Contact the coordinator",
+    **{("(module)", k): "belongs to a recovery, not to a sitting. Contact the coordinator" for k in ("NEW_MONEY_IS_HELD_BOOKS_AND_STRIPE_DISAGREE", "BOOKS_AND_STRIPE_DIFFER", "NOBODY_COMPARES_BOOKS_AND_STRIPE", "THE_WATCH_AFTER_THE_RECOVERY_IS_OVER")},
     ("(module)", "coordinator"): "nothing can be written there: no backup, and no reopening",
     ("line_times", "why"): "it is a time without a zone|it is no time that can be read|other lines of this log have a time",
     ("nothing_by_hand", "the_step_was"): "only that the runner had not begun it|tell the coordinator", ("(module)", "initialised"): "do not give init again|Nothing is begun in it",
@@ -232,7 +234,7 @@ FIRST_WORD = re.compile(r"[^A-Za-z]*(?:(?:but|then|and|so|first|now|also) )*([A-
 # What a clause may order, and how many clauses do so in all sources. A count that changes: read the new clause ("change", "exchange" and "touch" are always "nothing").
 ACTIONS = """
     activate:2 add:5 adopt:1 apply:2 approve:5 begin:17 change:54 close:22 commit:12 confirm:1 connect:1 correct:14 create:2 delete:7 deploy:22 discard:6 enable:1 enter:1 exchange:3 freeze:2 init:2
-    install:2 launch:2 merge:2 move:3 open:31 press:23 publish:1 put:18 redeploy:10 remove:2 replace:1 restart:1 restore:1 reuse:1 revert:1 run:4 set:4 squash:1 stage:16 start:2 stop:13 take:22 touch:2
+    install:2 launch:2 let:1 merge:2 move:3 open:31 press:23 publish:1 put:18 redeploy:10 remove:2 replace:1 restart:1 restore:1 reuse:1 revert:1 run:4 set:4 squash:1 stage:16 start:2 stop:13 take:22 touch:2
     turn:1 type:11 unlock:2 use:2 write:6
 """
 # Every other first word of a clause: no order that changes anything on Railway, on this Mac or in the record.

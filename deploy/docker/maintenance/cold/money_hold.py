@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 import re
 
-from leftover import sync
+from leftover import sync, there
 from metadata_retirement import read, save
 
 NAME, ENDED = 'money-hold.json', 'money-hold-ended.json'
@@ -21,7 +21,7 @@ BOOKS_WHAT_HAPPENED = re.compile('/fin/v1/(' + '|'.join((
 
 def held(control):
     path = Path(control) / NAME
-    return json.loads(read(path)) if path.exists() or path.is_symlink() else None
+    return json.loads(read(path)) if there(path) else None
 
 
 def begin(control, report):
@@ -33,17 +33,23 @@ def end(control, report):
     """Andre's yes to exactly this report. Kept beside, never deleted. The same yes again hears the same."""
     control = Path(control)
     if held(control) is None:
-        return (control / ENDED).exists() and json.loads(read(control / ENDED)) == {'yes_to_report': report}
+        return there(control / ENDED) and json.loads(read(control / ENDED)) == {'yes_to_report': report}
     save(control / ENDED, {'yes_to_report': report})
     os.unlink(control / NAME)
     sync(control)
     return True
 
 
+def waits(control):
+    """Is there a hold, or does the volume not say so? Then it counts as one."""
+    try:
+        return there(os.path.join(control, NAME)) or not there(control)
+    except OSError:
+        return True
+
+
 def refuses(control):
     """For the door: does this request wait for Andre? An unreadable hold holds."""
-    path = os.path.join(control, NAME)
-
     def asked(method, target):
-        return os.path.lexists(path) and method != 'GET' and not BOOKS_WHAT_HAPPENED.fullmatch(target)
+        return method != 'GET' and not BOOKS_WHAT_HAPPENED.fullmatch(target) and waits(control)
     return asked
