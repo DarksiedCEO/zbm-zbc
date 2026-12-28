@@ -15,7 +15,8 @@ class GatewayTests(unittest.TestCase):
   i=Inbox();inv,e=fixture();i.install(inv,{'evt_test'})
   self.assertEqual(i.accept(e),503);self.assertEqual(i.accept(e),503);self.assertEqual(len(i.queue),1)
   eid,raw,sig=i.take(time.monotonic()+1);self.assertEqual(eid,'evt_test');self.assertEqual(sig,e['signature'])
-  i.done(eid);self.assertEqual(i.accept(e),200);self.assertEqual(i.queue,[])
+  i.done(eid);self.assertEqual(i.accept(e),503) # no yes before the opening: this try may still be thrown away
+  self.assertEqual(i.rows[eid]['state'],'DONE');self.assertEqual(i.queue,[])
   changed=dict(e,signature='new-signature');self.assertEqual(i.accept(changed),503);self.assertEqual(i.queue,[])
   v=json.loads(e['payload']);v['data']['object']['amount']=200
   with self.assertRaises(Exception):i.accept(dict(e,payload=canonical(v).decode()))
@@ -35,5 +36,5 @@ class GatewayTests(unittest.TestCase):
    self.assertEqual(call('/fin/v1/stripe/events',{}),503);self.assertEqual(len(inbox.queue),0)
    self.assertEqual(call('/fin/v1/stripe/events?other=1',headers),503);self.assertEqual(len(inbox.queue),0)
    self.assertEqual(call('/fin/v1/stripe/events',headers),503);self.assertEqual(len(inbox.queue),1)
-   inbox.take(time.monotonic()+1);inbox.done('evt_test');self.assertEqual(call('/fin/v1/stripe/events',headers),200)
+   inbox.take(time.monotonic()+1);inbox.done('evt_test');self.assertEqual(call('/fin/v1/stripe/events',headers),503);self.assertEqual(inbox.queue,[])
   finally:s.shutdown();s.server_close();t.join(2)

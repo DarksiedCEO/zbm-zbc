@@ -12,7 +12,8 @@ def idle(doc):
  """A control file of an owner that is open and has nothing under way: before a first backup, or after one that was finished and put away."""
  if doc.get('run')is None:return doc.get('operations')=={}
  done=[v for v in doc['operations'].values() if v.get('run')==doc['run'] and v.get('phase')=='DONE' and v.get('action')in IDLE]
- return len(done)==len(doc['operations']) and {v['action'] for v in done}==set(IDLE)
+ recovered=(doc.get('last_recovery')or{}).get('proof',{}).get('next_run')==doc['run'] # its start and check were put away with the run of the recovery
+ return len(done)==len(doc['operations']) and {v['action'] for v in done}==({'publish'} if recovered else set(IDLE))
 def value(o,source):return {'schema':'left-in-order-v1','member':o.member,'boot':o.journal.doc['boot'],'journal_sha256':digest(o.journal.doc),'source_sha256':source}
 def leave(o,seconds):
  """Raises if anything of the above is missing; then there is no note."""

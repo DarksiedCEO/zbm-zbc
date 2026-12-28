@@ -46,6 +46,7 @@ OTHERS = {
     "gate3_restic.py": "the plain copy that is sealed, into a new empty folder, and thrown away",
     "member_restore.py": "a restore into a fresh volume: every file once, into an empty folder",
     "remote_restore.py": "a restore into a fresh volume: every file once, into an empty folder",
+    "recovery_service.py": "moves the files of a try that broke off into a folder of their own",
     "repaired_retirement.py": "moves a whole folder of records into the archive of its backup",
 }
 
@@ -681,7 +682,7 @@ class AnOrderThatIsLost(told.Sitting):
         self.assertEqual((len(given), w.all_open(), bool(w.c.doc["last_success"])), (4, True, True))
 
     def shut(self, action="restart"):
-        """No order for this step ever comes: the step ends after a minute, and what the business is left in."""
+        """No order for this step ever comes: the step ends after five minutes, as with every silence, and what the business is left in."""
         w = self.begin(due_in=0)
         real = w.c.clients["finance"].call
 
@@ -694,7 +695,7 @@ class AnOrderThatIsLost(told.Sitting):
         with patch.object(coordinator, "time", QUICK):
             began = QUICK.monotonic()
             w.due()
-            self.assertTrue(60 < QUICK.monotonic() - began < 110)
+            self.assertTrue(300 < QUICK.monotonic() - began < 360)
         w.c.clients["finance"].call = real
         return w
 
@@ -1079,13 +1080,16 @@ class ARecoveryLosesAnAnswer(unittest.TestCase):
         done, stop = [], threading.Event()
         locator = {"x": 1}
         operation = "restore-" + hashlib.sha256(canonical({"member": "seo", "locator": locator})).hexdigest()
-        boot.__dict__.update(lock=threading.RLock(), member="seo", boot="b", owner=None, record=None, identity=None, worker=None, cfg={"backup_password": "p", "transport_credentials": {"key_id": "k", "key": "s"}}, restore=lambda *a: done.append(a) or stop.wait() or {})
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        for name in ("seo", "control"):
+            (root / name).mkdir()
+        boot.__dict__.update(lock=threading.RLock(), member="seo", root=root, boot="b", owner=None, record=None, turns=[], worker=None, cfg={"backup_password": "p", "transport_credentials": {"key_id": "k", "key": "s"}}, restore=lambda *a: done.append(a) or stop.wait() or {})
         with patch("packaged_restore.selection"):
-            client, body = self.lossy(boot.dispatch, {}), {"action": "recovery-restore", "member": "seo", "boot": "b", "operation": operation, "locator": locator}
+            client, body = self.lossy(boot.dispatch, {}), {"action": "recovery-restore", "member": "seo", "boot": "b", "operation": operation, "try": "7" * 32, "locator": locator}
             self.assertEqual(owner_wire.again(lambda: client.call("/submit", body))["state"], "PENDING")
             other = {"x": 2}
-            with self.assertRaisesRegex(Refused, "existing attempt"):
-                boot.dispatch("/submit", dict(body, locator=other, operation="restore-" + hashlib.sha256(canonical({"member": "seo", "locator": other})).hexdigest()))
+            with self.assertRaisesRegex(Refused, "still at work"):
+                boot.dispatch("/submit", dict(body, **{"try": "8" * 32}, locator=other, operation="restore-" + hashlib.sha256(canonical({"member": "seo", "locator": other})).hexdigest()))
         stop.set()
         boot.worker.join()
         self.assertEqual(len(done), 1)

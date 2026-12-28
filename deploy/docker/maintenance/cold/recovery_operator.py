@@ -22,8 +22,8 @@ def wait_result(client,request,*,clock=time.monotonic,sleep=time.sleep):
   except Refused as exc:
    if not lost(exc):raise
    sleep(2);continue
-  if type(value)is not dict or set(value)!={'state','request_sha256'} or value['request_sha256']!=digest:raise Refused('recovery response identity')
+  if type(value)is not dict or set(value)!={'state','request_sha256','why','tries','command'} or value['request_sha256']!=digest:raise Refused('recovery response identity')
   if value['state']=='OPEN':return value
-  if value['state']!='RUNNING':raise Refused('recovery closed or unresolved')
+  if value['state']not in ('RUNNING','CHECKS'):exc=Refused('recovery closed or unresolved');exc.status=value;raise exc # WAIT: nothing was opened, and the same request may be given again; REOPEN: everything is proved, and command opens the rest
   sleep(2)
  raise Refused('recovery operator deadline; persistent service remains authoritative')

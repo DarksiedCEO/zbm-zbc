@@ -7,12 +7,14 @@ from coordinator_repair import exclusive
 from capacity_policy import configured,fingerprint
 from backup_room import COPY
 import b2_adapter as b2
-from under_way import step,APPLICATION,ANSWER,SILENCE
+from under_way import step,APPLICATION,ANSWER,SILENCE,Silences,shut,LATE
 from supervisor_log import say,word
 from leftover import publish,mark,marked,settled,sweep
 from last_good import keep,find
+from contradiction import contradicts
 START=('ledger','legal','compliance','finance','seo');STOP=('seo','finance','compliance','legal','ledger')
 class Coordinator:
+ shut_until=None;unheard=None # the end of all silences while all are shut; since when no order of this step was answered
  def __init__(self,root,token,password,*,recover=False,transport_credentials=None,run_id=None,serve_control=True):
   if type(serve_control)is not bool:raise Refused('fixed control host mode')
   if run_id is not None and (not isinstance(run_id,str) or not __import__('re').fullmatch('cold-[0-9a-f]{32}',run_id)):raise Refused('fixed run identity')
@@ -28,7 +30,8 @@ class Coordinator:
    if self.path.stat().st_size>262144:raise Refused('retained coordinator bound')
    retained=decode(self.path.read_bytes())
    if not isinstance(retained,dict) or retained.get('schema')!=1:raise Refused('retained coordinator schema')
-  self.clients={m:Client(m,m+'.railway.internal',27002,token) for m in MEMBERS}
+  self.silences=Silences(lambda:time.monotonic())
+  self.clients={m:self.silences.of(Client(m,m+'.railway.internal',27002,token)) for m in MEMBERS}
   self.starting_over=False;self.waits_for=None;self.about=None;self.doc=None;self.last_word=self.last_about=None
   if retained is None:self.new_run(run_id)
   else:self.doc=retained;find(self.root,retained)
@@ -70,23 +73,30 @@ class Coordinator:
    try:return self.clients[m].call('/status',{'member':m,'boot':self.doc['boots'].get(m,'discover'),'operation':op})
    except Refused as exc:
     if time.monotonic()-began>=(patience if lost(exc) else min(patience,5)):raise # a clear no does not become a yes
+    if lost(exc) and self.shut_until is not None and not self.front.opened and time.monotonic()>self.shut_until:raise # the silences of all steps together have one end
     time.sleep(.1)
  def status(self,m,op=None,patience=5):
   self.about=m;v=self.ask(m,op,patience)
   if configured() and v.get('capacity_policy_sha256')!=fingerprint():raise Refused('owner capacity policy mismatch')
-  if v.get('member')!=m or v.get('fenced')is not False:raise self.uncertain('owner '+m+' uncertain: '+str(v.get('failure','unavailable'))[:80],word(Refused(str(v['failure'].get('reason')))) if type(v.get('failure'))is dict else None)
+  if v.get('member')!=m or v.get('fenced')is not False:raise self.uncertain('owner '+m+' uncertain: '+str(v.get('failure','unavailable'))[:80],word(Refused(str(v['failure'].get('reason')))) if type(v.get('failure'))is dict else None,v)
   if m in self.doc['boots'] and v.get('boot')!=self.doc['boots'][m]:raise Refused('owner boot changed')
   return v
  @staticmethod
- def uncertain(text,why=None):
+ def uncertain(text,why=None,view=None):
   exc=Refused(text);exc.code='owner uncertain'
+  if ((view or {}).get('failure')or{}).get('contradiction')is True:contradicts(exc)
   if why:exc.owner_says=why
   return exc
  def send(self,m,body):
-  """The order; what the owner says against it, or None. No answer says nothing, nor does a step that is just ending there."""
+  """The order; what the owner says against it, or None. No answer says nothing, nor does a step that is just ending there. unheard: since when no order
+  of this step was answered."""
+  began=time.monotonic()
   try:self.clients[m].call('/submit',body)
   except Refused as exc:
-   if not lost(exc) and str(exc)!=ACTIVE:return exc
+   if lost(exc):self.unheard=began if self.unheard is None else self.unheard;return None
+   self.unheard=None
+   if str(exc)!=ACTIVE:return exc
+  else:self.unheard=None
  def permit(self,body):
   """An owner asks before it begins a step: only the one that is waited for at this moment. A late order of anything else, a run that is over or was ended, begins nothing."""
   if body!=self.waits_for:raise Refused('nobody waits for this order')
@@ -110,15 +120,17 @@ class Coordinator:
   try:return self.follow(m,op,body,limit)
   finally:self.waits_for=None
  def follow(self,m,op,body,limit):
-  no=self.send(m,body);sent=time.monotonic();end=sent+limit;unknown=sent+60
+  self.unheard=None;no=self.send(m,body);sent=time.monotonic();end=sent+limit;unknown=sent+60
   while time.monotonic()<end:
    asked=time.monotonic();v=self.status(m,op,SILENCE);gone=time.monotonic()-asked
    if gone>5:end+=gone;unknown+=gone # nobody was heard: that time is not the step's
    record=v['operations'].get(op)
    if record is None:
     if no:raise no # it begins nothing, and says why
-    if time.monotonic()>unknown:break
-    if time.monotonic()>sent+5:no=self.send(m,body);sent=time.monotonic();end=sent+limit
+    if time.monotonic()>(unknown if self.unheard is None else self.unheard+SILENCE):break # it answers questions, but no order: also that is a silence
+    if time.monotonic()>sent+5:
+     before=self.unheard;no=self.send(m,body);sent=time.monotonic();end=sent+limit
+     if before is not None and self.unheard is None:unknown=sent+60 # counted from the last answer
    if record and record.get('phase')=='FAILED':
     exc=Refused('backup operation failed; retained');exc.owner_says=re.sub('[^A-Z0-9]+','_',str((v.get('backup_failure')or{}).get('refusal_code')or 'UNCLASSIFIED_REFUSAL').upper())[:80];raise exc
    if record and record.get('phase')=='DONE':
@@ -205,7 +217,12 @@ class Coordinator:
    if v['phase']!='VERIFIED_CLOSED' or type(v['child_pid'])is not int:raise Refused('not all owners currently ready')
   self.update(phase='PUBLISHING')
   for m in MEMBERS:self.command(m,'publish') # each has said that it is open
-  self.front.open();self.update(phase='OPEN') # a write that fails now shuts nobody
+  self.shut_until=None;self.front.open()
+  try:self.last_word_of_it()
+  except (OSError,Refused) as exc:self.tell('OPENED_BUT_NOT_YET_WRITTEN',cause=word(exc)) # it shuts nobody: the look writes it
+ def last_word_of_it(self):
+  """All six are open, and run.json does not say so yet."""
+  if self.front.opened and self.doc['phase']=='PUBLISHING':self.update(phase='OPEN')
  def require_stopped(self):
   for m in MEMBERS:
    v=self.status(m,patience=SILENCE)
@@ -230,7 +247,7 @@ class Coordinator:
    asked.append(m)
   why=writes(self) # nobody is shut without room for the way back
   if why:exc=Refused('no backup can begin now');exc.owner_says=why;self.about=None;raise exc
-  self.update(phase='CLOSING');started=time.monotonic();self.front.close()
+  self.update(phase='CLOSING');started=time.monotonic();self.front.close();self.silences.begin();self.shut_until=started+shut()+LATE
   for m in MEMBERS:self.command(m,'close')
   stopped={}
   for m in STOP:stopped[m]=self.command(m,'stop')

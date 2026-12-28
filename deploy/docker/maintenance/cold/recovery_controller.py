@@ -3,17 +3,20 @@
 No arbitrary routes or provider ingestion bypass. Original signed redeliveries
 arrive on bounded stdin frames; Finance verifies them. Provider account/mode must match native Finance configuration.
 """
-import base64,hashlib,json,re,sys,time,select
+import base64,hashlib,json,re,secrets,sys,time,select
 from owner_wire import MEMBERS,canonical,Refused,same,again as asked_again
 from under_way import SILENCE
 from coordinator import START
-from provider_recovery import ProviderInterval
+from provider_recovery import ProviderInterval,Patient
+from contradiction import contradicts
 
-def again(ask):return asked_again(ask,SILENCE) # a recovery that is locked needs five new volumes
-def provider_scope(port,scope,now):
+def again(ask):return asked_again(ask,SILENCE)
+def provider_scope(port,scope,now,seconds=SILENCE):
+ port=Patient(port,seconds)
  # Provider-created Checkout lifetime is conservative; operator cutoff is ignored.
  kind,status,s=port._call('GET','/v1/checkout/sessions/'+scope['session'])
- if kind!='ok' or status!=200 or type(s)is not dict or s.get('object')!='checkout.session' or s.get('id')!=scope['session'] or s.get('client_reference_id')!=scope['invoice'] or s.get('payment_intent')!=scope['payment_intent'] or s.get('livemode')is not (scope.get('mode','TEST')=='LIVE'):raise Refused('provider lifetime binding')
+ if kind!='ok' or status!=200 or type(s)is not dict:raise Refused('provider read refused')
+ if s.get('object')!='checkout.session' or s.get('id')!=scope['session'] or s.get('client_reference_id')!=scope['invoice'] or s.get('payment_intent')!=scope['payment_intent'] or s.get('livemode')is not (scope.get('mode','TEST')=='LIVE'):raise contradicts(Refused('provider lifetime binding'))
  return ProviderInterval(port,**{k:scope[k] for k in ('account','invoice','client','session','payment_intent')},cutoff=s.get('created'),through=now,now=now,livemode=scope.get('mode','TEST')=='LIVE')
 
 def bind(client,member,boot,profile):
@@ -62,7 +65,9 @@ def business_checks(invoice,acceptance,audit,reports,scope):
    if row.get('audit_id')!=scope['audit'] or row.get('tenant_id')!=scope['tenant'] or row.get('audit_report_sha256')!=sha or not re.fullmatch('[0-9a-f]{64}',str(row.get('document_sha256'))):raise Refused('report binding')
  return {'audit_disposition':disposition,'acceptance_sha256':hashlib.sha256(canonical(acceptance)).hexdigest(),'audit_sha256':hashlib.sha256(canonical(audit)).hexdigest(),'reports_sha256':hashlib.sha256(canonical(reports)).hexdigest()}
 
-def execute(value,*,restore,coordinator_factory,provider_factory,deliveries,clock=time.time):
+def execute(value,*,restore,coordinator_factory,provider_factory,deliveries,clock=time.time,proved=None):
+ """proved: called once everything is proved and before the first of the five is opened. It is the line: until it has returned nothing was opened, and all of
+ this may be done again from the start; after it an ordinary run is being opened."""
  fields={'schema','restore','coordination_token','stripe_key','scope'}
  if type(value)is not dict or set(value)!=fields or value['schema']!='fixed-application-recovery-v1':raise Refused('fixed recovery command')
  scope=value['scope'];sf={'account','invoice','client','session','payment_intent','acceptance','tenant','audit','mode'}
@@ -75,11 +80,13 @@ def execute(value,*,restore,coordinator_factory,provider_factory,deliveries,cloc
  try:
   co.front.close();co.discover()
   for m in MEMBERS:
-   p=again(lambda:co.clients[m].call('/status',{'action':'recovery-source','member':m,'boot':co.doc['boots'][m],'set_id':run}))
-   if p!={'member':m,'boot':co.doc['boots'][m],'set_id':run,'manifest_sha256':data['data']['members'][m]['manifest_sha256']}:raise Refused('restored source mount mismatch')
+   co.about=m;p=again(lambda:co.clients[m].call('/status',{'action':'recovery-source','member':m,'boot':co.doc['boots'][m],'set_id':run}))
+   if p!={'member':m,'boot':co.doc['boots'][m],'set_id':run,'manifest_sha256':data['data']['members'][m]['manifest_sha256']}:raise contradicts(Refused('restored source mount mismatch'))
+  co.about=None
   co.bind_relays()
   for m in START:co.command(m,'start')
   for m in MEMBERS:co.command(m,'verify')
+  co.about=None # what goes wrong now is of no single service
   provider=provider_scope(provider_factory(value['stripe_key'],scope['mode']),scope,int(clock()));inventory=provider.inventory()
   profile={k:scope[k] for k in ('account','invoice','client','acceptance','tenant','audit')};profile.update(set_id=run,inventory=inventory)
   for m in MEMBERS:bind(co.clients[m],m,co.doc['boots'][m],profile)
@@ -87,19 +94,24 @@ def execute(value,*,restore,coordinator_factory,provider_factory,deliveries,cloc
   seen=set()
   for raw,signature in deliveries(inventory):
    eid=json.loads(raw).get('id')
-   if eid not in inventory['events'] or eid in seen:raise Refused('unexpected signed delivery')
+   if eid not in inventory['events'] or eid in seen:raise contradicts(Refused('unexpected signed delivery'))
    submit_signed(co.clients['finance'],{'member':'finance','boot':co.doc['boots']['finance'],'set_id':run,'account':scope['account'],'event_id':eid},raw,signature);seen.add(eid)
   # Existing committed events need not be resent; actual full log proves them.
   snapshot={'journal':observation(co,'finance','journal',0),'finance_log':observation(co,'finance','finance-log',0),'invoice':observation(co,'finance','invoice',0),'ledger_events':observation(co,'ledger','ledger',0)}
   if type(snapshot['ledger_events'])is not list or any(type(x)is not dict for x in snapshot['ledger_events']):raise Refused('native Ledger shape')
   snapshot['ledger_events']=[x for x in snapshot['ledger_events'] if x.get('kind')=='event']
   proof=provider.reconcile(inventory,snapshot)
-  app=business_checks(snapshot['invoice'],observation(co,'legal','acceptance',0),observation(co,'seo','audit',0),observation(co,'seo','reports',0),scope)
+  evidence=[observation(co,m,key,0) for m,key in (('legal','acceptance'),('seo','audit'),('seo','reports'))]
+  try:app=business_checks(snapshot['invoice'],*evidence,scope)
+  except Refused as exc:raise contradicts(exc)
   for m in MEMBERS:co.command(m,'verify')
+  co.about=None
   co.update(phase='RECOVERY_RECONCILED_CLOSED',recovery={'selected_catalog':loc,'provider':proof,'applications':app,'mode':scope['mode'],'operator_cutoff_used':False})
   co.finish_recovery_bootstrap()
+  result={'state':'APPLICATION_RECOVERED','selected_catalog':loc,'reconciliation':proof,'applications':app,'business_admission':'OPEN_'+scope['mode']}
+  if proved:proved(result)
   co.publish()
-  return {'state':'APPLICATION_RECOVERED','selected_catalog':loc,'reconciliation':proof,'applications':app,'business_admission':'OPEN_'+scope['mode']}
+  return result
  except BaseException:
   co.front.close()
   raise
@@ -125,31 +137,37 @@ def frame(stream,limit,deadline):
   if len(raw)>limit:raise Refused('stdin frame bound')
  raise Refused('stdin deadline')
 
+def waiting(member,client,locator,seconds=SILENCE):
+ """A service of this version that waits for its restore, on an empty volume or on one with a broken try for exactly this copy. -> its boot."""
+ v=asked_again(lambda:client.call('/status',{'action':'recovery-restore','member':member,'boot':'discover','locator':locator}),seconds);same(v)
+ if set(v)!={'talk','member','boot','phase'} or v['member']!=member or v['phase']!='RESTORE_WAIT' or not re.fullmatch('[0-9a-f]{32}',str(v['boot'])):raise Refused('fresh recovery owner required')
+ return v['boot']
+
 def restore_group(value,token,*,client_factory=None):
  """Each existing service restores only its own fresh volume; no shared mount."""
  from packaged_restore import selection
  from owner_wire import Client
  if type(value)is not dict or set(value)!={'schema','password','credentials','selection'} or value['schema']!='fixed-b2-data-restore-v1':raise Refused('fixed selected restore')
  locator=selection(value['selection']);factory=client_factory or (lambda m:Client(m,m+'.railway.internal',27002,token))
- clients={m:factory(m) for m in MEMBERS};boots={};receipts={}
- for m,c in clients.items():
-  v=again(lambda:c.call('/status',{'action':'recovery-restore','member':m,'boot':'discover'}))
-  same(v) # before anything is restored
-  if set(v)!={'talk','member','boot','phase'} or v['member']!=m or v['phase']!='RESTORE_WAIT' or not re.fullmatch('[0-9a-f]{32}',str(v['boot'])):raise Refused('fresh recovery owner required')
-  boots[m]=v['boot']
- for m,c in clients.items():
-  op='restore-'+hashlib.sha256(canonical({'member':m,'locator':locator})).hexdigest();base={'action':'recovery-restore','member':m,'boot':boots[m],'operation':op}
-  again(lambda:c.call('/submit',dict(base,locator=locator))) # one attempt there, however often it is asked
-  from member_restore import seconds
-  end=time.monotonic()+seconds(m)+30 # longer than the owner itself allows it
-  while time.monotonic()<end:
-   asked=time.monotonic();v=again(lambda:c.call('/status',base));end+=time.monotonic()-asked # a silence is not the restore's time
-   if v.get('operation')!=op:raise Refused('restore status identity')
-   if v.get('state')=='PENDING':time.sleep(.1);continue
-   r=v.get('receipt',{})
-   if v.get('state')!='DONE' or r.get('schema')!='member-restore-v1' or r.get('member')!=m or r.get('set_id')!=locator['set_id'] or r.get('catalog_snapshot')!=locator['snapshot'] or r.get('catalog_sha256')!=locator['catalog_sha256'] or r.get('application_start')!='NOT_PERFORMED' or not re.fullmatch('[0-9a-f]{64}',str(r.get('manifest_sha256'))):raise Refused('member restore unknown/mismatch')
-   receipts[m]=r;break
-  else:raise Refused('member restore deadline')
+ clients={m:factory(m) for m in MEMBERS};boots={};receipts={};turn=secrets.token_hex(16)
+ try:
+  for m,c in clients.items():
+   boots[m]=waiting(m,c,locator)
+  for m,c in clients.items():
+   op='restore-'+hashlib.sha256(canonical({'member':m,'locator':locator})).hexdigest();base={'action':'recovery-restore','member':m,'boot':boots[m],'operation':op,'try':turn,'locator':locator}
+   again(lambda:c.call('/submit',base)) # one attempt there for this try, however often it is asked
+   from member_restore import seconds
+   end=time.monotonic()+seconds(m)+30 # longer than the owner itself allows it
+   while time.monotonic()<end:
+    asked=time.monotonic();v=again(lambda:c.call('/status',base));end+=time.monotonic()-asked # a silence is not the restore's time
+    if v.get('operation')!=op:raise Refused('restore status identity')
+    if v.get('state')=='PENDING':time.sleep(.1);continue
+    if v.get('state')=='UNKNOWN':exc=Refused('member restore broke off');exc.owner_says=v.get('why');raise contradicts(exc) if v.get('contradiction')is True else exc
+    r=v.get('receipt',{})
+    if v.get('state')!='DONE' or r.get('schema')!='member-restore-v1' or r.get('member')!=m or r.get('set_id')!=locator['set_id'] or r.get('catalog_snapshot')!=locator['snapshot'] or r.get('catalog_sha256')!=locator['catalog_sha256'] or r.get('application_start')!='NOT_PERFORMED' or not re.fullmatch('[0-9a-f]{64}',str(r.get('manifest_sha256'))):raise Refused('member restore unknown/mismatch')
+    receipts[m]=r;break
+   else:raise Refused('member restore deadline')
+ except Refused as exc:exc.member=getattr(exc,'member',None)or m;raise
  return {'state':'DATA_RESTORED_CLOSED','business_admission':'NOT_OPENED','selected_catalog':locator,'data':{'members':receipts}}
 
 def retain_locked(value,*,root=None,client=None):

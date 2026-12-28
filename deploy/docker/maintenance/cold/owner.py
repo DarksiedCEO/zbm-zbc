@@ -7,10 +7,11 @@ from capacity_policy import capture_bytes,fingerprint
 from clean_receipt import python_receipt,ledger_receipt
 from cold_front import Front
 from cold_capture import source_inventory,stored
-from application_watch import Watch,Nobody
+from application_watch import Watch,Nobody,certain
 from backup_room import READY,CHECK
 from supervisor_log import say,word
 from child_log import ChildLog,prune
+from contradiction import contradicts,marked
 import gate3_restic as engine
 PREFIX={'ledger':'LEDGER','finance':'FIN','legal':'LEGAL','compliance':'COMPLIANCE','seo':'SEO'}
 LOCK={'ledger':'ledger.jsonl.lock','finance':'fin.lock','legal':'legal.lock','compliance':'compliance.lock','seo':'seo.lock'}
@@ -46,7 +47,7 @@ class Owner:
  def tell(self):say('owner',member=self.member,phase=self._phase,fenced=self._fenced or self.journal.recovered,boot=self.boot,reason=self.why)
  def lost(self,exc):
   """An effect that did not end as it must: shut, until somebody proved the state."""
-  with self.mutex:self.why=word(exc);self.fenced=True;self.phase='UNKNOWN';self.failure={'type':type(exc).__name__,'reason':str(exc)[:160] if isinstance(exc,Refused) else 'effect incomplete'}
+  with self.mutex:self.why=word(exc);self.fenced=True;self.phase='UNKNOWN';self.failure={'type':type(exc).__name__,'reason':str(exc)[:160] if isinstance(exc,Refused) else 'effect incomplete','contradiction':marked(exc)}
   try:self.front.close()
   except BaseException:pass
  def __init__(self,config):
@@ -262,11 +263,13 @@ class Owner:
   if action=='verify':
    h=self.headers();self.ready();began=time.monotonic()
    if self.member=='ledger':code,v=self.req('/ledger/verify',h,CHECK);ok=code==200 and v.get('valid')is True
-   elif self.member=='compliance':v=self.current_readiness();ok=v['integrity_ok']is True and v['ledger_valid']is True
+   elif self.member=='compliance':code,v=200,self.current_readiness();ok=v['integrity_ok']is True and v['ledger_valid']is True
    else:
     code,v=self.req({'finance':'/fin/v1/integrity','legal':'/legal/v1/integrity','seo':'/seo/v1/audit/integrity'}[self.member],h,CHECK) # it reads the whole Ledger: that grows with the business
     ok=code==200 and (v.get('status')=='green' if self.member!='seo' else v['integrity']['ok']is True and v['ledger_valid']is True)
-   if not ok:raise Refused('actual integrity refusal')
+   if not ok:
+    exc=Refused('actual integrity refusal') # Finance, Legal and Compliance say the same when they only could not read the Ledger: that is no proof of anything
+    raise contradicts(exc) if (self.member,code,v.get('valid'))==('ledger',409,False) or self.member=='seo' and certain(v.get('integrity')) else exc
    self.took['check']=time.monotonic()-began
    self.phase='VERIFIED_CLOSED';return {'pid':self.child.pid,'integrity':v,'public':'CLOSED'}
   raise Refused('unsupported action')

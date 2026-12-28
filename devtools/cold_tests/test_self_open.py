@@ -29,6 +29,7 @@ class Base(part2.TheCoordinator):
                 c.mails[:] = [m for m in c.mails if m["word"]]
             return {"heard": True}
         c.observer = NS(call=observer)
+        c.silences = NS(told=lambda: None)
         c.found_open = lambda: None
         w = SelfOpen(c, now=lambda: self.t)
         self.enterContext(patch.object(self_open, "begin", lambda c, by: self.begun.append(by)))

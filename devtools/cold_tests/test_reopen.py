@@ -307,7 +307,8 @@ class WhoMayBeTaken(unittest.TestCase):
         pending = {**opened(publish={"run": RUN, "action": "publish", "phase": "PENDING"}), "number": 3}
         sealed = {**opened(seal={"run": RUN, "action": "seal", "phase": "DONE"}), "number": 3}
         for doc, itself, person in ((mine, True, True), ({**mine, "run": None, "operations": {}}, True, True), (pending, False, True), (sealed, False, False), ({**mine, "boot": NEXT}, True, True),
-                                    ({**mine, "member": "legal"}, False, False), ({**mine, "last_success": SUCCESS}, False, False), ({**mine, "last_recovery": {"proof": {}}}, False, True), ({**mine, "last_recovery": {"proof": {"run": RUN}}}, False, False),
+                                    ({**mine, "member": "legal"}, False, False), ({**mine, "last_success": SUCCESS}, False, False), ({**mine, "last_recovery": {"proof": {"run": NEXT, "next_run": "x"}}}, True, True), ({**mine, "last_recovery": {"proof": {"run": NEXT, "next_run": RUN}}}, False, True),
+                                    ({**mine, "operations": {"p": {"run": RUN, "action": "publish", "phase": "DONE"}}, "last_recovery": {"proof": {"run": NEXT, "next_run": RUN}}}, True, True), ({**mine, "operations": {"p": {"run": RUN, "action": "publish", "phase": "DONE"}}}, False, True), ({**mine, "last_recovery": {"proof": {"run": RUN}}}, False, False),
                                     ({**mine, "retired_resolution_sha256": {"x": 1}}, False, True), ({**mine, "number": 6}, True, True), ({**mine, "number": 2}, False, False), ({**mine, "number": 7}, False, False), (opened(), False, False), ({**mine, "number": "3"}, False, False)):
             self.assertEqual((self.take(doc, "ITSELF"), self.take(doc, "PERSON")), (itself, person), doc)
         self.assertTrue(self.take({**mine, "last_success": SUCCESS}, "ITSELF", known=(None, SUCCESS)))
@@ -343,9 +344,12 @@ class WhoMayBeTaken(unittest.TestCase):
                     self.intent(doc, boots, "PERSON", 1)
                 doc = {**doc, "ended": {"run": RUN}}
             self.assertNotEqual(self.intent(doc, boots, "PERSON", 1)["next_run"], RUN) if doc != self.run_doc() else None  # a person gives that run up
-        for phase in ("INITIALIZING", "RECOVERY_RECONCILED_CLOSED", "RECOVERY_READY_TO_PUBLISH", "FINISHED_CLOSED"):
+        for phase in ("INITIALIZING", "RECOVERY_RECONCILED_CLOSED", "RECOVERY_RETIRING_CLOSED", "FINISHED_CLOSED"):
             with self.assertRaises(Refused):
                 self.intent(self.run_doc(phase=phase), new, "PERSON", 1)
+        with self.assertRaises(Refused):  # everything of the recovery is proved, and none is opened: a person opens
+            self.intent(self.run_doc(phase="RECOVERY_READY_TO_PUBLISH"), new, "ITSELF", 1)
+        self.intent(self.run_doc(phase="RECOVERY_READY_TO_PUBLISH"), new, "PERSON", 1)
 
 
 class TheCoordinator(Folder):

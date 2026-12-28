@@ -22,9 +22,9 @@ class Inbox:
    if eid in self.rows:
     row=self.rows[eid]
     if row['body']!=identity:raise Refused('changed delivery')
-    # A new signature does not authorize another dispatch. Normal Finance handles
-    # subsequent fresh redeliveries only after the global publication barrier.
-    return 200 if row['state']=='DONE' and row['signature']==signature else 503
+    # Never a yes before the opening: this try may still be thrown away, and what it booked with it. Stripe sends it again by itself, and Finance
+    # takes an event once. A new signature does not authorize another dispatch here.
+    return 503
    if len(self.rows)>=1000 or self.queue or any(r['state']=='PENDING' for r in self.rows.values()):raise Refused('one recovery delivery slot')
    self.rows[eid]={'state':'PENDING','body':identity,'signature':signature};self.queue.append((eid,raw,sig));self.cv.notify_all();return 503
  def take(self,deadline):

@@ -346,19 +346,24 @@ class TheEndOfTheShutPart(told.Sitting):
     """The same for a backup: after the shutting no question is asked only for a moment, and what fails after the last opening shuts nobody."""
 
     def test_a_write_that_fails_after_all_are_open(self):
-        w = self.begin(due_in=0)
-        real = w.c.save
+        for once in (True, False):
+            with self.subTest(once=once):
+                w = self.begin(due_in=0)
+                real = w.c.save
 
-        def save(value):
-            if value["phase"] == "OPEN" and w.c.doc["phase"] == "PUBLISHING":
-                raise OSError(5, "disk")
-            return real(value)
-        w.c.save = save
-        self.assertEqual(w.due(), "ACCEPTED")
-        self.assertEqual((w.all_open(), w.c.doc["phase"]), (True, "PUBLISHING"))
-        w.c.save = real
-        self.assertEqual(self.look.look(), "NO_BACKUP_CAN_BEGIN_A_BACKUP_FAILED_AND_BLOCKS_ALL_OTHERS")
-        self.assertTrue(self.operator(w))
+                def save(value, w=w, real=real, once=once):
+                    if w.c.front.opened and w.c.doc["phase"] == "PUBLISHING" and (value["phase"] == "OPEN" or not once):
+                        raise OSError(5, "disk")
+                    return real(value)
+                w.c.save = save
+                self.assertEqual(w.due(), "ACCEPTED")
+                if once:  # the next write says it too, and the backup goes on
+                    self.assertEqual((w.all_open(), w.c.doc["phase"], bool(w.c.doc["last_success"])), (True, "OPEN", True))
+                    continue
+                self.assertEqual((w.all_open(), w.c.doc["phase"]), (True, "PUBLISHING"))
+                w.c.save = real
+                self.assertEqual(self.look.look(), "NO_BACKUP_CAN_BEGIN_A_BACKUP_FAILED_AND_BLOCKS_ALL_OTHERS")
+                self.assertTrue(self.operator(w))
 
     def test_a_service_is_silent_for_twenty_seconds_at_every_step(self):
         """The coordinator's clock runs fifty times as fast here: what is silent for 0.4 s is silent for twenty."""

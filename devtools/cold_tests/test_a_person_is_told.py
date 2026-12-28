@@ -470,10 +470,30 @@ class TheReport(Sitting):
     def test_its_shape(self):
         self.begin()
         call = self.w.c.observer.call
-        start = call("/submit", {"action": "state-begin"})["start"]
-        for wrong in ({"kind": "good"}, {"word": "a value"}, {"member": "x"}, {"command": "a;b"}, {"open": 1}, {"opened": {"day": 1}}, {"run": "x"}, {"start": None}, {"more": 1}):
+        for wrong in ({"kind": "good"}, {"word": "a value"}, {"member": "x"}, {"command": "a;b"}, {"open": 1}, {"opened": {"day": 1}}, {"run": "x"}, {"notices": [{"word": "NEW"}]}, {"limit": 10 ** 9}):
+            with self.subTest(wrong):
+                start = call("/submit", {"action": "state-begin"})["start"]
+                self.assertEqual(call("/submit", {**FINE, "start": start, "count": 1, **wrong}), {"heard": True})
+                self.assertEqual((self.standing()["way"]["word"], self.standing()["heard"]), ("PROGRAMS_OF_DIFFERENT_VERSIONS", self.now))
+        for lost in ({"start": None}, {"count": "1"}):  # nobody knows which report it is
             with self.assertRaises(Refused):
-                call("/submit", {**FINE, "start": start, "count": 1, **wrong})
+                call("/submit", {**FINE, "start": start, "count": 2, **lost})
+        self.assertEqual(call("/submit", {**FINE, "start": start, "count": 2, "more": 1}), {"heard": True})  # what is new is left aside
+        self.assertIsNone(self.standing()["way"])
+
+    def test_a_coordinator_of_another_version(self):
+        """R37-REV-3: it reports, so NOT_HEARD never comes; after 15 minutes the mail says what cannot be judged. One from before the limits: its backup is no hanging one."""
+        for change, minutes, words in (({"kind": "strange"}, 30, ("NOT_SETTLED", "PROGRAMS_OF_DIFFERENT_VERSIONS", "deploy the observer and the coordinator again, of the same commit")), ({"kind": "way", "word": "BUSY"}, 200, ()), ({"kind": "way", "word": "BUSY"}, 260, ("NOT_SETTLED", "BUSY"))):
+            with self.subTest(change, minutes=minutes):
+                self.begin(due_in=5 * DAY)
+                call = self.w.c.observer.call
+                start = call("/submit", {"action": "state-begin"})["start"]
+                for n in range(minutes):
+                    self.now += 60
+                    call("/submit", {**FINE, **change, "start": start, "count": n + 1})
+                    self.tick()
+                self.assertEqual(sorted({m.subject for m in self.mails}), ["ZBM backup: NOT_SETTLED"] if words else [])
+                self.assertTrue(not words or self.taken(*words))
 
 
 class TheSecondVoice(Sitting):

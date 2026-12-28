@@ -10,6 +10,8 @@ from b2_catalog import CATBASE
 from bounded_process import Budget,run_fixed
 from member_limits import limits
 from capacity_policy import output_bytes
+from contradiction import contradicts
+from leftover import publish
 from remote_restore import validate_catalog,validate_manifest,tree
 from restore_transport import credentials
 
@@ -34,9 +36,8 @@ def _sync(path):
 def _record(path,value):
  raw=b.canonical(value)
  if len(raw)>4096:raise b.Refused('PROOF_BOUND')
- fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
- with os.fdopen(fd,'wb') as f:f.write(raw);f.flush();os.fsync(f.fileno())
- _sync(path.parent)
+ if path.exists() or path.is_symlink():raise b.Refused('PROOF_EXISTS')
+ publish(path,raw) # whole or not at all: a try that was cut off is judged by it
 
 def restore_member(member,password,credential,locator,*,volume_root=None):
  """Return member-restore-v1 proof. No caller paths, executors, or health flags."""
@@ -76,7 +77,7 @@ def restore_member(member,password,credential,locator,*,volume_root=None):
   files=b.contents(command(member,*b.ALL,snap,'/'));manifest=validate_manifest(b.decode(files.get('manifest.json',b'')),receipt)
   tree(command(member,'ls','--json',snap),{'/manifest.json'}|{'/'+n for n in manifest['files']})
   names=set(manifest['files']);dirs={Path('.')}
-  if set(files)!=names|{'manifest.json'}:raise b.Refused('ARCHIVE_COVERAGE')
+  if set(files)!=names|{'manifest.json'}:raise contradicts(b.Refused('ARCHIVE_COVERAGE'))
   for name in names:
    parents=set(Path(name).parents)
    if any(str(p) in names for p in parents):raise b.Refused('FILE_DIRECTORY_ALIAS')
@@ -89,7 +90,7 @@ def restore_member(member,password,credential,locator,*,volume_root=None):
   data={}
   for name,meta in manifest['files'].items():
    raw=files[name]
-   if len(raw)!=meta['bytes'] or hashlib.sha256(raw).hexdigest()!=meta['sha256']:raise b.Refused('CONTENT_MISMATCH')
+   if len(raw)!=meta['bytes'] or hashlib.sha256(raw).hexdigest()!=meta['sha256']:raise contradicts(b.Refused('CONTENT_MISMATCH'))
    data[name]=raw
   # Revalidate destination identity and headroom after remote I/O, before intent.
   current=_directory(target)

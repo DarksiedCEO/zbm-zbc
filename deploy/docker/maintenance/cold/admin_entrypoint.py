@@ -75,14 +75,16 @@ def main(env=None,argv=None):
  from owner_wire import Client
  if c['role']=='recover':
   if os.getuid()!=0:raise Refused('explicit supervisor root profile required')
-  volume()
-  from recovery_service import run
-  return run(c)
+  from recovery_service import run,over
+  if not over(volume()/'control'):return run(c)
  if c['role']=='recover-trigger':
   from recovery_operator import wait_result
   from owner_wire import canonical
   client=Client('coordinator','coordinator.railway.internal',27002,c['token'])
-  print(canonical(wait_result(client,c['request'])).decode(),flush=True)
+  try:print(canonical(wait_result(client,c['request'])).decode(),flush=True)
+  except Exception as exc:
+   if hasattr(exc,'status'):print(canonical(exc.status).decode(),flush=True) # state and why
+   raise
   return 0
  if c['role']=='test-alert':
   from owner_wire import canonical

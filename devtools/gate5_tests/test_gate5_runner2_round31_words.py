@@ -37,7 +37,7 @@ JUDGED = {
     **{("self_open.py", "judge", x): () for x in (
         "'BUSY'", "'FINE'", "'SETTLES'", "'REOPENS'", "'STAYS_SHUT_' + reason", "'STAYS_SHUT_INTERRUPTED_WRITE'", "'STAYS_SHUT_REARM_NOT_DONE'", "'STAYS_SHUT_TOO_OFTEN'",
         "'STAYS_SHUT_OWNER_DOES_NOT_ANSWER' if self.now() - self.missing > PATIENCE else 'WAITS_FOR_AN_OWNER'",
-        "'WAITS_FOR_AN_APPLICATION'", "'STAYS_SHUT_A_SERVICE_WAS_DEPLOYED_AGAIN'", "'STAYS_SHUT_THE_ENTRANCE_IS_SHUT'",  # round 4 of the programs; the last two only in the role recover
+        "'WAITS_FOR_AN_APPLICATION'",  # round 4 of the programs
         "'NO_BACKUP_CAN_BEGIN_' + why[0]",  # round 5: all six are open, and yet the next backup would not come
         "'STAYS_SHUT_RUN_NOT_IDLE'", "done")},  # done: what mend returns
     **{("self_open.py", "mend", x): () for x in ("'BOOKING_TAKEN_BACK'", "'HAND_OVER_FINISHED' if c.hand_over() else None", "None")},  # an old step was ended: how the business stands is said by the next line
@@ -50,6 +50,13 @@ JUDGED = {
     ("owner_rearm.py", "why", "word(exc)"): (), ("start_over.py", "why", "'START_OVER'"): (), ("left_in_order.py", "why", "'STOP'"): (), ("left_in_order.py", "why", "'LEFT_IN_ORDER'"): (),
     ("owner.py", "say", "'INTERRUPTED_WRITE_PUT_ASIDE'"): (), ("owner.py", "say", "self.why"): (), ("coordinator.py", "say", "reason"): (), ("supervisor_log.py", "say", "word(exc)"): (),
     ("admin_entrypoint.py", "say", "'ARMED'"): (), ("admin_entrypoint.py", "say", "'ALERTS_REFUSED_' + trouble if trouble else 'ALERTS_GO_ON'"): ("ALERTS_GO_ON",), ("telling.py", "say", "'ALERT'"): ("ALERT",),
+    ("coordinator.py", "tell", "'OPENED_BUT_NOT_YET_WRITTEN'"): (),  # round 9: open, and the file does not say so yet; during a backup the copy still goes on
+    ("self_open.py", "tell", "reason"): (),  # NO_ANSWER_FOR_15_MINUTES_WHILE_<work>: all five are shut
+    # The role recover and BACKUP_RECOVERY_MODE=1, in no sitting: their lines have keys that the runner refuses (test_a_recovery_is_no_sitting).
+    ("recovery_service.py", "say", "v['word']"): (), ("recovery_owner_boot.py", "say", "'BROKEN_RESTORE_PUT_AWAY'"): (),
+    **{("recovery_service.py", "why", x): () for x in (
+        "kept(self.root / WHY)", "{'word': told(exc), 'member': getattr(exc, 'member', None)}", "{'word': word, 'member': member}", "{'word': why, 'member': member}", "self.why or {'word': '', 'member': None}",
+        "{'word': 'THE_VOLUME_OF_ANOTHER_COORDINATOR', 'member': None}", "None", "why['why'] if why and why.get('why') else {'word': 'THE_PROGRAM_ENDED_IN_THE_MIDDLE', 'member': None}")},
     ("repair_cli.py", "why", "v['why'] or {'reason': 'it stays shut', 'member': None}"): ()}  # for the person's screen, no log
 ACTIONS = {"start", "verify", "publish", "close", "stop", "seal", "restart", "upload", "verify_remote", "cleanup", "retire"}  # what owner.dispatch takes: each is a word of its log
 
@@ -85,8 +92,11 @@ def coordinator(reason, phase="OPEN", opened=True):
 # By hand: (file, how, whose log or what it says, what else it hands over) -> the keys of the lines that this place can write beside reason (and who); two sets where a key is not always there.
 MORE = {"command"}
 STATE = {"phase", "open", "run", "member"}
+RECOVERY = {  # by programs that run in no sitting
+    ("recovery_service.py", "say", "'coordinator'", "phase reason member open tries command"): {"phase", "member", "open", "tries", "command"},
+    ("recovery_owner_boot.py", "say", "'owner'", "member boot reason"): {"member", "boot"}}
 KEYS = {
-    ("coordinator.py", "say", "'coordinator'", "phase open run member reason **more"): [STATE], ("self_open.py", "tell", "says", "**self.cause if result != 'FINE' else {} **{'command': command(self.c.doc)} if to_end(self.c.doc) else {}"): [STATE, STATE | MORE],
+    ("coordinator.py", "tell", "'OPENED_BUT_NOT_YET_WRITTEN'", "cause"): [STATE], ("coordinator.py", "say", "'coordinator'", "phase open run member reason **more"): [STATE], ("self_open.py", "tell", "says", "**self.cause if result != 'FINE' else {} **{'command': command(self.c.doc)} if to_end(self.c.doc) else {}"): [STATE, STATE | MORE],
     ("coordinator_rearm.py", "tell", "c.why_shut['reason'] if str(exc) == SILENCE else 'STAYS_SHUT_' + c.why_shut['reason']", "**cause(exc) **{'command': end_command(c.doc)} if str(exc) == FIRST else {}"): [STATE, STATE | MORE],
     ("scheduled_trigger.py", "tell", "'BACKUP_REFUSED_' + value['word']", "stage due **cause(exc)"): [STATE | {"stage", "due"}],
     ("owner.py", "say", "'owner'", "member phase fenced boot reason"): [{"member", "phase", "fenced", "boot"}], ("owner.py", "say", "'owner'", "member boot reason files"): [{"member", "boot", "files"}],
@@ -110,13 +120,15 @@ def handed_over():
 
 class EveryKey(unittest.TestCase):
     def test_every_line_that_can_be_written_has_a_known_set_of_keys(self):
-        self.assertEqual(handed_over(), set(KEYS), "a program hands over something new: which keys does its line have, and does the runner read it?")
+        self.assertEqual(handed_over(), {*KEYS, *RECOVERY}, "a program hands over something new: which keys does its line have, and does the runner read it?")
         lines = {"coordinator": [{*x, "reason", "who"} for k, v in KEYS.items() for x in v if k[0] in ("coordinator.py", "self_open.py", "coordinator_rearm.py", "scheduled_trigger.py")],
                  "owner": [{*x, "reason", "who"} for k, v in KEYS.items() for x in v if k[:2] == ("owner.py", "say")],
                  "observer": [{*x, "reason", "who"} for k, v in KEYS.items() for x in v if k[2] == "'observer'"]}
         for who, sets in lines.items():
             self.assertEqual({frozenset(x) for x in sets}, {frozenset(x) for x in sr.LOG_FIELDS[who]}, who)
         self.assertEqual(sr.LOG_REFUSED, {"phase", "member", "reason", "who"})
+        for (_, _, who, _), keys in RECOVERY.items():
+            self.assertNotIn(frozenset({*keys, "reason", "who"}), {frozenset(x) for x in sr.LOG_FIELDS[ast.literal_eval(who)]})
 
 
 class TheCause(act.Base):
@@ -124,7 +136,7 @@ class TheCause(act.Base):
     CAUSES = ("response deadline", "there: response authentication", "ConnectionRefusedError", "OPENED", "THE_ENTRANCE_IS_SHUT", "", "x" * 60, "a secret-looking \u00e4 {\"open\": false}")
 
     def test_only_the_coordinator_says_it_and_only_beside_a_word(self):
-        self.assertEqual({k[0] for k in KEYS if "cause" in k[3]}, {"coordinator_rearm.py", "self_open.py", "scheduled_trigger.py"})
+        self.assertEqual({k[0] for k in KEYS if "cause" in k[3]}, {"coordinator.py", "coordinator_rearm.py", "self_open.py", "scheduled_trigger.py"})
         source = (COLD / "owner_wire.py").read_text()
         self.assertIn("def cause(exc):v=getattr(exc,'cause',None);return {'cause':v} if v else {}", source)
         self.assertIn("self.cause=str(cause)[:60]", source)
@@ -147,6 +159,29 @@ class TheCause(act.Base):
         self.each(CONTROL, [("two services", act.more_lines(ev, "coordinator", *names), "COORDINATOR_NOT_OPEN")])
         self.assertEqual(self.told[0]["service"], '"legal,seo":NOT_OUR_WORDS')
         self.assertIsNone(self.close(CONTROL, act.more_lines(ev, "coordinator", *names, said("WAITS_FOR_AN_OWNER", cause="response deadline"), said("FOUND_OPEN"))))
+
+
+class RoundNine(act.Base):
+    """Round 9 of the programs."""
+
+    def said(self, word, phase="OPEN", opened=True, **more):
+        return "ZBM_BACKUP " + json.dumps({**json.loads(coordinator(word, phase, opened).split(" ", 1)[1]), **more}, sort_keys=True)
+
+    def test_open_and_not_yet_written_waits_for_the_next_word(self):
+        ev = self.opened(CONTROL)
+        early = self.said("OPENED_BUT_NOT_YET_WRITTEN", "PUBLISHING", cause="disk")
+        silent = self.said("NO_ANSWER_FOR_15_MINUTES_WHILE_REOPENING", opened=False, member="legal")
+        self.each(CONTROL, [
+            ("not yet written", act.more_lines(ev, "coordinator", early), "COORDINATOR_NOT_OPEN"), ("written, and that word is the last", act.more_lines(ev, "coordinator", self.said("OPENED_BUT_NOT_YET_WRITTEN")), "COORDINATOR_NOT_OPEN"),
+            ("OPENED before the file says so", act.more_lines(ev, "coordinator", early, self.said("OPENED", "PUBLISHING")), "COORDINATOR_NOT_OPEN"), ("silent", act.more_lines(ev, "coordinator", silent), "COORDINATOR_NOT_OPEN")])
+        self.assertIsNone(self.close(CONTROL, act.more_lines(ev, "coordinator", silent, early, self.said("FOUND_OPEN"))))
+
+    def test_a_recovery_is_no_sitting(self):
+        """What the role recover and an owner with BACKUP_RECOVERY_MODE=1 write is no evidence of a sitting."""
+        ev = self.opened(CONTROL)
+        recover = "ZBM_BACKUP " + json.dumps({"command": None, "member": None, "open": False, "phase": "RECOVERY", "reason": "OPEN", "tries": 1, "who": "coordinator"}, sort_keys=True)
+        owner = "ZBM_BACKUP " + json.dumps({"boot": "0" * 32, "member": "legal", "reason": "BROKEN_RESTORE_PUT_AWAY", "who": "owner"}, sort_keys=True)
+        self.each(CONTROL, [("recover", act.more_lines(ev, "coordinator", recover, coordinator("FOUND_OPEN")), "SUPERVISOR_LOG_LINE:coordinator"), ("owner", act.more_lines(ev, "legal", owner), "SUPERVISOR_LOG_LINE:legal")])
 
 
 class EveryWord(unittest.TestCase):
@@ -506,6 +541,28 @@ def say():
             w.owners["ledger"].application.look()
             self.look.look()
 
+        def after_an_hour(self, w):
+            """rt-counterfeit R37-CF4 and CF6: a number that the provider refuses, given again within its hour and after it; and what a ninth number hears."""
+            from supervisor_log import word
+            give, sent, got = lambda number: w.observer.dispatch("/submit", {"action": "test-alert", "number": number}), [], []
+            self.answer = "failed"
+            for wait in (0, 1800, 1801):
+                self.now += wait
+                before = len(self.mails)
+                w.observer.schedule.awake = self.now
+                with patch("observer_control.time.time", lambda: self.now):
+                    give(20)
+                self.tick()
+                sent.append(len([m for m in self.mails[before:] if m.subject.endswith("TEST")]) > 0)
+            self.answer = "accepted"
+            for number in range(21, 30):
+                try:
+                    give(number)
+                    got.append("taken")
+                except five.Refused as exc:
+                    got.append(word(exc))
+            return [sent, got]
+
         def the_observer(self, what):
             return [x for x in self.told(what) if '"observer"' in x]
 
@@ -554,6 +611,7 @@ def say():
             told["half full, and the provider refuses"] = [[], self.the_observer(lambda: (setattr(self, "now", self.now + 3700), self.look.look())), None]
             self.answer = "accepted"
             (w.c.root / "leftovers" / "x").unlink()
+            told["after an hour"] = [[], [], self.after_an_hour(w)]
             w.b2 = None
             told["no backup"] = [[], self.told(lambda: self.go(5 * 86400 + 3600)), None]
     for one in (Coordinator, Observer):
@@ -734,8 +792,9 @@ class TheTroubles(act.Base):
     def test_no_advice_breaks_what_is_under_way(self):
         """Round 36, as the mails of round 8: whoever is told to deploy is told first how to see that nothing goes on. The words of the log are those of the programs."""
         said = {ast.unparse(n.args[0]) for f in COLD.glob("*.py") for n in ast.walk(ast.parse(f.read_text())) if isinstance(n, ast.Call) and getattr(n.func, "attr", None) == "tell" and n.args}
-        self.assertLess({"'BACKUP_BEGINS'", "'REOPEN_BY_' + by"}, said)
-        rule = "BACKUP_BEGINS or REOPEN_BY_ there: that work still goes on, and a deployment would break it. Wait until another line follows"
+        self.assertLess({"'BACKUP_BEGINS'", "'REOPEN_BY_' + by", "'OPENED_BUT_NOT_YET_WRITTEN'", "reason"}, said)
+        self.assertIn("'NO_ANSWER_FOR_15_MINUTES_WHILE_'+under[0]", (COLD / "self_open.py").read_text())
+        rule = "BACKUP_BEGINS, REOPEN_BY_, NO_ANSWER_FOR_15_MINUTES_ or OPENED_BUT_NOT_YET_WRITTEN there: that work still goes on, and a deployment would break it. Wait until the last line is none of these"
         for key in ("APPLICATION_SAYS_ITS_STORE_IS_DAMAGED:ledger", "APPLICATION_DOES_NOT_ANSWER:seo", "STORAGE_NOT_MEASURED:legal", "START:ledger"):
             self.judged({"event": key, "level": "URGENT", "reason": "TROUBLE"})
             self.assertIn(rule, self.more[0]["what_to_do"], key)
@@ -751,7 +810,7 @@ class TheTroubles(act.Base):
         self.assertIn("If it has stopped, deploy it again. If it runs, leave it alone", (COLD / "schedule_state.py").read_text())
         opens = next(ast.literal_eval(n.value) for n in ast.parse((COLD / "admin_entrypoint.py").read_text()).body if isinstance(n, ast.Assign) and ast.unparse(n.targets[0]) == "OPENS")
         self.assertEqual(opens, {"inspect", "reopen", "end-backup"})  # what may be typed in the container of the coordinator: the checklist and the runner name these there
-        self.assertIn(sr.ADMIN_COMMAND + " repair inspect`. It only reads. `\"under_way\":null`", (ROOT / "docs/deploy/gate5-sitting-checklist.md").read_text())
+        self.assertIn("/opt/venv/bin/python -I -B /opt/zbm-maintenance/admin_launcher.py repair inspect`. It only reads. `\"under_way\":null`", (ROOT / "docs/deploy/gate5-sitting-checklist.md").read_text())
         self.assertIn("'under_way':says(c)", (COLD / "coordinator_repair.py").read_text())
         self.assertIn(rule, sr.REOPEN)
         self.assertIn(rule, " ".join(sr.BY_NAME["capacity"]["actions"]))
@@ -759,7 +818,13 @@ class TheTroubles(act.Base):
             self.assertIn(rule, " ".join(sr.BY_NAME[step]["actions"]))
         for code in ("OWNER_NOT_OPEN:seo", "SERVICE_NOT_RUNNING:seo"):
             self.assertIn("no backup and no reopening goes on", sr.credential_plan.how_of(code))
-        self.assertIn("A backup or a reopening has begun: wait until it has ended", sr.credential_plan.how_of("COORDINATOR_NOT_OPEN"))
+        self.assertIn("A backup or reopening goes on, also with a silent service: wait until it ends", sr.credential_plan.how_of("COORDINATOR_NOT_OPEN"))
+
+    def test_the_mail_that_says_give_no_command(self):
+        """Round 9 of the programs: a silence while all are shut is told under SHUT, and its mail says to wait."""
+        self.assertIn("and give no command'", (COLD / "self_open.py").read_text())
+        self.judged({"event": "SHUT:NO_ANSWER_FOR_15_MINUTES_WHILE_REOPENING:legal", "level": None, "reason": "TROUBLE"})
+        self.assertEqual((self.more[0]["subject_of_its_mail"], self.more[0]["what_to_do"]), ("LOCKED", "what the mail says: a command, or to wait and give none"))
 
     def test_the_same_word_twice_and_a_long_one(self):
         day = {"event": "OPENED_BY_ITSELF:20815", "reason": "ALERT"}
@@ -960,6 +1025,8 @@ class TheLinesOfALog(unittest.TestCase):
         first = {
             ("coordinator.py", "'INTERRUPTED_WRITE_PUT_ASIDE'"): True, ("coordinator.py", "'FIRST_START'"): True, ("coordinator.py", "'START_OVER'"): True, ("coordinator.py", "'FOUND_OPEN'"): True, ("coordinator.py", "'STAYS_SHUT_' + reason"): True,
             ("coordinator.py", "'OPENED'"): False,  # behind FIRST_START
+            ("coordinator.py", "'OPENED_BUT_NOT_YET_WRITTEN'"): False,  # the end of publish(): behind FIRST_START or BACKUP_BEGINS
+            ("self_open.py", "reason"): False,  # by a look, over work that has said itself before
             ("coordinator_rearm.py", "'REOPEN_BY_' + by"): True, ("coordinator_rearm.py", "'OPENED'"): False, ("coordinator_rearm.py", "c.why_shut['reason'] if str(exc) == SILENCE else 'STAYS_SHUT_' + c.why_shut['reason']"): False,  # both behind REOPEN_BY_
             ("given_up.py", "'BACKUP_ENDED_' + ('COMPLETE' if value['complete'] else 'COPY_IN_DOUBT' if value['in_doubt'] else 'NOT_COMPLETE')"): True, ("scheduled_trigger.py", "'BACKUP_REFUSED_' + value['word']"): True, ("scheduled_trigger.py", "'BACKUP_BEGINS'"): True,
             ("self_open.py", "says"): False}  # its looks begin when the first look has ended: below
@@ -970,6 +1037,14 @@ class TheLinesOfALog(unittest.TestCase):
     def test_the_sentences_name_the_way_out(self):
         self.assertIn("only a new deployment does", sr.credential_plan.how_of("SUPERVISOR_DID_NOT_START:seo"))
         self.assertIn("the observer was deployed again since", sr.credential_plan.how_of("TEST_ALERT_NOT_ACCEPTED"))
+        sent, numbers = real_lines()["after an hour"][2]
+        self.assertEqual(sent, [True, True, False])  # so the same number helps within the hour only
+        self.assertEqual({*numbers}, {"taken", "SCHEDULE_OUTBOX_EVIDENCE_REFUSED"})
+        page = (ROOT / "docs/deploy/gate5-sitting-checklist.md").read_text()
+        self.assertIn("A ninth number is refused (`SCHEDULE_OUTBOX_EVIDENCE_REFUSED`)", page)
+        self.assertNotIn("no new test alert is asked for", page)
+        self.assertIn("the same number sends nothing any more", page)
+        self.assertIn("the same number sends nothing any more", " ".join(sr.BY_NAME[CONTROL]["actions"]))
         self.assertIn("The next number also after the observer was deployed again", " ".join(sr.BY_NAME[CONTROL]["actions"]))
         told = real_lines()
         self.assertEqual([len(told[x][1]) for x in ("the same number after a new deployment of the observer", "the next number after a new deployment of the observer")], [0, 1])

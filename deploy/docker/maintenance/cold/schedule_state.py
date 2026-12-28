@@ -153,6 +153,12 @@ class Schedule:
   self.transaction()
   try:s=self.meta('state',NOBODY);self.remember('state',dict(s,start=s['start']+1,count=0));self.db.commit();return {'start':s['start']+1}
   except BaseException:self.db.rollback();raise
+ def hear(self,b,now):
+  """A report of a program of another version is heard as far as it can be read: unknown fields are left aside, and what cannot be judged is said as that."""
+  if b.get('kind')=='way' and b.get('word')=='BUSY' and 'limit'not in b:b=dict(b,limit=4*3600) # until TALK 1 a work had no limit of its own
+  try:return self.report(b,now)
+  except (Refused,KeyError,TypeError,ValueError,AttributeError):
+   return self.report({'run':'cold-'+'0'*32,'kind':'way','word':'PROGRAMS_OF_DIFFERENT_VERSIONS','member':None,'command':'deploy the observer and the coordinator again, of the same commit','open':b.get('open')is True,'opened':None,'notices':[],'refusal':None,'start':b.get('start'),'count':b.get('count')},now)
  def report(self,b,now):
   """What the coordinator says of itself. It clears no due and opens nothing. A word on the way (busy, settling, waiting) ends no trouble, and is none unless it lasts."""
   check(b['kind']in ('fine','shut','way','blocked') and type(b['open'])is bool and type(b['word'])is str and re.fullmatch('[A-Z0-9_]{1,96}',b['word'])is not None)
@@ -165,8 +171,8 @@ class Schedule:
    s=self.meta('state',NOBODY);t=s['trouble'];w=s['way']
    if b['start']!=s['start'] or b['count']<=s['count']:self.db.rollback();return {'heard':False}
    if b['kind']=='fine':new=dict(s,epoch=s['epoch']+bool(t or w or s.get('blocked')),trouble=None,way=None,blocked=None)
-   elif b['kind']=='blocked':new=dict(s,trouble=None,way=None,blocked={'since':(s.get('blocked')or w or {'since':now})['since'],'word':b['word'],'member':b['member']}) # only "fine" ends it: another word, or something on the way, does not begin the time anew
-   elif b['kind']=='shut':new=dict(s,way=None,trouble=t if t and (t['word'],t['member'])==(b['word'],b['member']) else {'word':b['word'],'member':b['member'],'since':now})
+   elif b['kind']=='blocked':new=dict(s,trouble=None,way=None,blocked={'since':(s.get('blocked')or w or {'since':now})['since'],'word':b['word'],'member':b['member'],'command':b['command']}) # only "fine" ends it: another word, or something on the way, does not begin the time anew
+   elif b['kind']=='shut':new=dict(s,way=None,trouble={'word':b['word'],'member':b['member'],'command':b['command'],'since':t['since'] if t and (t['word'],t['member'])==(b['word'],b['member']) else now})
    else:new=dict(s,way={'since':w['since'] if w and (w['word']==b['word'] or not w.get('limit') and not limit) else now,'word':b['word'],'open':b['open'],'member':b['member'],'limit':limit}) # a work has its own time, from its beginning
    if limit:new['worked']=now
    told=s.get('notices',{});new['notices']={k:dict(n,since=told.get(k,{}).get('since',now)) for k,n in ((n['word']+':'+n['member'],n) for n in b['notices'])};x=s.get('refusal');new['refusal']=b['refusal'] if x is None or b['refusal']is not None and b['refusal']['due']>x['due'] else x # a report that was on its way knows less than the word that came directly
@@ -229,7 +235,7 @@ class Schedule:
  @staticmethod
  def careful(lines,w,due):
   """No mail advises a deployment without saying when it would break something."""
-  if not any('deploy' in x for x in lines) or w and w['word']=='RECOVERY_WAIT':return lines # that one says it itself, and answers no inspect yet
+  if not any('deploy' in x for x in lines) or w and w['word'].startswith('RECOVERY_WAIT'):return lines # that one says it itself, and answers no inspect yet
   if w and w.get('limit'):return [x.replace('what to do: ','what to do: NOT NOW, but when it has ended: ',1) for x in lines]+['%s is under way, and a deployment breaks it.'%w['word']]
   return [*lines,'Before you deploy anything: repair inspect shows under "under_way" whether a backup, a reopening or a repair goes on. A deployment would break it.'+(' The next backup is due %s.'%when(due) if due else '')]
  @staticmethod
@@ -256,7 +262,7 @@ class Schedule:
     'No backup of any service is possible now. The services stay open.' if full else 'At the limit no backup of any service is possible any more. The services stay open.',since,
     'what to do: no more clients until the storage release is in; call the coordinator')
   elif w=='START_AT_RISK':add('START:'+m,w+(':FULL' if n['used']>n['limit'] else ':URGENT' if 100*n['used']>=80*max(1,n['limit']) else ''),'START AT RISK','what: %s has used %d %% of what a start allows: %s, %d of %d.'%(m,100*n['used']//max(1,n['limit']),n['what'],n['used'],n['limit']),'At the limit a deployment or restart of any service shuts all five, and nothing opens them again.',since,'what to do: call the coordinator of this project; deploy only what cannot wait')
-  elif w=='STORAGE_NOT_MEASURED':add(key,n['since'],'STORAGE','what: nobody has been able to measure the storage of %s for more than a day'%m,since,'what to do: look at the log of %s, and deploy it again'%m)
+  elif w=='STORAGE_NOT_MEASURED':add(key,n['since'],'STORAGE','what: nobody has been able to measure the storage of %s for more than a day'%m,since,'what to do: look at the log of %s, and deploy %s again'%(m,m))
   elif w=='APPLICATION_SAYS_ITS_STORE_IS_DAMAGED':add(key,n['since'],'DAMAGED','what: the application of %s says that its own store is damaged or that a write to it failed'%m,since,'what to do: deploy %s again, then repair reopen. It is checked in full when it starts; for that all five are shut, and if the damage is real they stay shut until a recovery. If the business is in use, ask the coordinator of this project first'%m)
   elif w=='APPLICATION_DOES_NOT_ANSWER':add(key,n['since'],'NO_ANSWER','what: the application of %s runs, but does not answer'%m,since,'what to do: deploy %s again. If it does not open by itself within a minute: repair reopen'%m)
  def troubles(self,now):
@@ -264,19 +270,18 @@ class Schedule:
   s=self.meta('state',NOBODY);out=[];done=self.done(now);good='last complete backup: '+('the one due '+when(done) if done else 'none yet')
   next_due=self.monitoring()['expected_due']
   def add(key,epoch,error,*lines,once=False,bad=True):lines=whole([*lines] if key=='NOT_HEARD' else self.careful([*lines],w,next_due));out.append({'key':key,'epoch':epoch,'error':error,'lines':[*lines,*([good] if bad and lines else [])],'once':once,'bad':bad})
-  t=s['trouble'];w=s['way'];command='what to do: '+(s['command'] or 'repair reopen');gate='The common entrance is '+('open; only that service is shut.' if s['open'] else 'shut: none of the five services can be reached.')
+  t=s['trouble'];w=s['way'];k=s.get('blocked');own=(t or k or {}).get('command') or s['command'];command='what to do: '+(own or 'repair reopen');gate='The common entrance is '+('open; only that service is shut.' if s['open'] else 'shut: none of the five services can be reached.')
   if t:
    who=t['member'] or 'the business'
    if t['word']=='GOOD_LOCATOR_NOT_KNOWN':add('SHUT:%s:all'%t['word'],s['epoch'],'LOCATOR','what: the exact place of the last good backup in B2 is not known on this volume. The business is open.','what to do: keep the volume of the coordinator, and look whether the next backup is good: that ends this','since: '+when(t['since']))
    else:add('SHUT:%s:%s'%(t['word'],t['member'] or 'all'),s['epoch'],'LOCKED','what: %s stays shut: %s'%(who,t['word']),gate,'since: '+when(t['since']),command)
-  k=s.get('blocked')
   blocked=k and not t and not (w and w.get('limit')) and not 0<=now-k['since']<WAY
   if blocked:
    who=k['member'] or 'the coordinator'
    add('BLOCKED',s['epoch'],'NO_BACKUP_POSSIBLE','what: no backup can begin: %s, at %s. The business is open.'%(k['word'],who),'since: '+when(k['since']),command)
   if w and w.get('limit') and w['member']:add('DOWN:'+w['member'],s['epoch'],'LOCKED','what: %s does not answer or is shut, while %s is under way'%(w['member'],w['word']),gate,'what to do: wait until that has ended. The next mail then names the command')
   if w and w.get('limit') and not 0<=now-w['since']<=w['limit']:add('NOT_SETTLED:'+w['word'],s['epoch'],'NOT_SETTLED','what: %s has been going on for longer than all its limits allow'%w['word'],gate,'since: '+when(w['since']),'what to do: call the coordinator of this project, who reads its log first. Restart or replace no program before: that breaks what is still going on')
-  elif w and not w.get('limit') and not 0<=now-w['since']<=WAY:add('NOT_SETTLED:'+w['word'],s['epoch'],'NOT_SETTLED','what: the coordinator does not come to an end: '+w['word'],gate,'since: '+when(w['since']),command if s['command'] else 'what to do: look at its log; deploy it again')
+  elif w and not w.get('limit') and not 0<=now-w['since']<=WAY:add('NOT_SETTLED:'+w['word'],s['epoch'],'NOT_SETTLED','what: the coordinator does not come to an end: '+w['word'],gate,'since: '+when(w['since']),'what to do: '+s['command'] if s['command'] else 'what to do: call the coordinator of this project, who reads its log first')
   if self.quiet>=QUIET:add('NOT_HEARD',s['heard'],'NOT_HEARD','what: the coordinator does not report. Nobody knows whether the business is open.','last heard: '+(when(s['heard'])+(', at '+w['word'] if w else '') if s['heard'] else 'never'),'what to do: look in Railway whether the coordinator runs. If it has stopped, deploy it again. If it runs, leave it alone and call the coordinator of this project')
   x=self.day_without(now)
   if x and not (blocked and (x[2]is None or x[0]!=x[2]['due'])): # as long as no backup can begin, that state is told every day, and not each day by itself as well
@@ -284,12 +289,12 @@ class Schedule:
    add('NO_BACKUP:%d:%s'%(due,what),0,{'FAILED':'BACKUP_FAILED','OVERDUE':'OVERDUE','MISSING':'MISSING_TRIGGER'}[what],'what: no complete backup for the due of '+when(due),
     {'FAILED':'It failed'+(', and no other backup is begun until a person has ended it.' if blocks else '.'),'OVERDUE':'It was begun and has not ended.','MISSING':'None was begun.' if (s.get('refusal')or{}).get('due')==due else 'None was begun: backup-trigger did not come, or the coordinator did not hear it.'}[what],
     *(['The one that has to be ended first is that of '+when(v['due'])] if blocks and v['due']!=due else []),
-    *self.reason(s.get('refusal'),due,command if blocks or s['command'] or t else None),once=True)
+    *self.reason(s.get('refusal'),due,command if blocks or own or t else None),once=True)
   for key,n in sorted({**s.get('notices',{}),**self.own}.items()):self.notice(add,key,n)
   for key,n in sorted(self.meta('notes',{}).items()):
    if key!='RECOVERY_LOCKED':
     if n['at']>done:add(key,n['identity'],'ARCHIVE_FULL','what: the four incident slots of %s are full; no backup until they are looked at'%key.split(':')[1],'since: '+when(n['at']),'what to do: see the runbook, finite incidents')
-   elif not (t and t['word']==key):add(key,n['identity'],'LOCKED','what: a recovery was refused and stays locked','since: '+when(n['at']),'what to do: see the runbook, recovery')
+   elif not (t and t['word'].startswith(key)):add(key,n['identity'],'LOCKED','what: a recovery was refused and stays locked','since: '+when(n['at']),'what to do: see the runbook, recovery')
   o=s['opened']
   if o and 0<=now//86400-o['day']<=2:add('OPENED_BY_ITSELF:%d'%o['day'],0,'OPENED_BY_ITSELF','On %s services restarted cleanly. All five were shut for a moment and opened again by themselves, %d time%s.'%(when(o['day']*86400)[:10],o['times'],'' if o['times']==1 else 's'),'Nothing is to be done if somebody deployed that day. Otherwise look why they restart.',once=True,bad=False)
   for key,at in self.meta('tests',{}).items():

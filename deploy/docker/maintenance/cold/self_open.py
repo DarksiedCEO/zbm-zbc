@@ -25,11 +25,11 @@ HELPS={ # words that no command ends
  'THE_DUE_IS_TOO_FAR_AHEAD':'contact the coordinator of this project first. BACKUP_FIRST_DUE_UTC_SECONDS of the observer or a clock is wrong',
  'THE_COORDINATOR_HAS_NO_ROOM_FOR_A_BACKUP_AND_ITS_WAY_BACK':'contact the coordinator of this project first. The volume of the coordinator is nearly full, and give no other command before',
  'THE_COORDINATOR_CANNOT_WRITE':'contact the coordinator of this project first. The volume of the coordinator is full or broken'}
-EVERY=5;HOUR=3600;MOST=3;PATIENCE=900
+HEARD='wait, it goes on by itself. Look in Railway whether the service that is named runs. Restart or replace nothing else, and give no command'
+EVERY=5;HOUR=3600;MOST=3;PATIENCE=840 # shorter than the time after which the observer calls a waiting endless (WAY): one mail, about the service
 class SelfOpen:
- def __init__(self,c,now=time.time,opens=True):
-  self.opens=opens # False: the recovery role looks and tells, and a person opens
-  self.condition=Condition(c);self.states={};self.notices=[];self.late=None;self.c=c;self.now=now;self.path=c.root/'self-open.json';self.said=None;self.seen=None;self.missing=None;self.about=None;self.cause={};self.standing=Standing(c.observer);self.down={}
+ def __init__(self,c,now=time.time):
+  self.condition=Condition(c);self.states={};self.notices=[];self.late=None;self.c=c;self.now=now;self.path=c.root/'self-open.json';self.said=None;self.seen=None;self.missing=None;self.silence=None;self.about=None;self.cause={};self.standing=Standing(c.observer);self.down={}
  def number(self):return (before(self.c) or {}).get('number',0)
  def record(self):
   """opened: when. shut: after which reopening it was too often. counted, days: how often it opened by itself, day by day."""
@@ -48,6 +48,9 @@ class SelfOpen:
  def look(self):
   """One look. Whatever goes wrong here opens nothing, and says nothing about shut unless one of the six is."""
   try:
+   if self.c.doc['phase']=='PUBLISHING' and self.c.front.opened and not self.busy():
+    try:self.c.last_word_of_it()
+    except (OSError,Refused):pass # asked again; until then no backup begins
    if self.busy():result='BUSY';self.fallen()
    else:self.down={};self.count();result=self.judge()
   except Exception as exc:self.why=word(exc);result=('NO_BACKUP_CAN_BEGIN_' if self.all_open() else 'STAYS_SHUT_')+self.why
@@ -85,15 +88,20 @@ class SelfOpen:
  def report(self,result):
   c=self.c;now=self.now();member=self.about;kind,reason='way',result;under=work(c) if result=='BUSY' else None
   if under:reason=under[0]
+  quiet=c.silences.told() if under and not c.front.opened else None
   for start,k in (('STAYS_SHUT_','shut'),('NO_BACKUP_CAN_BEGIN_','blocked')):
    if result.startswith(start):kind,reason=k,result.removeprefix(start)
   if result=='FINE':kind='fine'
+  if quiet is not None:kind,member,reason,under='shut',quiet or None,'NO_ANSWER_FOR_15_MINUTES_WHILE_'+under[0],None # told, and it goes on
+  if quiet is not None and (reason,member)!=self.silence:c.tell(reason,member)
+  self.silence=(reason,member) if quiet is not None else None
   broke=(before(c) or {}).get('broke') if reason=='REARM_NOT_DONE' else None
   if broke:member,reason=broke['member'],broke['reason']
   doubt=self.doubt() if result!='BUSY' else []
   if kind=='shut' and doubt:member=','.join(doubt) # every one of them has to be deployed again, and they are named at once
   if kind=='fine' and missing(c.root,c.doc):kind='shut';reason='GOOD_LOCATOR_NOT_KNOWN';member=None
-  if reason.endswith('PROGRAMS_OF_DIFFERENT_VERSIONS'): # in the middle of a release, or after a half one
+  if quiet is not None:ends=[HEARD]
+  elif reason.endswith('PROGRAMS_OF_DIFFERENT_VERSIONS'): # in the middle of a release, or after a half one
    talks={'coordinator':TALK,**{m:speaks(v) for m,v in self.states.items()}};ends=['deploy %s again, of the same commit as the others'%' and '.join(m for m,n in talks.items() if n<max(talks.values()))]
   elif reason.startswith('THE_LEDGER_IS_TOO_LARGE'):ends=['contact the coordinator of this project first, and deploy no service until then']
   elif reason in HELPS:ends=[HELPS[reason]%{'who':member or 'that service'}]
@@ -101,7 +109,7 @@ class SelfOpen:
   elif kind in ('shut','blocked') and reason!='GOOD_LOCATOR_NOT_KNOWN':
    ends=['deploy %s again'%(member or 'that service').replace(',',' and ')] if reason.endswith('DEPLOY_IT_AGAIN_FIRST') or reason in ('OWNER_DOES_NOT_ANSWER','THE_SERVICE_IS_IN_DOUBT','ITS_TIMETABLE_DOES_NOT_ANSWER','ITS_SCHEDULED_WORK_IS_UNDER_WAY') or kind=='shut' and doubt else ['end the open ssh session of %s or deploy it again'%(member or 'that service')] if reason.startswith('ANOTHER_PROCESS_') else []
    ends+=([command(c.doc)] if to_end(c.doc) else [])+['repair reopen']
-  elif reason=='WAITS_FOR_AN_APPLICATION':ends=['deploy %s again, then repair reopen'%(member or 'that service').replace(',',' and ')]
+  elif reason in ('WAITS_FOR_AN_APPLICATION','WAITS_FOR_AN_OWNER'):ends=['deploy %s again, then repair reopen'%(member or 'that service').replace(',',' and ')]
   else:ends=[]
   days=[d for d in self.record()['days'] if d[0]<int(now)//86400]
   self.standing.say({'run':c.doc['run'],'limit':under[1] if under else None,'kind':kind,'word':reason[:96],'member':member,'command':', then '.join(ends) or None,'open':bool(c.front.opened),
@@ -132,7 +140,7 @@ class SelfOpen:
   with c.control_lock: # booking and worker are one step under it; nothing begins while this is judged
    if self.busy():return 'BUSY'
    if c.doc is not seen:return 'SETTLES' # something ended while they were asked: old answers are not measured against a new run.json
-   finish(c,states);view=c.observer.call('/status',{'kind':'monitor_status'});why=could_book(c,states,view)
+   finish(c,states);view=c.observer.call('/status',{'kind':'monitor_status'});c.next_due=view['monitoring']['expected_due'];why=could_book(c,states,view)
    if why is None:return 'FINE'
    done=self.mend(view)
    if done:return done
@@ -140,7 +148,6 @@ class SelfOpen:
    if not idle(c.doc):
     self.about=','.join(m for m,v in states.items() if v.get('phase')!='OPEN' or v.get('in_doubt',True)) or None;return 'STAYS_SHUT_RUN_NOT_IDLE'
    if all(v.get('boot')==c.doc['boots'].get(m) and v.get('phase')=='OPEN' and v.get('fenced')is False for m,v in states.items()): # only the entrance is shut: it came up before they answered
-    if not self.opens:return 'STAYS_SHUT_THE_ENTRANCE_IS_SHUT'
     reason=c.found_open()
     if reason is not None:return 'STAYS_SHUT_'+reason
     c.front.open();return 'FOUND_OPEN'
@@ -152,7 +159,6 @@ class SelfOpen:
   if wait:self.about=','.join(wait);return 'WAITS_FOR_AN_APPLICATION'
   try:ask_all(c,states,'ITSELF')
   finally:self.about=c.about
-  if not self.opens:return 'STAYS_SHUT_A_SERVICE_WAS_DEPLOYED_AGAIN'
   boots={m:v['boot'] for m,v in states.items()}
   if boots!=self.seen:self.seen=boots;return 'SETTLES' # several may restart one after the other: one reopening for all
   observer_binding(c,'ITSELF')

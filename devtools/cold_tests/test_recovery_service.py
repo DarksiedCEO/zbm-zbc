@@ -11,14 +11,17 @@ class ServiceTests(unittest.TestCase):
   scope={k:k+'_test' for k in ('account','invoice','client','session','payment_intent','acceptance','tenant','audit')};scope['mode']='TEST'
   cfg={'token':'a'*64,'password':'synthetic-password','credentials':{'key_id':'id','key':'key'},'stripe_key':'_'.join(('sk','test','key')),'gateway_auth':{'service_token':'service','caller_token':'caller'}}
   with tempfile.TemporaryDirectory() as d:
-   with patch('recovery_service.threading.Thread'):
+   with patch('recovery_service.threading.Thread'),patch('recovery_service.threading.Timer'),patch.object(Service,'checks'),patch('recovery_service.construct_coordinator',side_effect=RuntimeError),patch('recovery_service.controller.retain_locked'):
     s=Service(Path(d).resolve(),cfg);v=s.dispatch('/submit',{'kind':'recover','selection':selection,'scope':scope})
-    self.assertEqual(v['state'],'RUNNING');self.assertTrue((Path(d)/'recovery-selection.json').exists())
+    self.assertEqual(v['state'],'CHECKS');self.assertFalse((Path(d)/'recovery-selection.json').exists())
     self.assertEqual(s.dispatch('/submit',{'kind':'recover','selection':selection,'scope':scope}),v)
     changed=json.loads(json.dumps(selection));changed['locator']['snapshot']='d'*64
     with self.assertRaises(Refused):s.dispatch('/submit',{'kind':'recover','selection':changed,'scope':scope})
+    s.work();self.assertTrue((Path(d)/'recovery-selection.json').exists())
    os=__import__('os');os.close(s.fd);s.fd=None
-   r=Service(Path(d).resolve(),cfg);self.assertEqual(r.status()['state'],'LOCKED');self.assertIsNone(r.worker);os.close(r.fd);r.fd=None
+   r=Service(Path(d).resolve(),cfg);self.assertEqual((r.status()['state'],r.status()['tries'],r.why['word']),('WAIT',1,'RUNTIMEERROR'));self.assertIsNone(r.worker)
+   with self.assertRaises(Refused):r.dispatch('/submit',{'kind':'recover','selection':changed,'scope':scope}) # another selection is never taken
+   self.assertIsNone(r.worker);os.close(r.fd);r.fd=None
  def test_next_namespace_is_not_selected_catalog(self):
   from recovery_service import construct_coordinator
   cfg={'token':'a'*64,'password':'pw','credentials':{'key_id':'id','key':'key'}}

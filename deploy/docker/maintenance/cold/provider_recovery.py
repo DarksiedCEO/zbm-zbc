@@ -5,8 +5,20 @@ All network operations are fixed Stripe GETs through the actual Finance adapter.
 The caller holds external admission closed and owns a complete native evidence
 snapshot; a supplied boolean, receipt list, or operator assertion is not proof.
 """
-import json,re,time,hashlib
+import copy,json,re,time,hashlib
+from contradiction import contradicts,marked
+from under_way import SILENCE
 class Refused(ValueError):pass
+class Patient:
+ """Stripe, for reading: a GET without an answer, or with one that is not about the question (429, 5xx), is asked again. Nothing else is ever sent."""
+ def __init__(self,port,seconds=SILENCE):self.port=port;self.seconds=seconds
+ def _call(self,method,path,**more):
+  if method!='GET':raise Refused('provider reads only')
+  end=time.monotonic()+self.seconds
+  while True:
+   kind,status,value=self.port._call('GET',path,**more)
+   if kind=='ok' or kind=='http' and status!=429 and status<500 or time.monotonic()>end:return kind,status,value
+   time.sleep(2)
 VERSION='2026-09-30.endive'
 TYPES={'checkout.session.completed','payment_intent.succeeded','charge.succeeded','charge.refunded'}
 def digest(v):return hashlib.sha256(json.dumps(v,sort_keys=True,separators=(',',':'),allow_nan=False).encode()).hexdigest()
@@ -27,7 +39,7 @@ class ProviderInterval:
   return value
  def account_check(self):
   a=self.get('/v1/account')
-  if a.get('object')!='account' or a.get('id')!=self.account:raise Refused('provider account mismatch')
+  if a.get('object')!='account' or a.get('id')!=self.account:raise contradicts(Refused('provider account mismatch'))
  def inventory(self):
   self.account_check();events={};cursor=None;last=None
   for page in range(10):
@@ -36,13 +48,13 @@ class ProviderInterval:
    v=self.get('/v1/events',q)
    if v.get('object')!='list' or v.get('url')!='/v1/events' or type(v.get('has_more'))is not bool or type(v.get('data'))is not list or len(v['data'])>100:raise Refused('event page shape')
    for ev in v['data']:
-    if type(ev)is not dict or ev.get('object')!='event' or ev.get('livemode')is not self.live or ev.get('api_version')!=VERSION or ev.get('type') not in TYPES:raise Refused('unsupported event scope')
+    if type(ev)is not dict or ev.get('object')!='event' or ev.get('livemode')is not self.live or ev.get('api_version')!=VERSION or ev.get('type') not in TYPES:raise contradicts(Refused('unsupported event scope'))
     eid=ev.get('id');created=ev.get('created');obj=ev.get('data',{}).get('object',{})
     if type(eid)is not str or not re.fullmatch('evt_[A-Za-z0-9_]{1,120}',eid) or eid in events or not integer(created) or not self.cutoff<=created<=self.through or (last is not None and created>last):raise Refused('event identity/order')
     if type(obj)is not dict or type(obj.get('id'))is not str:raise Refused('event object')
     typ=ev['type'];oid=obj['id']
     matches=(oid==self.session if typ.startswith('checkout.') else oid==self.pi if typ.startswith('payment_intent.') else obj.get('payment_intent')==self.pi)
-    if not matches:raise Refused('outside fixed first-client scope')
+    if not matches:raise contradicts(Refused('outside fixed first-client scope'))
     events[eid]={'type':typ,'object_id':oid,'created':created,'object_sha256':digest(obj)};last=created
    if not v['has_more']:
     self.account_check()
@@ -62,27 +74,37 @@ class ProviderInterval:
   return observed
  def provider_money(self,invoice):
   from recovery_money import cents
-  if type(invoice)is not dict or invoice.get('invoice_id')!=self.invoice or invoice.get('client_id')!=self.client or invoice.get('currency')!='USD':raise Refused('restored invoice currency/identity')
+  if type(invoice)is not dict or invoice.get('invoice_id')!=self.invoice or invoice.get('client_id')!=self.client or invoice.get('currency')!='USD':raise contradicts(Refused('restored invoice currency/identity'))
   amount=cents(invoice.get('total'))
-  if amount<=0:raise Refused('restored invoice amount')
+  if amount<=0:raise contradicts(Refused('restored invoice amount'))
   s=self.get('/v1/checkout/sessions/'+self.session)
-  if s.get('id')!=self.session or s.get('object')!='checkout.session' or s.get('livemode')is not self.live or s.get('payment_intent')!=self.pi or s.get('client_reference_id')!=self.invoice or s.get('currency')!='usd' or s.get('amount_total')!=amount or s.get('payment_status')!='paid':raise Refused('checkout binding')
+  if s.get('id')!=self.session or s.get('object')!='checkout.session' or s.get('livemode')is not self.live or s.get('payment_intent')!=self.pi or s.get('client_reference_id')!=self.invoice or s.get('currency')!='usd' or s.get('amount_total')!=amount or s.get('payment_status')!='paid':raise contradicts(Refused('checkout binding'))
   p=self.get('/v1/payment_intents/'+self.pi,[('expand[]','latest_charge.balance_transaction')])
   ch=p.get('latest_charge');bt=ch.get('balance_transaction') if isinstance(ch,dict) else None
-  if p.get('id')!=self.pi or p.get('object')!='payment_intent' or p.get('livemode')is not self.live or p.get('status')!='succeeded' or p.get('currency')!='usd' or p.get('amount_received')!=amount or p.get('metadata',{}).get('invoice_id')!=self.invoice:raise Refused('payment binding')
-  if not isinstance(ch,dict) or ch.get('livemode')is not self.live or ch.get('payment_intent')!=self.pi or ch.get('currency')!='usd' or ch.get('amount')!=amount or not integer(ch.get('amount_refunded')) or not 0<=ch['amount_refunded']<=amount or not isinstance(bt,dict):raise Refused('charge binding')
-  if bt.get('currency')!='usd' or bt.get('amount')!=amount or not integer(bt.get('fee')) or not 0<=bt['fee']<amount or bt.get('net')!=amount-bt['fee']:raise Refused('fee binding')
+  if p.get('id')!=self.pi or p.get('object')!='payment_intent' or p.get('livemode')is not self.live or p.get('status')!='succeeded' or p.get('currency')!='usd' or p.get('amount_received')!=amount or p.get('metadata',{}).get('invoice_id')!=self.invoice:raise contradicts(Refused('payment binding'))
+  if isinstance(ch,dict) and bt is None:raise Refused('provider fee not known yet')
+  if not isinstance(ch,dict) or ch.get('livemode')is not self.live or ch.get('payment_intent')!=self.pi or ch.get('currency')!='usd' or ch.get('amount')!=amount or not integer(ch.get('amount_refunded')) or not 0<=ch['amount_refunded']<=amount or not isinstance(bt,dict):raise contradicts(Refused('charge binding'))
+  if bt.get('currency')!='usd' or bt.get('amount')!=amount or not integer(bt.get('fee')) or not 0<=bt['fee']<amount or bt.get('net')!=amount-bt['fee']:raise contradicts(Refused('fee binding'))
   return {'amount_cents':amount,'fee_cents':bt['fee'],'refund_cents':ch['amount_refunded']}
  def reconcile(self,inventory,snapshot):
+  """A payment or a refund that came in while the recovery works makes the amounts differ: that contradicts nothing, and the next try has its event."""
+  try:return self.compare(inventory,snapshot)
+  except ValueError as exc:
+   if marked(exc):
+    later=copy.copy(self);later.through=max(self.through,int(time.time()))
+    if later.inventory()['events']!=inventory['events']:raise Refused('provider inventory changed') from None
+   raise
+ def compare(self,inventory,snapshot):
   if inventory!=self.inventory():raise Refused('provider inventory changed')
   if type(snapshot)is not dict or set(snapshot)!={'journal','ledger_events','finance_log','invoice'} or snapshot['journal'].get('next_cursor') is not None:raise Refused('complete closed evidence required')
   self.require_deliveries(inventory,snapshot['finance_log'])
-  from recovery_money import check
+  from recovery_money import check,Refused as MoneyRefused
   money=self.provider_money(snapshot['invoice']);entries=snapshot['journal']['entries'];payments=[x for x in entries if x.get('memo_code')=='F13']
-  if len(payments)!=1:raise Refused('single payment scope')
-  proof=check(entries,snapshot['ledger_events'],finance_log=snapshot['finance_log'],invoice_id=self.invoice,client_id=self.client,receipt_id=payments[0]['source']['id'],payment_intent=self.pi,**money)
+  if len(payments)!=1:raise contradicts(Refused('single payment scope'))
+  try:proof=check(entries,snapshot['ledger_events'],finance_log=snapshot['finance_log'],invoice_id=self.invoice,client_id=self.client,receipt_id=payments[0]['source']['id'],payment_intent=self.pi,**money)
+  except MoneyRefused as exc:raise contradicts(exc)
   inv=snapshot['invoice']
-  if inv.get('invoice_id')!=self.invoice or inv.get('client_id')!=self.client or inv.get('held_compliance') is not None or inv.get('status')!=('issued' if money['refund_cents']==money['amount_cents'] else 'paid') or inv.get('refunded')!=f"{money['refund_cents']//100}.{money['refund_cents']%100:02d}":raise Refused('invoice readback')
+  if inv.get('invoice_id')!=self.invoice or inv.get('client_id')!=self.client or inv.get('held_compliance') is not None or inv.get('status')!=('issued' if money['refund_cents']==money['amount_cents'] else 'paid') or inv.get('refunded')!=f"{money['refund_cents']//100}.{money['refund_cents']%100:02d}":raise contradicts(Refused('invoice readback'))
   return {'state':'RECONCILED_CLOSED','mode':'LIVE' if self.live else 'TEST','provider_inventory':inventory,'money':proof,'business_admission':'NOT_OPENED'}
  def wait(self,read_closed_snapshot,*,seconds=60):
   if type(seconds)is not int or not 1<=seconds<=180:raise Refused('wait bound')

@@ -9,6 +9,9 @@ import threading,time
 EVERY=15
 # SEO's own state waits for a lock that it holds while it reads the Ledger: whether it answers is asked elsewhere, at its fixed list of prices.
 SEO=('local log line ','the ledger holds anchors of another','the ledger holds anchors beyond') # not: the Ledger could not be read, or something is still to be settled
+def certain(seen):
+ """SEO says itself that its own store is damaged."""
+ return type(seen)is dict and seen.get('ok')is False and str(seen.get('problem')).startswith(SEO)
 def ask(o):
  """True: bad. False: it answers and knows of nothing. Anything else raises, and counts as no answer."""
  if o.member=='ledger':
@@ -18,7 +21,7 @@ def ask(o):
  code,v=o.req(*(('/seo/v1/status',o.headers()) if o.member=='seo' else ('/health',)))
  if code not in (200,503) or type(v.get('status'))is not str:raise ValueError('no answer')
  seen=v.get('integrity') if o.member=='seo' else None
- return v['status']=='closed' or v.get('log_write_fault')is True or type(seen)is dict and seen.get('ok')is False and str(seen.get('problem')).startswith(SEO)
+ return v['status']=='closed' or v.get('log_write_fault')is True or certain(seen)
 class Watch:
  def __init__(self,o,clock=time.monotonic):self.o=o;self.clock=clock;self.child=None;self.good=self.heard=0;self.working=False;self.bad=False;self.asking=threading.Lock();self.thread=None
  def running(self):return self.o.child if self.o.phase=='OPEN' else None

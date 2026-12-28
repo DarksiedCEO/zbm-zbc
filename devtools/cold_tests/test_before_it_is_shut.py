@@ -14,7 +14,6 @@ import cold_capture
 import condition
 import could_book
 import owner_rearm
-import recovery_service
 import schedule_state
 import self_open
 import test_a_person_is_told as told
@@ -266,35 +265,6 @@ class TheApplication(told.Sitting):
         o.req = slow
         w.look()
         self.assertEqual((w.bad, w.says()), (False, None))
-
-
-class AfterARecovery(told.Sitting):
-    def test_the_same_look_and_the_same_words_but_a_person_opens(self):
-        """R32-NEM-3."""
-        w = self.begin()
-        self.look = self_open.SelfOpen(w.c, now=lambda: self.now, opens=False)
-        self.go(DAY, trigger=True)
-        self.assertEqual((len(w.b2), self.mails), (5, []))
-        w.deploy("finance")
-        self.go(3 * DAY)
-        self.assertGreaterEqual(len(self.taken("LOCKED", "finance stays shut")), 3)
-        self.assertTrue(self.operator(w))
-        self.go(900)
-        w.deploy("seo", clean=True)
-        self.assertEqual({self.look.look() for _ in range(4)}, {"STAYS_SHUT_A_SERVICE_WAS_DEPLOYED_AGAIN"})
-        self.assertEqual(sum(o.front.opened for o in w.owners.values()), 4)
-        self.assertTrue(self.operator(w))
-        w.c.save({**w.c.doc, "recovery_bootstrap": {"state": "RETAINED"}})  # as a recovery leaves its run
-        self.mails.clear()
-        self.go(900)
-        self.assertEqual(self.mails, [])
-        w.deploy("legal")
-        self.go(DAY)
-        self.assertGreaterEqual(len(self.taken("LOCKED", "legal stays shut", "repair reopen")), 1)
-        self.assertTrue(self.operator(w))
-
-    def test_the_service_uses_it(self):
-        self.assertIn("SelfOpen(service.co,opens=False)", open(recovery_service.__file__).read())
 
 
 class TheEntrance(told.Sitting):
@@ -641,7 +611,7 @@ class ClocksThatWereAhead(told.TheSecondVoice):
                     self.assertTrue(self.operator(w))
 
 
-for cls in (Refusals, TheApplication, AfterARecovery, TheEntrance, OldVolumes, AnyFileUnreadable, TheTrigger, ClocksThatWereAhead):
+for cls in (Refusals, TheApplication, TheEntrance, OldVolumes, AnyFileUnreadable, TheTrigger, ClocksThatWereAhead):
     for base in cls.__mro__[1:]:
         for name in vars(base):
             if name.startswith("test_") and name not in vars(cls):

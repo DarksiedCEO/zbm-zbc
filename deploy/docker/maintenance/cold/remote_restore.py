@@ -6,19 +6,20 @@ from b2_catalog import CATBASE
 from member_limits import limits
 from capacity_policy import output_bytes
 from bounded_process import Budget,run_fixed
+from contradiction import contradicts
 
 def validate_catalog(loc,cat):
  fields={'schema','set_id','repository','snapshot','catalog_sha256','members_sha256','seals_sha256'}
  if type(loc)is not dict or set(loc)!=fields or loc['schema']!='b2-catalog-locator-v1' or not isinstance(loc['set_id'],str) or not re.fullmatch('cold-[0-9a-f]{32}',loc['set_id']):raise b.Refused('LOCATOR_SCHEMA')
  run=loc['set_id']
  if loc['repository']!=CATBASE+run or not all(b.hexid(loc[k]) for k in ('snapshot','catalog_sha256','members_sha256','seals_sha256')):raise b.Refused('LOCATOR_BINDING')
- if type(cat)is not dict or set(cat)!={'schema','set_id','members','seals_sha256'} or cat['schema']!='b2-restic-catalog-v1' or cat['set_id']!=run or cat['seals_sha256']!=loc['seals_sha256'] or type(cat['members'])is not dict or set(cat['members'])!=set(b.MEMBERS) or b.digest(cat)!=loc['catalog_sha256'] or b.digest(cat['members'])!=loc['members_sha256']:raise b.Refused('CATALOG_BINDING')
+ if type(cat)is not dict or set(cat)!={'schema','set_id','members','seals_sha256'} or cat['schema']!='b2-restic-catalog-v1' or cat['set_id']!=run or cat['seals_sha256']!=loc['seals_sha256'] or type(cat['members'])is not dict or set(cat['members'])!=set(b.MEMBERS) or b.digest(cat)!=loc['catalog_sha256'] or b.digest(cat['members'])!=loc['members_sha256']:raise contradicts(b.Refused('CATALOG_BINDING'))
  for m,v in cat['members'].items():
-  if type(v)is not dict or set(v)!={'schema','set_id','member','repository','source_snapshot','snapshot','manifest_sha256','seal_sha256','verification'} or v['schema']!='b2-restic-member-v1' or v['member']!=m or v['set_id']!=run or v['repository']!=b.BASE+run+'/'+m or v['verification']!='full-read-data-and-exact-file-dumps' or not all(b.hexid(v[k]) for k in ('source_snapshot','snapshot','manifest_sha256','seal_sha256')):raise b.Refused('MEMBER_BINDING')
+  if type(v)is not dict or set(v)!={'schema','set_id','member','repository','source_snapshot','snapshot','manifest_sha256','seal_sha256','verification'} or v['schema']!='b2-restic-member-v1' or v['member']!=m or v['set_id']!=run or v['repository']!=b.BASE+run+'/'+m or v['verification']!='full-read-data-and-exact-file-dumps' or not all(b.hexid(v[k]) for k in ('source_snapshot','snapshot','manifest_sha256','seal_sha256')):raise contradicts(b.Refused('MEMBER_BINDING'))
  return run
 
 def validate_manifest(value,receipt):
- if type(value)is not dict or set(value)!={'member','set_id','files'} or value['member']!=receipt['member'] or value['set_id']!=receipt['set_id'] or b.digest(value)!=receipt['manifest_sha256']:raise b.Refused('MANIFEST_BINDING')
+ if type(value)is not dict or set(value)!={'member','set_id','files'} or value['member']!=receipt['member'] or value['set_id']!=receipt['set_id'] or b.digest(value)!=receipt['manifest_sha256']:raise contradicts(b.Refused('MANIFEST_BINDING'))
  b.files_shape(value['files'],32,limits(receipt['member'])['source'])
  if 'manifest.json' in value['files']:raise b.Refused('MANIFEST_ALIAS')
  return value
@@ -31,7 +32,16 @@ def tree(raw,expected):
   row=b.decode(line)
   if type(row)is not dict or row.get('type') not in (None,'dir','file'):raise b.Refused('TREE_TYPE')
   if row.get('type')=='file':paths.append(row.get('path'))
- if len(paths)!=len(set(paths)) or set(paths)!=set(expected):raise b.Refused('TREE_COVERAGE')
+ if len(paths)!=len(set(paths)) or set(paths)!=set(expected):raise contradicts(b.Refused('TREE_COVERAGE'))
+
+def readable(password,value,locator):
+ """Does B2 answer, and is this catalog there and the one that is meant? One look; nothing is written anywhere."""
+ import tempfile
+ from restore_transport import credentials
+ credentials(password,value);b.verify_binary();args=('dump','--no-lock',locator['snapshot'],'/catalog.json');b.operational_command(locator['repository'],args)
+ with tempfile.TemporaryDirectory() as scratch:
+  env={'PATH':'/usr/bin:/bin','HOME':scratch,'TMPDIR':scratch,'RESTIC_PASSWORD':password,'AWS_ACCESS_KEY_ID':value['key_id'],'AWS_SECRET_ACCESS_KEY':value['application_key'],'AWS_DEFAULT_REGION':'us-west-004'}
+  validate_catalog(locator,b.decode(run_fixed([str(b.BINARY),'--no-cache','-r',locator['repository'],*args],env=env,cwd=Path(scratch),budget=Budget.start(seconds=b.allowed(1,1,0),commands=1,output_bytes=b.MIB),output_limit=b.MIB)))
 
 def restore(password,token,locator,expected=None,*,_b2_credentials=None):
  if token is not None or expected is not None or _b2_credentials is None:raise b.Refused('FIXED_B2_ONLY')

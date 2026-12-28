@@ -45,6 +45,6 @@ def current_journal(o,p):
  if decode(read(o.journal.path,524288))!=j:raise Refused('journal disk mismatch')
  if j.get('member')!=o.member or not p['floor']<=of(j)<p['number'] or j.get('last_success')not in p['known_successes'] or by!='PERSON' and j.get('retired_resolution_sha256'):raise Refused(FIT)
  recovery=j.get('last_recovery')
- if recovery and j.get('run')is not None and (by!='PERSON' or j['run']==recovery.get('proof',{}).get('run')):raise Refused('a recovered run is not begun again')
+ if recovery and j.get('run')is not None and j['run']==recovery.get('proof',{}).get('run'):raise Refused('a recovered run is not begun again')
  if by=='PERSON' and not p['ended'] and any(v.get('action')in COPY for v in (j.get('operations')or{}).values()):raise Refused(FIT) # the coordinator's file would have named the command: it is older than this backup
  if by!='PERSON' and not idle(j):raise Refused('idle retired journal required')

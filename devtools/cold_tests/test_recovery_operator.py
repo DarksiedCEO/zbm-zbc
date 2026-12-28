@@ -16,12 +16,12 @@ class Operator(unittest.TestCase):
   with self.assertRaises(Refused):request_from_text('x'*16385)
  def test_a_lost_submit_is_the_very_same_once_more(self):
   request={'kind':'recover'};digest=hashlib.sha256(canonical(request)).hexdigest();client=Mock()
-  client.call.side_effect=[NoAnswer('TimeoutError'),{'state':'RUNNING'},{'state':'RUNNING','request_sha256':digest},{'state':'OPEN','request_sha256':digest}]
+  client.call.side_effect=[NoAnswer('TimeoutError'),{'state':'RUNNING'},{'state':'RUNNING','request_sha256':digest,'why':None,'tries':1,'command':None},{'state':'OPEN','request_sha256':digest,'why':None,'tries':1,'command':None}]
   times=iter([0,1,2]);result=wait_result(client,request,clock=lambda:next(times),sleep=lambda _:None)
   self.assertEqual(result['state'],'OPEN');self.assertEqual([x.args[0] for x in client.call.call_args_list],['/submit','/submit','/status','/status'])
  def test_conflict_locked_or_unbound_cannot_succeed(self):
   req={'kind':'recover'};digest=hashlib.sha256(canonical(req)).hexdigest()
-  for response in ({'state':'OPEN','request_sha256':'a'*64},{'state':'LOCKED','request_sha256':digest},{'state':'WAIT','request_sha256':None}):
+  for response in ({'state':'OPEN','request_sha256':'a'*64,'why':None,'tries':1,'command':None},{'state':'LOCKED','request_sha256':digest,'why':None,'tries':1,'command':None},{'state':'WAIT','request_sha256':None,'why':None,'tries':1,'command':None}):
    client=Mock();client.call.side_effect=[{},response]
    with self.assertRaises(Refused):wait_result(client,req,clock=lambda:0,sleep=lambda _:None)
  def test_whole_deadline(self):

@@ -83,7 +83,7 @@ class Teller:
   answer=answer if type(answer)is dict else {};pid=answer.get('provider_message_id');before=row['last']
   if answer.get('outcome')=='accepted' and type(pid)is str and 0<len(pid)<=256:row=dict(row,told=o['epoch'],times=[*row['times'],t][-8:],open=None,last='ACCEPTED',provider_id=pid)
   else:row=dict(row,last='FAILED' if answer.get('outcome')=='failed' else 'UNKNOWN',provider_id=None)
-  row['of']=o['epoch'];first=(a,k)not in self.logged;self.logged.add((a,k)) # the log of this very start says it too, if nothing has changed since the last one
+  row['of']=[o['epoch'],o['first']];first=(a,k)not in self.logged;self.logged.add((a,k)) # the log of this very start says it too, if nothing has changed since the last one
   self.outbox.put(a,k,row)
   if first or row['last']!=before or row['last']=='ACCEPTED':self.log(k)
   return a,k,row['last']
@@ -91,8 +91,9 @@ class Teller:
   rows=self.outbox.rows();return [rows.get((a,key),NEW) for a in ADDRESSES]
  def ids(self,key):return [r['provider_id'] for r in self.words(key) if r['provider_id']]
  def results(self,key):
-  """What came of the mail about the same occurrence at both addresses; None until both were tried for it."""
-  p,s=self.words(key);return (p['last'],s['last']) if p['last'] and s['last'] and p.get('of')==s.get('of') else None
+  """What came of the mail about the same occurrence at both addresses, of the same day; None until both were tried for it."""
+  p,s=self.words(key);a,b=p.get('of'),s.get('of')
+  return (p['last'],s['last']) if p['last'] and s['last'] and type(a)is type(b)is list and a[0]==b[0] and abs(a[1]-b[1])<AGAIN//2 else None
  def log(self,key):
   r=self.results(key)
   if r:say('observer',reason='ALERT',event=key,primary=r[0],secondary=r[1],provider_message_ids=self.ids(key))

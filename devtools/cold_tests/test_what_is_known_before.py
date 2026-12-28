@@ -42,6 +42,7 @@ import schedule_state
 import scheduled_trigger
 import scheduler_channel
 import self_open
+import telling
 import test_a_person_is_told as told
 import under_way
 from test_child_log import Folder
@@ -699,7 +700,7 @@ class WhatHappensIfThePersonObeys(Sitting):
         from standing import Standing
         w = self.begin(due_in=5 * DAY)
         s = recovery_service.Service.__new__(recovery_service.Service)
-        s.lock, s.co, s.state = threading.RLock(), None, "WAIT"
+        s.lock, s.co, s.state, s.why, s.tries = threading.RLock(), None, "WAIT", None, 0
         says = Standing(w.c.observer)
 
         def lasts(seconds):
@@ -717,6 +718,50 @@ class WhatHappensIfThePersonObeys(Sitting):
         lasts(1200)
         self.assertEqual(len(self.taken("NOT_SETTLED", "RECOVERY_RUNNING", "call the coordinator of this project")), 1)
         self.assertFalse([m for m in self.mails if "deploy" in m.text])
+
+    def test_a_service_that_is_away(self):
+        """R37-NEM-1: one mail, about that service. The observer looks every second, the coordinator every five."""
+        w = self.begin(due_in=5 * DAY)
+        told.nobody_answers(self)
+        for n in range(1300):
+            self.now += 1
+            if n % 5 == 0:
+                self.look.look()
+            if n == 100:
+                self.assertEqual((self.look.said, w.observer.schedule.meta("state")["command"]), ("WAITS_FOR_AN_OWNER", "deploy finance again, then repair reopen"))
+            if n > 800:
+                self.tick()
+        self.assertEqual([m.subject for m in self.mails if m.to == telling.ADDRESSES[0]], ["ZBM backup: LOCKED"])
+        self.assertTrue(self.taken("finance stays shut: OWNER_DOES_NOT_ANSWER", "deploy finance again, then repair reopen"))
+        self.assertGreater(schedule_state.WAY, self_open.PATIENCE + self_open.EVERY)
+
+    def test_no_mail_sends_anybody_to_deploy_the_coordinator_while_it_reports(self):
+        w = self.begin()
+        for limit in (None, "inside", "over"):
+            for x in self.every_mail(w, limit):
+                if x["key"] != "NOT_HEARD":
+                    self.assertFalse([line for line in x["lines"] if "deploy it again" in line and "legal" not in line], x)
+
+    def test_the_advice_of_a_standing_trouble_stays(self):
+        """R37-NEM-3: while another service is away its command is still the one that helps."""
+        w = self.begin(due_in=0)
+        w.b2 = None
+        w.due()
+        w.deploy("seo")
+        self.look.look()
+        advice = [line for x in w.observer.schedule.troubles(int(self.now)) for line in x["lines"] if line.startswith("what to do: repair end-backup")]
+        self.assertTrue(advice)
+        told.nobody_answers(self)
+        self.now += 60
+        self.assertEqual(self.look.look(), "WAITS_FOR_AN_OWNER")
+        self.assertTrue(set(advice) <= {line for x in w.observer.schedule.troubles(int(self.now)) for line in x["lines"]})
+
+    def test_inspect_shows_the_next_due(self):
+        w = self.begin(due_in=3600)
+        ask = lambda: w.c.catalog_status("/repair-status", {"kind": "repair_inspect"})["next_due"]  # noqa: E731
+        self.assertIsNone(ask())
+        self.look.look()
+        self.assertEqual(ask(), telling.when(self.due()))
 
     def test_the_list_of_the_copies(self):
         """R36-NEM-5."""

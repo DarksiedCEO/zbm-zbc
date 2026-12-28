@@ -97,6 +97,8 @@ class Owner:
         self.world, self.member, self.boot, self.token = world, member, secrets.token_hex(16), Token(TOKEN)
         self.token.world = world
         self.root, self.source = world.base / member / "control", world.base / member / "store"
+        if (world.base / member / member).is_dir():
+            self.source = world.base / member / member  # a volume as a restore finds and leaves it
         self.source.mkdir(parents=True, exist_ok=True)
         self.layout = NS(backup=world.base / member / "backup", control=self.root)
         (self.source / "store").touch()
@@ -130,7 +132,7 @@ class Owner:
     def view(self, operation=None):
         d = self.journal.doc
         return {"talk": owner_wire.TALK, "member": self.member, "boot": self.boot, "phase": self.phase, "run": d["run"], "child_pid": 7 if self.child else None, "fenced": self.fenced or self.journal.recovered, "in_doubt": self.fenced, "number": d.get("number", 0), "busy": False,
-                "left_in_order": self.left_in_order() is not None, "application": self.application.says(), "last_success": d.get("last_success"), "operations": copy.deepcopy(owner.Owner.visible_operations(self))}
+                "left_in_order": self.left_in_order() is not None, "application": self.application.says(), "last_success": d.get("last_success"), "failure": getattr(self, "failure", None), "operations": copy.deepcopy(owner.Owner.visible_operations(self))}
 
     def start(self, initial=False):
         note.used(self)
@@ -206,6 +208,13 @@ class Owner:
         if self.worker is not None:
             self.worker.join()
         return out
+
+    def cleanup(self):
+        """The end of a supervisor whose application has ended."""
+        self.front.stop()
+        self.release_guard()
+        self.journal.close()
+        self.journal.fd = None
 
     def stop(self, seconds=40):
         self.child = None

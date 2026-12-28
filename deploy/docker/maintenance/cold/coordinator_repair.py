@@ -1,5 +1,5 @@
 """Fixed asynchronous repair control, with no long HTTP effect or caller proof."""
-import copy,threading
+import copy,threading,time
 from functools import wraps
 from owner_wire import Refused
 from repair_state import digest
@@ -19,7 +19,7 @@ def exclusive(fn):
  return call
 
 def inspect(c):
- return {'under_way':says(c),'run':c.doc['run'],'incident_sha256':digest(c.doc),'phase':c.doc['phase'],'repair':copy.deepcopy(c.doc.get('repair_rpc'))}
+ due=getattr(c,'next_due',None);return {'under_way':says(c),'next_due':time.strftime('%Y-%m-%d %H:%M UTC',time.gmtime(due)) if due else None,'run':c.doc['run'],'incident_sha256':digest(c.doc),'phase':c.doc['phase'],'repair':copy.deepcopy(c.doc.get('repair_rpc'))}
 
 def submit(c,body):
  if set(body)!={'command','run','incident_sha256'} or body['command']not in ('retry-upload','finish-cleanup','recover-catalog'):raise Refused('fixed repair command')
