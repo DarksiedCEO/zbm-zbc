@@ -3,7 +3,7 @@
 The answer is None, or a word and the service it is about. It asks only what is known without shutting or copying anything. Whether a store fits into a
 backup is asked by the backup itself, right after it is booked (backup_room.py); that is told as STORAGE, LIMITS and by the day without a backup."""
 import os,time
-from owner_wire import MEMBERS,Refused,canonical
+from owner_wire import MEMBERS,Refused,canonical,others
 from capacity_policy import configured,fingerprint
 from condition import working,unheard
 CANNOT='THE_COORDINATOR_CANNOT_WRITE';NO_ROOM='THE_COORDINATOR_HAS_NO_ROOM_FOR_A_BACKUP_AND_ITS_WAY_BACK'
@@ -30,6 +30,7 @@ def observer(view):
  if v is not None and v['phase']in ('BOUND','DISPATCHED','FAILED'):return 'THE_OBSERVER_WAITS_FOR_ANOTHER_BACKUP'
 def services(c,states):
  if not c.front.opened:return 'THE_ENTRANCE_IS_SHUT',None
+ if others(states):return 'PROGRAMS_OF_DIFFERENT_VERSIONS',','.join(others(states))
  for m in MEMBERS:
   v=states[m]
   if v.get('in_doubt',True) or v.get('fenced')is not False:return 'THE_SERVICE_IS_IN_DOUBT',m

@@ -4,10 +4,12 @@ No arbitrary routes or provider ingestion bypass. Original signed redeliveries
 arrive on bounded stdin frames; Finance verifies them. Provider account/mode must match native Finance configuration.
 """
 import base64,hashlib,json,re,sys,time,select
-from owner_wire import MEMBERS,canonical,Refused,again
+from owner_wire import MEMBERS,canonical,Refused,same,again as asked_again
+from under_way import SILENCE
 from coordinator import START
 from provider_recovery import ProviderInterval
 
+def again(ask):return asked_again(ask,SILENCE) # a recovery that is locked needs five new volumes
 def provider_scope(port,scope,now):
  # Provider-created Checkout lifetime is conservative; operator cutoff is ignored.
  kind,status,s=port._call('GET','/v1/checkout/sessions/'+scope['session'])
@@ -25,7 +27,7 @@ def bind(client,member,boot,profile):
 def observation(co,member,key,sample):
  base={'member':member,'boot':co.doc['boots'][member],'action':'recovery-read','key':key,'sample':sample}
  again(lambda:co.clients[member].call('/submit',base)) # it reads once for a key and a sample, however often it is asked
- end=time.monotonic()+25;raw=bytearray();identity=None
+ end=time.monotonic()+SILENCE;raw=bytearray();identity=None # the owner gives a reading 20 s
  while time.monotonic()<end:
   v=again(lambda:co.clients[member].call('/status',dict(base,offset=len(raw))))
   if v.get('state')=='PENDING':time.sleep(.1);continue
@@ -132,7 +134,8 @@ def restore_group(value,token,*,client_factory=None):
  clients={m:factory(m) for m in MEMBERS};boots={};receipts={}
  for m,c in clients.items():
   v=again(lambda:c.call('/status',{'action':'recovery-restore','member':m,'boot':'discover'}))
-  if set(v)!={'member','boot','phase'} or v['member']!=m or v['phase']!='RESTORE_WAIT' or not re.fullmatch('[0-9a-f]{32}',str(v['boot'])):raise Refused('fresh recovery owner required')
+  same(v) # before anything is restored
+  if set(v)!={'talk','member','boot','phase'} or v['member']!=m or v['phase']!='RESTORE_WAIT' or not re.fullmatch('[0-9a-f]{32}',str(v['boot'])):raise Refused('fresh recovery owner required')
   boots[m]=v['boot']
  for m,c in clients.items():
   op='restore-'+hashlib.sha256(canonical({'member':m,'locator':locator})).hexdigest();base={'action':'recovery-restore','member':m,'boot':boots[m],'operation':op}
@@ -140,7 +143,7 @@ def restore_group(value,token,*,client_factory=None):
   from member_restore import seconds
   end=time.monotonic()+seconds(m)+30 # longer than the owner itself allows it
   while time.monotonic()<end:
-   v=again(lambda:c.call('/status',base))
+   asked=time.monotonic();v=again(lambda:c.call('/status',base));end+=time.monotonic()-asked # a silence is not the restore's time
    if v.get('operation')!=op:raise Refused('restore status identity')
    if v.get('state')=='PENDING':time.sleep(.1);continue
    r=v.get('receipt',{})

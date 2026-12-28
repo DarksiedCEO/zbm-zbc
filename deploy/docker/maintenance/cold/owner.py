@@ -1,7 +1,7 @@
 """Native one-member owner; control state never accounts for business requests."""
 import os,sys,json,secrets,time,threading,subprocess,signal,http.client,hashlib,fcntl,re
 from pathlib import Path
-from owner_wire import Client,Server,canonical,decode,Refused,MEMBERS,keycheck,again,ACTIVE
+from owner_wire import Client,Server,canonical,decode,Refused,MEMBERS,keycheck,again,ACTIVE,TALK,same,AWAY,NoAnswer
 from owner_state import Journal
 from capacity_policy import capture_bytes,fingerprint
 from clean_receipt import python_receipt,ledger_receipt
@@ -270,6 +270,10 @@ class Owner:
    self.took['check']=time.monotonic()-began
    self.phase='VERIFIED_CLOSED';return {'pid':self.child.pid,'integrity':v,'public':'CLOSED'}
   raise Refused('unsupported action')
+ def way_back(self):
+  """Every step while all five are shut needs an answer of the coordinator (order-permit): it is tried before anybody is shut."""
+  try:same(Client('coordinator','coordinator.railway.internal',27002,self.token,1).call('/status',{'kind':'way-back'}))
+  except NoAnswer:raise Refused(AWAY) from None
  def view(self,operation=None):
   if self.relay.unknown and not self.fenced:self.why='DEPENDENCY_CALL_IN_DOUBT';self.fenced=True
   child=self.child # one look: a stop sets it to None meanwhile
@@ -278,7 +282,7 @@ class Owner:
    with self.front.cv:self.front.opened=False
   if self.guard is not None:self.guard_identity()
   resources={n:(Path('/sys/fs/cgroup')/n).read_text() for n in ('memory.current','memory.peak','memory.events','memory.swap.current','pids.current','pids.events') if (Path('/sys/fs/cgroup')/n).exists()}
-  return {'capacity_policy_sha256':fingerprint(),'relay':{'mode':self.relay_mode,'active':self.relay.active,'unknown':self.relay.unknown,'counts':dict(self.relay.counts)},'backup_failure':getattr(self,'backup_failure',None),'last_success':self.journal.doc.get('last_success'),'failure':getattr(self,'failure',None),'resources':resources,'member':self.member,'boot':self.boot,'phase':self.phase,'run':self.journal.doc['run'],'child_pid':child.pid if child else None,'fenced':self.fenced or self.journal.recovered,'in_doubt':self.fenced,'number':self.journal.doc.get('number',0),'busy':bool(self.worker and self.worker.is_alive() or self.repairs.worker and self.repairs.worker.is_alive()),'left_in_order':self.left_in_order()is not None,'application':self.application.says(),'operations':{k:{kk:vv for kk,vv in v.items() if kk!='receipt' or k==operation} for k,v in self.visible_operations().items()}}
+  return {'talk':TALK,'capacity_policy_sha256':fingerprint(),'relay':{'mode':self.relay_mode,'active':self.relay.active,'unknown':self.relay.unknown,'counts':dict(self.relay.counts)},'backup_failure':getattr(self,'backup_failure',None),'last_success':self.journal.doc.get('last_success'),'failure':getattr(self,'failure',None),'resources':resources,'member':self.member,'boot':self.boot,'phase':self.phase,'run':self.journal.doc['run'],'child_pid':child.pid if child else None,'fenced':self.fenced or self.journal.recovered,'in_doubt':self.fenced,'number':self.journal.doc.get('number',0),'busy':bool(self.worker and self.worker.is_alive() or self.repairs.worker and self.repairs.worker.is_alive()),'left_in_order':self.left_in_order()is not None,'application':self.application.says(),'operations':{k:{kk:vv for kk,vv in v.items() if kk!='receipt' or k==operation} for k,v in self.visible_operations().items()}}
  def visible_operations(self):
   ops=dict(self.journal.doc['operations']);old=self.journal.doc.get('last_retirement')
   if old:ops[old['operation']]=old['record']
@@ -340,6 +344,7 @@ class Owner:
      from backup_room import room
      return {'member':self.member,'boot':self.boot,'size':room(self)}
     if body.get('inspect')=='capacity':
+     same(body);self.way_back()
      from condition import WORKING,NOW
      from incident_archive import checked_capacity
      from backup_room import require

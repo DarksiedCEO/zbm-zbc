@@ -32,6 +32,7 @@ JUDGED = {
     ("self_open.py", "tell", "says"): ("FOUND_OPEN",),  # what judge returns: below; FINE is said as FOUND_OPEN
     ("self_open.py", "judge", "'FOUND_OPEN'"): ("FOUND_OPEN",), 
     ("scheduled_trigger.py", "tell", "'BACKUP_REFUSED_' + value['word']"): (),  # the business may be open beside it: the line after it says so
+    ("scheduled_trigger.py", "tell", "'BACKUP_BEGINS'"): (), ("self_open.py", "judge", "'WAITS_PROGRAMS_OF_DIFFERENT_VERSIONS'"): (),  # round 8
     ("schedule_state.py", "why", "'why: %s, at %s, %s' % (r['word'], who, STAGES.get(r['stage'], 'at the step ' + r['stage']))"): (),  # a line of a mail
     **{("self_open.py", "judge", x): () for x in (
         "'BUSY'", "'FINE'", "'SETTLES'", "'REOPENS'", "'STAYS_SHUT_' + reason", "'STAYS_SHUT_INTERRUPTED_WRITE'", "'STAYS_SHUT_REARM_NOT_DONE'", "'STAYS_SHUT_TOO_OFTEN'",
@@ -166,7 +167,7 @@ class EveryWord(unittest.TestCase):
         fixed = fixed_words()
         self.assertGreater(len(fixed), 100)
         could = {n.value for n in ast.walk(ast.parse((COLD / "could_book.py").read_text())) if isinstance(n, ast.Constant) and type(n.value) is str and n.value.count("_") > 2 and n.value.isupper()}
-        self.assertEqual(len(could), 17)  # INTERFACE.md 4d, the row "The words", and round 6: THE_DUE_IS_TOO_FAR_AHEAD, THE_COORDINATOR_CANNOT_WRITE, and round 7: ..._HAS_NO_ROOM_FOR_A_BACKUP_AND_ITS_WAY_BACK
+        self.assertEqual(len(could), 18)  # INTERFACE.md 4d, the row "The words", and round 6: THE_DUE_IS_TOO_FAR_AHEAD, THE_COORDINATOR_CANNOT_WRITE, and round 7: ..._HAS_NO_ROOM_FOR_A_BACKUP_AND_ITS_WAY_BACK, and round 8: PROGRAMS_OF_DIFFERENT_VERSIONS
         self.assertLess({"ALL_ARE_OPENED_BUT_ONE_HAS_NOT_SAID_SO_YET", "THE_FIRST_DUE_IS_TOO_FAR_AHEAD"}, set(fixed))
         plain = {*could, *fixed, "UNCLASSIFIED_REFUSAL", "UNEXPECTED", "A_WORD_OF_TOMORROW", "opened", "OPENED ", "", "RUN_NOT_IDLE", "WAITS_FOR_AN_OWNER", "FIRST_START", "START_OVER", "FINE", "SETTLES", "REOPENS", "BUSY", "REOPEN_BY_PERSON", "REOPEN_BY_ITSELF",
                  "BACKUP_ENDED_COMPLETE", "BOOKING_TAKEN_BACK", "HAND_OVER_FINISHED", "WAITS_FOR_AN_APPLICATION", "BACKUP_REFUSED_COORDINATOR_NOT_READY", "INTERRUPTED_WRITE_PUT_ASIDE", "NEW", "LEFT_IN_ORDER", "STOP", "CHILD_ENDED", "DEPENDENCY_CALL_IN_DOUBT", *(a.upper() for a in ACTIONS - {"publish"})}
@@ -427,6 +428,23 @@ def say():
                     looks.append(watch.look())
             told["a backup was refused, later all is well"] = [looks, lines(out), w.all_open()]
 
+        def a_backup(self):
+            """What the log says while a backup goes on, and when it has ended."""
+            import threading
+            w, out, go = self.world(first_due=int(time.time()) - 60), io.StringIO(), threading.Event()
+            watch = self_open.SelfOpen(w.c)
+            with contextlib.redirect_stdout(out), patch.object(w.c, "cycle", lambda: go.wait(20), create=True), patch.object(w.c, "transfer", lambda: {"phase": "BROKEN"}, create=True):
+                watch.look()
+                due = w.c.observer.call("/status", {"kind": "monitor_status"})["monitoring"]["expected_due"]
+                began = w.c.catalog_status("/submit", {"kind": "scheduled_backup", "due": due})["accepted"]
+                time.sleep(.2)
+                looks = [watch.look() for _ in range(3)]
+                told["a backup goes on"] = [[*looks, began], lines(out), w.all_open()]
+                go.set()
+                w.c.scheduled_worker.join(20)
+                looks = [watch.look() for _ in range(3)]
+                told["the backup has ended"] = [looks, lines(out), w.all_open()]
+
         def the_trigger(self):
             """How long the real trigger runs at most, and how it ends: [its exit or its refusal, seconds]."""
             import admin_entrypoint as adm
@@ -460,6 +478,7 @@ def say():
 
         def test_the_words(self):
             self.a_refused_backup()
+            self.a_backup()
             self.the_trigger()
             for how in ("killed", "killed, then reopened by a person", "silent for a moment", "silent", "silent, then back", "the observer does not run", "the observer runs again", "reopened, and then the observer is gone", "no backup can begin, and a person reopens", "left in order", "too often", "coordinator deployed again", "coordinator deployed again over a lost owner"):
                 self.lost(how)
@@ -566,6 +585,9 @@ class TheRealLines(act.Base):
         self.assertTrue(told["the observer does not run"][2])
         again = [json.loads(x.split(" ", 1)[1])["reason"] for x in told["reopened, and then the observer is gone"][1]]
         self.assertEqual(again[-2:], ["OPENED", "NO_BACKUP_CAN_BEGIN_CONTROL_OUTCOME_UNAVAILABLE"])  # a word that is new after OPENED is said (rt-counterfeit, round 34)
+        self.assertEqual((told["a backup goes on"][0][:3], json.loads(told["a backup goes on"][1][-1].split(" ", 1)[1])["reason"]), (["BUSY"] * 3, "BACKUP_BEGINS"))  # the last line as long as it goes on
+        self.assertNotIn(json.loads(told["the backup has ended"][1][-1].split(" ", 1)[1])["reason"], ("BACKUP_BEGINS", "REOPEN_BY_PERSON"))
+        cases.append(("a backup goes on", act.more_lines(ev, "coordinator", *told["a backup goes on"][1]), "COORDINATOR_NOT_OPEN"))
         kept = told["no backup can begin, and a person reopens"]
         self.assertEqual(([json.loads(x.split(" ", 1)[1])["reason"] for x in kept[1]], kept[2]), (["NO_BACKUP_CAN_BEGIN_THE_DUE_IS_TOO_FAR_AHEAD", "REOPEN_BY_PERSON", "OPENED", "NO_BACKUP_CAN_BEGIN_THE_DUE_IS_TOO_FAR_AHEAD"], True))  # rt-counterfeit R34-CF1: until round 6 the last word stayed OPENED
         cases.append(("no backup can begin, and a person reopens", act.more_lines(ev, "coordinator", *kept[1]), "NO_BACKUP_CAN_BEGIN"))
@@ -679,6 +701,9 @@ class TheTroubles(act.Base):
             ("not its log", act.more_lines(ev, "observer", act.observer("SENDS_AGAIN")), "OBSERVER_CANNOT_TELL"),
             *[(how, act.more_lines(ev, "observer", *told[how][1]), "THE_LAST_MAIL_DID_NOT_REACH_YOU") for how in ("mail failed", "mail unknown", "half full, and the provider refuses")],
             ("half full, and no mail yet", act.more_lines(ev, "observer", *told["levels"][1][:1]), "THE_LAST_MAIL_DID_NOT_REACH_YOU"),
+            ("half full, its own mail refused, another one taken", act.more_lines(ev, "observer", *told["half full, and the provider refuses"][1], act.told("NOT_HEARD"), act.over("NOT_HEARD")), "THE_LAST_MAIL_DID_NOT_REACH_YOU"),
+            ("started anew, and silent", act.more_lines(ev, "observer", armed), "NO_MAIL_SINCE_ITS_LAST_START"), ("never a mail", act.only(ev, "observer", [armed]), "NO_MAIL_SINCE_ITS_LAST_START"),
+            ("started anew, silent, and it can send", act.more_lines(ev, "observer", armed, act.observer("ALERTS_REFUSED_UNEXPECTED"), act.observer("ALERTS_GO_ON")), "NO_MAIL_SINCE_ITS_LAST_START"),
             ("half full, and only another mail", act.more_lines(ev, "observer", *told["levels"][1][:1], act.told("NOT_HEARD:x"), act.over("NOT_HEARD:x")), "THE_LAST_MAIL_DID_NOT_REACH_YOU")])
         self.assertEqual([json.loads(x.split(" ", 1)[1]).get("primary") for x in told["half full, and the provider refuses"][1]], [None, "FAILED"])
         good = act.more_lines(ev, "observer", *told["mail accepted"][1], *told["a store is damaged"][1], *told["the damage is repaired"][1], *told["levels"][1][:1], act.told("test-0015"))  # a test alert shows as well that the mails go out
@@ -706,6 +731,36 @@ class TheTroubles(act.Base):
         self.judged({"event": "STORAGE:legal", "level": "URGENT", "reason": "TROUBLE"})
         self.assertIn("no client before the storage release", self.more[0]["what_to_do"])
 
+    def test_no_advice_breaks_what_is_under_way(self):
+        """Round 36, as the mails of round 8: whoever is told to deploy is told first how to see that nothing goes on. The words of the log are those of the programs."""
+        said = {ast.unparse(n.args[0]) for f in COLD.glob("*.py") for n in ast.walk(ast.parse(f.read_text())) if isinstance(n, ast.Call) and getattr(n.func, "attr", None) == "tell" and n.args}
+        self.assertLess({"'BACKUP_BEGINS'", "'REOPEN_BY_' + by"}, said)
+        rule = "BACKUP_BEGINS or REOPEN_BY_ there: that work still goes on, and a deployment would break it. Wait until another line follows"
+        for key in ("APPLICATION_SAYS_ITS_STORE_IS_DAMAGED:ledger", "APPLICATION_DOES_NOT_ANSWER:seo", "STORAGE_NOT_MEASURED:legal", "START:ledger"):
+            self.judged({"event": key, "level": "URGENT", "reason": "TROUBLE"})
+            self.assertIn(rule, self.more[0]["what_to_do"], key)
+        source = (ROOT / "deploy/gate5/sitting_runner.py").read_text()
+        table = ast.literal_eval(next(n.value for n in ast.parse(source).body if isinstance(n, ast.Assign) and ast.unparse(n.targets[0]) == "TROUBLES"))
+        deploys = sorted(k for k, (_, advice) in table.items() if "deploy" in advice)
+        self.assertEqual(deploys, ["APPLICATION_DOES_NOT_ANSWER", "APPLICATION_SAYS_ITS_STORE_IS_DAMAGED", "NOT_HEARD", "START", "STORAGE_NOT_MEASURED"])  # those above; NOT_HEARD: only a coordinator that has stopped
+        for key in ("NOT_HEARD", "BLOCKED", "SHUT:X:legal", "DOWN:legal", "RECOVERY_LOCKED"):  # these name no deployment, or only that of a program that has stopped
+            self.judged({"event": key, "level": None, "reason": "TROUBLE"})
+            self.assertNotIn(rule, self.more[0]["what_to_do"], key)
+        self.judged({"event": "NOT_HEARD", "level": None, "reason": "TROUBLE"})
+        self.assertIn("If it has stopped, deploy it again. If it runs, leave it alone", self.more[0]["what_to_do"])
+        self.assertIn("If it has stopped, deploy it again. If it runs, leave it alone", (COLD / "schedule_state.py").read_text())
+        opens = next(ast.literal_eval(n.value) for n in ast.parse((COLD / "admin_entrypoint.py").read_text()).body if isinstance(n, ast.Assign) and ast.unparse(n.targets[0]) == "OPENS")
+        self.assertEqual(opens, {"inspect", "reopen", "end-backup"})  # what may be typed in the container of the coordinator: the checklist and the runner name these there
+        self.assertIn(sr.ADMIN_COMMAND + " repair inspect`. It only reads. `\"under_way\":null`", (ROOT / "docs/deploy/gate5-sitting-checklist.md").read_text())
+        self.assertIn("'under_way':says(c)", (COLD / "coordinator_repair.py").read_text())
+        self.assertIn(rule, sr.REOPEN)
+        self.assertIn(rule, " ".join(sr.BY_NAME["capacity"]["actions"]))
+        for step in (CONTROL, SCHEDULE):
+            self.assertIn(rule, " ".join(sr.BY_NAME[step]["actions"]))
+        for code in ("OWNER_NOT_OPEN:seo", "SERVICE_NOT_RUNNING:seo"):
+            self.assertIn("no backup and no reopening goes on", sr.credential_plan.how_of(code))
+        self.assertIn("A backup or a reopening has begun: wait until it has ended", sr.credential_plan.how_of("COORDINATOR_NOT_OPEN"))
+
     def test_the_same_word_twice_and_a_long_one(self):
         day = {"event": "OPENED_BY_ITSELF:20815", "reason": "ALERT"}
         self.assertEqual(self.judged(day, day), ["OPENED_BY_ITSELF:20815"])
@@ -716,14 +771,14 @@ class TheTroubles(act.Base):
         """By hand, each key the observer can make a mail of: what the runner says of it alone, and that only OVER ends it."""
         tree = ast.parse((COLD / "schedule_state.py").read_text())
         made = {ast.unparse(n.args[0]) for n in ast.walk(tree) if isinstance(n, ast.Call) and getattr(n.func, "id", None) == "add"}
-        self.assertEqual(made, {"'SHUT:%s:all' % t['word']", "'SHUT:%s:%s' % (t['word'], t['member'] or 'all')", "'NOT_SETTLED:' + w['word']", "'NOT_HEARD'", "'NO_BACKUP:%d:%s' % (due, what)", "key", "'OPENED_BY_ITSELF:%d' % o['day']", "'STORAGE:' + m", "'START:' + m", "'BLOCKED'"})
+        self.assertEqual(made, {"'SHUT:%s:all' % t['word']", "'SHUT:%s:%s' % (t['word'], t['member'] or 'all')", "'NOT_SETTLED:' + w['word']", "'NOT_HEARD'", "'NO_BACKUP:%d:%s' % (due, what)", "key", "'OPENED_BY_ITSELF:%d' % o['day']", "'STORAGE:' + m", "'START:' + m", "'BLOCKED'", "'DOWN:' + w['member']"})
         notices = next(ast.literal_eval(n.value) for n in ast.walk(tree) if isinstance(n, ast.Assign) and ast.unparse(n.targets[0]) == "NOTICES")
         self.assertEqual(set(notices), {"START_AT_RISK", "STORAGE_HALF", "STORAGE_URGENT", "STORAGE_NOT_MEASURED", "APPLICATION_SAYS_ITS_STORE_IS_DAMAGED", "APPLICATION_DOES_NOT_ANSWER"})
         t = "THE_OBSERVER_TOLD_A_TROUBLE:"
         heads = {"OPENED_BY_ITSELF"}
         for key, word in (
                 ("APPLICATION_SAYS_ITS_STORE_IS_DAMAGED:ledger", "DAMAGED"), ("APPLICATION_DOES_NOT_ANSWER:seo", "NO_ANSWER"), ("STORAGE_NOT_MEASURED:legal", "STORAGE"), ("STORAGE:finance", "STORAGE"), ("STORAGE:coordinator", "STORAGE"), ("STORAGE:observer", "STORAGE"), ("START:ledger", "START_AT_RISK"),
-                ("SHUT:OWNER_WAS_NOT_LEFT_IN_ORDER:legal", "LOCKED"), ("SHUT:GOOD_LOCATOR_NOT_KNOWN:all", "LOCATOR"), ("NOT_SETTLED:WAITS_FOR_AN_OWNER", "NOT_SETTLED"), ("NOT_HEARD", "NOT_HEARD"), ("BLOCKED", "NO_BACKUP_POSSIBLE"),
+                ("SHUT:OWNER_WAS_NOT_LEFT_IN_ORDER:legal", "LOCKED"), ("SHUT:GOOD_LOCATOR_NOT_KNOWN:all", "LOCATOR"), ("NOT_SETTLED:WAITS_FOR_AN_OWNER", "NOT_SETTLED"), ("NOT_HEARD", "NOT_HEARD"), ("BLOCKED", "NO_BACKUP_POSSIBLE"), ("DOWN:legal,seo", "LOCKED"),
                 ("NO_BACKUP:1798542000:MISSING", "MISSING_TRIGGER"), ("NO_BACKUP:1798542000:OVERDUE", "OVERDUE"), ("NO_BACKUP:1798542000:FAILED", "BACKUP_FAILED"), ("ARCHIVE_FULL:legal", "ARCHIVE_FULL"), ("RECOVERY_LOCKED", "LOCKED"),
                 ("A_WORD_OF_TOMORROW:legal", "UNKNOWN"), ("A_WORD_OF_TOMORROW:MISSING", "UNKNOWN"), ("A_WORD_OF_TOMORROW:observer", "UNKNOWN"), ("", "UNKNOWN"), (7, "UNKNOWN"), ("test-0001", "UNKNOWN")):
             begins, ends, mail = {"event": key, "level": None, "reason": "TROUBLE"}, {"event": key, "reason": "OVER"}, {"event": key, "primary": "ACCEPTED", "reason": "ALERT"}
@@ -752,9 +807,8 @@ class TheMails(unittest.TestCase):
         text = (ROOT / "docs/deploy/gate5-sitting-checklist.md").read_text()
         part = text[text.index("- **Which mails come in a normal sitting**"):]
         part = part[:part.index("\n- **", 5)]
-        waits = {t.id: x for n in ast.walk(tree) if isinstance(n, ast.Assign) for t, x in [(n.targets[0], ast.unparse(n.value))] if isinstance(t, ast.Name)}
-        for name, value, words in (("WHOLE", "4 * 3600", "`OVERDUE` four hours after the first due (15:00 UTC)"), ("WAY_OPEN", "WHOLE", "four hours while the business is open"), ("WAY_SHUT", "1800", "30 minutes while it is shut"),
-                                   ("QUIET", "900", "the coordinator has not reported for 15 minutes")):
+        waits = {t.id: x for n in tree.body if isinstance(n, ast.Assign) for t, x in [(n.targets[0], ast.unparse(n.value))] if isinstance(t, ast.Name)}
+        for name, value, words in (("LONGEST", "12 * 3600", "never more than 12 hours"), ("WAY", "900", "does not come to an end for 15 minutes"), ("WAY", "900", "has not been at it for 15 minutes"), ("QUIET", "900", "the coordinator has not reported for 15 minutes")):
             self.assertEqual(waits[name], value)
             self.assertIn(words, part)
         for word in by_hand - {"FAILED", "MISSING", "STORAGE_HALF"}:
@@ -896,7 +950,7 @@ class TheLinesOfALog(unittest.TestCase):
         volumes = [w for w in fixed_words() if w.startswith("THE_VOLUME")]
         self.assertEqual(len(volumes), 3)
         first = ["STAYS_SHUT_" + x for x in ("PHASE_FAILED", "PHASE", "RUN_NOT_IDLE", "OPERATION_NOT_DONE", "INTERRUPTED_WRITE", "REARM_NOT_DONE", "ADVANCE_NOT_DONE", *("OWNER_" + o.upper() + y for o in OWNERS for y in ("_UNEXPECTED", "_KNOWS_ANOTHER_LAST_BACKUP", "_NOT_OPEN_AND_IDLE")))]
-        for word in (*first, *("STAYS_SHUT_" + w for w in volumes), "FIRST_START", "START_OVER", "FOUND_OPEN", "INTERRUPTED_WRITE_PUT_ASIDE", "REOPEN_BY_PERSON", "BACKUP_ENDED_COMPLETE", "BACKUP_REFUSED_COORDINATOR_NOT_READY"):
+        for word in (*first, *("STAYS_SHUT_" + w for w in volumes), "FIRST_START", "START_OVER", "FOUND_OPEN", "INTERRUPTED_WRITE_PUT_ASIDE", "REOPEN_BY_PERSON", "BACKUP_ENDED_COMPLETE", "BACKUP_BEGINS", "BACKUP_REFUSED_COORDINATOR_NOT_READY"):
             self.assertIsNone(self.judged([coordinator(word)]), word)
         for word in ("STAYS_SHUT_TOO_OFTEN", "STAYS_SHUT_OWNER_DOES_NOT_ANSWER", "STAYS_SHUT_OWNER_WAS_NOT_LEFT_IN_ORDER", "STAYS_SHUT_OWNER_FENCED_DEPLOY_IT_AGAIN_FIRST", "OPENED", "WAITS_FOR_AN_OWNER", "REOPEN_BY_ITSELF", "BOOKING_TAKEN_BACK", "HAND_OVER_FINISHED", "WAITS_FOR_AN_APPLICATION", "RUN_NOT_IDLE", "X", ""):
             self.assertEqual(self.judged([coordinator(word)]), "SUPERVISOR_LOG_ORDER:coordinator", word)
@@ -907,7 +961,7 @@ class TheLinesOfALog(unittest.TestCase):
             ("coordinator.py", "'INTERRUPTED_WRITE_PUT_ASIDE'"): True, ("coordinator.py", "'FIRST_START'"): True, ("coordinator.py", "'START_OVER'"): True, ("coordinator.py", "'FOUND_OPEN'"): True, ("coordinator.py", "'STAYS_SHUT_' + reason"): True,
             ("coordinator.py", "'OPENED'"): False,  # behind FIRST_START
             ("coordinator_rearm.py", "'REOPEN_BY_' + by"): True, ("coordinator_rearm.py", "'OPENED'"): False, ("coordinator_rearm.py", "c.why_shut['reason'] if str(exc) == SILENCE else 'STAYS_SHUT_' + c.why_shut['reason']"): False,  # both behind REOPEN_BY_
-            ("given_up.py", "'BACKUP_ENDED_' + ('COMPLETE' if value['complete'] else 'COPY_IN_DOUBT' if value['in_doubt'] else 'NOT_COMPLETE')"): True, ("scheduled_trigger.py", "'BACKUP_REFUSED_' + value['word']"): True,
+            ("given_up.py", "'BACKUP_ENDED_' + ('COMPLETE' if value['complete'] else 'COPY_IN_DOUBT' if value['in_doubt'] else 'NOT_COMPLETE')"): True, ("scheduled_trigger.py", "'BACKUP_REFUSED_' + value['word']"): True, ("scheduled_trigger.py", "'BACKUP_BEGINS'"): True,
             ("self_open.py", "says"): False}  # its looks begin when the first look has ended: below
         self.assertEqual({(f, x) for f, how, x in worded() if how == "tell"}, set(first))
         entry = (COLD / "admin_entrypoint.py").read_text()

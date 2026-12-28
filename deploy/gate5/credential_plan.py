@@ -451,7 +451,7 @@ HOW=(
  ('the values were read too close to the begin of the step to prove anything. Read them once more after the commit and give the same command with the new file','CONVERGED_VALUES_NOT_AFTER_BEGIN'),
  # --- deployments
  ('the service named here is not running yet. Wait until Railway shows it as running, make the export or read it again, and give the same command with the new file','SERVICE_NOT_RUNNING_YET'),
- ('the service named here has no deployment of its own that this step can count. Look at your file first: it must show what Railway shows now. If it does, deploy that service once more, wait until it '
+ ('the service named here has no deployment of its own that this step can count. Look at your file first: it must show what Railway shows now. If it does, deploy that service once more (after control-activation only when the coordinator says that no backup and no reopening goes on), wait until it '
   'runs (Compliance before its owner activation: until it has ended at config.load), read it again and give the same command with the new file','''DEPLOYMENT_NOT_AFTER_THE_COMMIT DEPLOYMENT_NOT_AFTER_BEGIN NOT_DEPLOYED_SINCE NOT_DEPLOYED DEPLOYMENT_GONE READBACK_REPLAYED
   DEPLOYMENT_NOT_THE_ONE_SEEN_LAST DEPLOYMENT_OLDER_THAN_THE_ONE_SEEN_LAST SERVICE_NOT_RUNNING'''),
  ('the file shows a deployment that is newer than the time the file itself was read, so one of the two times is wrong. Read the service again and write both down, then give the same command again',
@@ -544,11 +544,11 @@ HOW=(
  ('the program refused to start and ended; its_reason says why. Put that cause right, press Deploy for the change (Redeploy if nothing had to be changed), then make both files new. A later good start does not take that line away, only a new deployment does. If you do not know what the reason means: change nothing and '
   'contact the coordinator','SUPERVISOR_DID_NOT_START'),
  ('the supervisor of this owner runs, but it is not shut, new and unfenced, as it must be here. Do not deploy it again and activate no other owner: contact the coordinator with its_last_line','OWNER_NOT_CLOSED_AND_NEW'),
- ('the coordinator does not say that the business is open. A log that still grows, or one that says that one of them has not said so yet: wait five minutes, then make both files new. Any other last reason than the two good ones that the step names, also beside open true: give the '
-  'command repair reopen as the step says, then make both files new. The same again after that: change nothing more and contact the coordinator of this project','COORDINATOR_NOT_OPEN'),
+ ('the coordinator does not say that the business is open. Its log still grows, or one of them has not said so yet: wait five minutes. A backup or a reopening has begun: wait until it has ended. Any other last reason than the two good ones that the step names, also beside open true: give the '
+  'command repair reopen as the step says. Then make both files new. The same again after that: change nothing more and contact the coordinator of this project','COORDINATOR_NOT_OPEN'),
  ('all are open, but the coordinator says that the next backup cannot begin; its_last_line ends with the reason. The observer does not run yet: go on with the step and deploy it. Scheduled work is under way: wait eight minutes. Anything else: do what the mail about it says; if none came, '
   'give the command repair reopen. When one of the two good reasons of the step follows, make both files new. If not: change nothing more and contact the coordinator of this project','NO_BACKUP_CAN_BEGIN'),
- ('this owner does not say that it is open. A log that still grows: wait until it stands still. It says fenced true: deploy it once more, then the coordinator service once more. Anything else: give the command repair reopen as the step says. '
+ ('this owner does not say that it is open. A log that still grows: wait until it stands still. It says fenced true: when no backup and no reopening goes on (the last line of the coordinator), deploy it once more, then the coordinator service. Anything else: give the command repair reopen as the step says. '
   'Then make both files new. The same again after that: change nothing more and contact the coordinator of this project','OWNER_NOT_OPEN'),
  ('the log of the observer must hold the line with ARMED: it says that the observer waits for the first backup. Copy its log again from the start. If that line is not there, contact the coordinator','OBSERVER_NOT_ARMED'),
  ('the observer waits for another first backup than the one this run recorded, and that cannot be changed by another deployment. Change nothing on Railway and contact the coordinator','OBSERVER_ARMED_FOR_ANOTHER_DUE'),
@@ -558,6 +558,8 @@ HOW=(
   'are not sure: change nothing more on Railway and contact the coordinator of this project','THE_OBSERVER_TOLD_A_TROUBLE'),
  ('the last mail of the observer was not taken for both addresses, or none has gone out yet about something that stands: so it did not reach you. Read in this log what it was about and do what that asks of you. Look at the mail provider. Then give the test alert with the next number, as '
   'control-activation describes it; when it says ACCEPTED, make both files new','THE_LAST_MAIL_DID_NOT_REACH_YOU'),
+ ('the observer has started anew and has not proved since then that its mails arrive: that it says nothing proves nothing. Give the test alert with the next number, as control-activation describes it, wait until it says ACCEPTED for both addresses, then make both files new. '
+  'One volume takes eight numbers; if none is left, contact the coordinator of this project','NO_MAIL_SINCE_ITS_LAST_START'),
  ('the observer could not send its alerts, and its log does not say that it can again. Wait a minute and copy its log anew. The same again: change nothing on Railway and contact the coordinator with its_reason','OBSERVER_CANNOT_TELL'),
  ('the last alert in this log is not a test alert that both addresses accepted. Give the command of the test alert: the same number once more if it did not say ACCEPTED yet, the next number if another alert came after it or the observer was deployed again since (an accepted number writes no second line). When it says ACCEPTED, copy the log of the observer again','TEST_ALERT_NOT_ACCEPTED'),
  ('the receipt must be one of the provider_message_ids that stand in the last line of the accepted test alert. Copy it from there and give the same command with the right file','ALERT_RECEIPT_NOT_OF_THE_TEST_ALERT'),

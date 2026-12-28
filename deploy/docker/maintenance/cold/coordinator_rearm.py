@@ -1,12 +1,13 @@
 """One reopening of all five, by a person or by itself: closed, locked, bound, started, verified, published together. It can be repeated after any interruption."""
 import copy,time,threading
-from owner_wire import Refused,MEMBERS,decode,lost,cause
+from owner_wire import Refused,MEMBERS,decode,lost,cause,TALK,DIFFERENT,others,again as asked_again
 from metadata_retirement import read,save,sync
 from idle_rearm import FIT,floor,intent,of
 from supervisor_log import word
 from leftover import aside,mark,marked,settled
 from given_up import successes,put_aside,to_end,FIRST,command as end_command
 from scheduled_trigger import alive,let_end
+from under_way import STAGE,APPLICATION,says
 from condition import SILENT,WORKING,TIMETABLE,working
 
 def load(c):return decode(read(c.root/'idle-rearm.json'))
@@ -24,7 +25,7 @@ def call(c,m,action,v):
  try:c.clients[m].call('/rearm',body)
  except Refused as exc:
   if not lost(exc):raise # it said no, and began nothing
- end=time.monotonic()+55;again=time.monotonic()+5
+ end=time.monotonic()+STAGE;again=time.monotonic()+5
  while time.monotonic()<end:
   if time.monotonic()>again: # it may never have heard of it; one that did only says how far it is
    again=time.monotonic()+5
@@ -83,7 +84,7 @@ def acceptable(c,m,state,by):
 
 UNRESOLVED=('BOUND','DISPATCHED','FAILED')
 def observer_binding(c,by):
- observed=c.observer.call('/status',{'kind':'monitor_status'});current=observed.get('current');monitor=observed.get('monitoring',{})
+ observed=asked_again(lambda:c.observer.call('/status',{'kind':'monitor_status'}));current=observed.get('current');monitor=observed.get('monitoring',{})
  if monitor.get('state')!='ARMED' or type(monitor.get('expected_due'))is not int:raise Refused('observer next due not established')
  if by=='PERSON':return observed # what it still waits for is given up; a new observer that knows nothing is as good
  if current is not None and current.get('phase')in UNRESOLVED:raise Refused('observer next due not established')
@@ -111,6 +112,7 @@ def ask_all(c,states,by):
  except Refused as exc:c.about=getattr(exc,'member',None);raise
  doubt=[m for m in MEMBERS if states[m].get('in_doubt',True)]
  if doubt:c.about=','.join(doubt);raise Refused('owner fenced; deploy it again first') # all of them at once
+ if others(states):c.about=','.join(others(states));raise Refused(DIFFERENT)
  for m in MEMBERS:c.about=m;acceptable(c,m,states[m],by)
  c.about=None
 def run(c,by):
@@ -121,10 +123,10 @@ def run(c,by):
  put_back(c);path=c.root/'idle-rearm.json';last=before(c);settle(c)
  if by=='ITSELF' and not ended(c,last):raise Refused('existing rearm; restore fallback required')
  if by=='ITSELF' and marked(c.root):raise Refused('interrupted write')
- end=time.monotonic()+480
+ end=time.monotonic()+APPLICATION
  while True:
   states={}
-  for m in MEMBERS:c.about=m;states[m]=c.clients[m].call('/status',{'member':m,'boot':'discover'})
+  for m in MEMBERS:c.about=m;states[m]=asked_again(lambda:c.clients[m].call('/status',{'member':m,'boot':'discover'}))
   if not working(states):break
   c.about=working(states)[0] # a person waits for its end; by itself it is not even begun (self_open.py)
   if by!='PERSON' or time.monotonic()>end:raise Refused(WORKING)
@@ -136,7 +138,7 @@ def run(c,by):
   save(path,v)
   for m in MEMBERS:
    c.about=m
-   if c.clients[m].call('/rearm-check',{'member':m,'boot':boots[m],'identity':v['identity'],'action':'close'})!={'member':m,'boot':boots[m],'ready':True}:raise Refused('owner uncertain')
+   if asked_again(lambda:c.clients[m].call('/rearm-check',{'member':m,'boot':boots[m],'identity':v['identity'],'action':'close','talk':TALK}))!={'member':m,'boot':boots[m],'ready':True}:raise Refused('owner uncertain')
   c.about=None
   if by=='PERSON':give_up(c)
  except BaseException:
@@ -189,7 +191,7 @@ def control_reopen(c,path,b):
   if b!={'command':'reopen'}:raise Refused('fixed rearm command')
   active=bool(c.repair_worker and c.repair_worker.is_alive()) # asked first: what is read after it is not older
   last=before(c) # one look: a reopening that goes on writes it meanwhile
-  return {'number':last.get('number',0) if last else 0,'active':active,'end_backup_first':end_command(c.doc) if to_end(c.doc) else None,'why':getattr(c,'why_shut',None),'last':{k:last[k] for k in ('number','phase','by','boots','next_run','broke') if k in last} if last else None}
+  return {'under_way':says(c),'number':last.get('number',0) if last else 0,'active':active,'end_backup_first':end_command(c.doc) if to_end(c.doc) else None,'why':getattr(c,'why_shut',None),'last':{k:last[k] for k in ('number','phase','by','boots','next_run','broke') if k in last} if last else None}
  if path!='/repair' or set(b)!={'command','after'} or type(b['after'])is not int:raise Refused('fixed rearm command')
  let_end(c)
  with c.control_lock:
@@ -207,4 +209,4 @@ def begin(c,by):
    c.why_shut={'reason':getattr(exc,'owner_says',None)or word(exc),'member':c.about};c.tell(c.why_shut['reason'] if str(exc)==SILENCE else 'STAYS_SHUT_'+c.why_shut['reason'],c.about,**cause(exc),**({'command':end_command(c.doc)} if str(exc)==FIRST else {}))
   finally:
    with c.control_lock:c.normal_active=False
- c.repair_worker=threading.Thread(target=work,daemon=True);c.repair_worker.start()
+ c.repair_worker=threading.Thread(target=work,name='reopening',daemon=True);c.repair_worker.start()

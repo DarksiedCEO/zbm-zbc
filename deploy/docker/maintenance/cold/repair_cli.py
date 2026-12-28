@@ -9,6 +9,9 @@ from repair_state import digest
 from owner_wire import canonical
 from given_up import FIRST
 
+def until(status,began,end):
+ """A person's command waits as long as the work itself may take."""
+ w=status.get('under_way');return max(end,began+w['seconds']) if w else end
 def owner_resolution(c,member,operation,command):
  v=c.status(member,operation);record=v['operations'].get(operation)
  if record is None:raise Refused('original owner incident missing')
@@ -17,8 +20,8 @@ def owner_resolution(c,member,operation,command):
  # may only poll the same incident; it cannot create another repair identity.
  try:c.clients[member].call('/repair',body)
  except Refused:pass
- import b2_adapter as b2
- end=time.monotonic()+(b2.of(9,c.doc['seals'][member])+30 if command=='retry-upload' else 110)
+ from under_way import repair_step
+ end=time.monotonic()+repair_step(command,c.doc['seals'][member])
  while time.monotonic()<end:
   out=again(lambda:c.clients[member].call('/repair-status',{'member':member,'boot':body['boot'],'incident':operation,'command':command}))
   if out.get('identity')!={'member':member,'run':body['run'],'operation':operation} or out.get('incident_sha256')!=body['incident_sha256']:raise Refused('repair original binding mismatch')
@@ -44,11 +47,12 @@ def operator_reopen(client):
  except Refused as exc:
   if not lost(exc):raise
   patience=75 # it may begin only when the coordinator has ended a look
- end=time.monotonic()+900;idle=0 # it waits up to 480 s for the scheduled work of an application, and then opens
+ began=time.monotonic();end=began+900;idle=0
  while time.monotonic()<end:
   try:v=client.call('/repair-status',{'command':'reopen'})
   except Refused:
    time.sleep(.2);continue
+  end=until(v,began,end)
   if v['number']>seen['number'] and v['last']['phase']=='DONE' and not v['active']:return v['last'] # the gate opens after the record
   if v['number']>seen['number'] and v['last']['phase']=='VERIFIED':patience=300 # all are published; the next look of the coordinator asks them once more
   # Ended without DONE, or refused before anything was touched: the coordinator's log line has the word.
@@ -77,9 +81,9 @@ def operator_command(client,command,run=None):
  try:client.call('/repair',body)
  except Refused as exc: # a lost answer is asked for below, never with a new identity
   if not lost(exc):raise
- end=time.monotonic()+3600 # it reads all copies in B2 again
+ began=time.monotonic();end=began+3600
  while time.monotonic()<end:
-  status=again(lambda:client.call('/repair-status',{'kind':'repair_inspect'}));r=status.get('repair')
+  status=again(lambda:client.call('/repair-status',{'kind':'repair_inspect'}));end=until(status,began,end);r=status.get('repair')
   if r and r.get('request')==body and r.get('phase')in ('RESOLVED','UNRESOLVED'):
    if r['phase']!='RESOLVED':raise Refused('repair unresolved')
    return status

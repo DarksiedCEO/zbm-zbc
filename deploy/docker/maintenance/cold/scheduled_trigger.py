@@ -35,6 +35,7 @@ def refusal(c):
  except OSError:return None # information only: it stops no report
 def refused(c,due,stage,exc,member=None,said=None):
  """Why the last due has no backup: a word, the step and the service, in the log and for the daily mail. It decides nothing."""
+ member=(member or '').split(',')[0]
  value={'due':due,'stage':stage,'member':member if member in MEMBERS else None,'word':said or getattr(exc,'owner_says',None)or word(exc)}
  if refusal(c)==value:return
  c.refusal=value
@@ -66,7 +67,7 @@ def control(c,path,body):
    if isinstance(exc,OSError):c.wrote=-61 # the next look tries it itself
    refused(c,due,'before',exc,getattr(exc,'member',None)or about,CANNOT if isinstance(exc,OSError) else None);raise
   def execute():
-   link=None;stage='notify_started';c.about=None;c.refused=None
+   link=None;stage='notify_started';c.about=None;c.refused=None;c.tell('BACKUP_BEGINS')
    try:
     link=Link(c.root/'notifications',c.observer,due,run)
     link.send('started');stage='capture'

@@ -48,6 +48,9 @@ def allowed(commands,files,size):
  """Seconds for one operation: wide enough for a B2 that answers in half a second, on a busy machine, and it grows with what is copied (100 KB/s, three times)."""
  return 60+40*commands+2*files+3*size//102400
 def of(commands,seal):return allowed(commands,len(seal['manifest']['files'])+1,sum(v['bytes'] for v in seal['repository_files'].values()))
+def catalog(seals):
+ """The catalog reads all copies once more."""
+ return sum(of(VERIFY,s) for s in seals)+allowed(5,1,0)
 def contents(raw):
  """The files of a snapshot from `dump --archive tar`: one command for all of them, and the same bytes."""
  out={}

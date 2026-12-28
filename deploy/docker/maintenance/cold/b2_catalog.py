@@ -37,7 +37,7 @@ class Catalog:
   try:fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
   except OSError:os.close(fd);raise b.Refused('CATALOG_ACTIVE') from None
   return fd
- def seconds(self):return sum(b.of(b.VERIFY,s) for s in self.seals.values())+b.allowed(5,1,0)
+ def seconds(self):return b.catalog(self.seals.values())
  def start(self):
   b.verify_binary();b.spool_guard(self.root)
   scratch=self.root/'transfer-scratch'

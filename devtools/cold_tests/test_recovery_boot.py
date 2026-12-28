@@ -35,12 +35,12 @@ class Tests(unittest.TestCase):
 class GroupTests(unittest.TestCase):
  def test_all5_same_selection_and_a_lost_answer(self):
   from recovery_controller import restore_group
-  from owner_wire import MEMBERS,NoAnswer
+  from owner_wire import MEMBERS,NoAnswer,TALK
   _,_,loc,_=Tests().fixture();seen=[]
   class Client:
    def __init__(self,m):self.m=m;self.op=None
    def call(self,path,b):
-    if b['boot']=='discover':return {'member':self.m,'boot':'a'*32,'phase':'RESTORE_WAIT'}
+    if b['boot']=='discover':return {'talk':TALK,'member':self.m,'boot':'a'*32,'phase':'RESTORE_WAIT'}
     if path=='/submit':
      if self.op is None:self.op=b['operation'];seen.append(self.m);raise NoAnswer('TimeoutError')
      return {'state':'PENDING','operation':self.op}

@@ -58,9 +58,12 @@ DECISIONS = ROOT / 'open_decisions.json'
 OWNER_ORDER = ('ledger', 'legal', 'compliance', 'finance', 'seo')
 THE_LINES = 'every line with ZBM_BACKUP in the log of that deployment, from its start on, the oldest first, each copied whole, with the time and zone that stand before it (all lines with a time, or none)'
 ADMIN_COMMAND = '/opt/venv/bin/python -I -B /opt/zbm-maintenance/admin_launcher.py'
+# Round 36 (round 8 of the programs): a deployment breaks a backup or a reopening that goes on. While one goes on the coordinator writes no other line; when it has ended it says how it stands.
+UNDER_WAY_FIRST = ('Before you deploy an owner or the coordinator once the five were opened, look at the last line in the log of the coordinator. BACKUP_BEGINS or REOPEN_BY_ there: that work still goes on, and a deployment would break it. '
+                   'Wait until another line follows')
 # The one way out of every shut state (docs/runbooks/cold-backup.md). A refusal of it shuts nobody, so it can be given again.
 REOPEN = ('one command opens all five again: in the container of the coordinator ' + ADMIN_COMMAND + ' repair reopen. Exit 0: all five are open. Otherwise the line before says why: OWNER_FENCED_DEPLOY_IT_AGAIN_FIRST with a member: deploy that '
-          'service once more (each of them, if several are named), then the same command; so also for every other word that ends with DEPLOY_IT_AGAIN_FIRST. A word that ends with TRY_AGAIN_IN_A_FEW_MINUTES: wait, then the same command. comes_first with a command: a backup had broken off; contact the coordinator of this project before you give that one. Any other word: change nothing, contact the coordinator of this project')
+          'service once more (each of them, if several are named), then the same command; so also for every other word that ends with DEPLOY_IT_AGAIN_FIRST. A word that ends with TRY_AGAIN_IN_A_FEW_MINUTES: wait, then the same command. comes_first with a command: a backup had broken off; contact the coordinator of this project before you give that one. Any other word: change nothing, contact the coordinator of this project. ' + UNDER_WAY_FIRST)
 # Round 17 (class G): the credential filter (SECRETISH, url_credential, secretish) lives in freeze_plan and is the same
 # object here: what the freeze refuses in an export, the runner refuses in evidence, and the reverse.
 # Public digests: only under the documented digest keys (see _allowed_digest). DIGEST is the raw-text form of the
@@ -718,7 +721,7 @@ STEPS = [
         'Nothing is due yet, so the trigger ends at once, also when the business is shut. If the coordinator or the observer does not answer, it asks again for up to ten minutes and only then ends with an error (exit 2, or 3 with the reason). So take the export 13 minutes after '
         'that deployment was made, not before: the close compares the two times. Railway starts it again only by its cron (restart policy NEVER). If it ended with an error, look at the logs of coordinator and observer: what refused to start or is gone is put '
         'right first, then Redeploy backup-trigger. If its log says BACKUP_TRIGGER_DUE_IS_BLOCKED with a word (exit 3), no backup can begin, and the word says why: change nothing, contact the coordinator of this project',
-        'That the business is open is said by the coordinator alone: open its log when the 13 minutes are over and the export is taken. Its last line must say phase OPEN, open true, reason OPENED or FOUND_OPEN. What is wrong although all are open is told by the observer alone: open its log after the export and before that of the coordinator. Close evidence: supervisor_logs of observer and coordinator, each with '
+        'That the business is open is said by the coordinator alone: open its log when the 13 minutes are over and the export is taken. Its last line must say phase OPEN, open true, reason OPENED or FOUND_OPEN. What is wrong although all are open is told by the observer alone: open its log after the export and before that of the coordinator. If it was deployed again since its test alert, give the test alert with the next number first, as in control-activation: only an accepted mail shows that its mails arrive. Close evidence: supervisor_logs of observer and coordinator, each with '
         'deployment_id, deployment_created_at, captured_at (when you read it) and lines: ' + THE_LINES + '. If the coordinator says anything else, ' + REOPEN],
         'Stage the trigger cron cleared and BACKUP_LAUNCH_ENABLED=0 on backup-trigger, then press Deploy for that: without it the running trigger keeps both.', 'schedule'),
     step('backup-proof', 'operator', ['schedule-activation'], ['All-five seal/verify/restart/reopen; B2 snapshots and catalog; restore to approved empty isolated targets; reconcile; delete targets; report cost'],
@@ -736,7 +739,7 @@ STEPS = [
         'equal what the frozen plan leaves; the admission run later compares production with it. portal_health_read_from (round 24): open https://<the portal\'s domain>/health in a browser once more '
         'and copy the address from its address bar: the domain in the export must be that one',
         'The end state must show, for every service, a deployment created after the begin of the last step that changed it (round 20). '
-        'NOT_DEPLOYED, NOT_DEPLOYED_SINCE, SERVICE_NOT_RUNNING, DEPLOYMENT_GONE or an OLDER deployment names the service: deploy it once more '
+        'NOT_DEPLOYED, NOT_DEPLOYED_SINCE, SERVICE_NOT_RUNNING, DEPLOYMENT_GONE or an OLDER deployment names the service. ' + UNDER_WAY_FIRST + '. Then deploy it once more '
         '(Redeploy on the row of its newest deployment, a removed one too: it takes today\'s variables and that deployment\'s own start command, so look at that command first), look at its health again, take a fresh export and close again; for '
         'SERVICE_NOT_RUNNING_YET only wait and export again. SLEEPING counts as running only where app sleeping is on. '
         'No earlier step is closed again: what it proved is recorded and compares nothing with the later deployment'],
@@ -3625,7 +3628,7 @@ LOG_ROW = frozenset({'deployment_id', 'deployment_created_at', 'captured_at', 'l
 LOG_LINE = re.compile(r'(\A|.*\s)ZBM_BACKUP (\{.*\})\s*')
 # Round 32 (rt-counterfeit R32-CF2): the reasons that can stand in the FIRST line of a deployment: a log that begins with another one was copied newest first, or not from its start on. By the programs (owner.py, coordinator.py, admin_entrypoint.py).
 LOG_BEGINS = {'owner': re.compile('INTERRUPTED_WRITE_PUT_ASIDE|NEW|EARLIER_RUN(_LEFT_IN_ORDER)?'), 'observer': re.compile('ARMED'),
-              'coordinator': re.compile('INTERRUPTED_WRITE_PUT_ASIDE|FIRST_START|START_OVER|FOUND_OPEN|REOPEN_BY_PERSON|BACKUP_ENDED_.*|BACKUP_REFUSED_.*|STAYS_SHUT_(PHASE.*|RUN_NOT_IDLE|OPERATION_NOT_DONE|INTERRUPTED_WRITE|REARM_NOT_DONE|ADVANCE_NOT_DONE|THE_VOLUMES?_.*|OWNER_('
+              'coordinator': re.compile('INTERRUPTED_WRITE_PUT_ASIDE|FIRST_START|START_OVER|FOUND_OPEN|REOPEN_BY_PERSON|BACKUP_ENDED_.*|BACKUP_REFUSED_.*|BACKUP_BEGINS|STAYS_SHUT_(PHASE.*|RUN_NOT_IDLE|OPERATION_NOT_DONE|INTERRUPTED_WRITE|REARM_NOT_DONE|ADVANCE_NOT_DONE|THE_VOLUMES?_.*|OWNER_('
                                         + '|'.join(o.upper() for o in OWNER_ORDER) + ')_.*)')}
 LOG_FIELDS = {'owner': ({'boot', 'fenced', 'member', 'phase', 'reason', 'who'}, {'boot', 'files', 'member', 'reason', 'who'}),  # the second: INTERRUPTED_WRITE_PUT_ASIDE, never the last line of a start
               'coordinator': ({'member', 'open', 'phase', 'reason', 'run', 'who'}, {'command', 'member', 'open', 'phase', 'reason', 'run', 'who'},  # command: what a person has to give first
@@ -3738,10 +3741,12 @@ TROUBLES = {
     'STORAGE_NOT_MEASURED': ('STORAGE', 'look at the log of that service, and deploy it again'),
     'STORAGE': ('STORAGE', 'no client before the storage release. Contact the coordinator of this project: the mail says what is near its limit, the store or the time that its copy takes'),
     'START': ('START AT RISK', 'deploy only what cannot wait. Contact the coordinator of this project: the mail says how full it is'),
-    'SHUT': ('LOCKED', 'the command that stands in the mail'), 'NOT_SETTLED': ('NOT_SETTLED', 'what the mail says: a command, or look at the log of the coordinator, and deploy it again'), 'NOT_HEARD': ('NOT_HEARD', 'look at the log of the coordinator, and deploy it again'),
+    'SHUT': ('LOCKED', 'the command that stands in the mail'), 'NOT_SETTLED': ('NOT_SETTLED', 'what the mail says: a command, or contact the coordinator of this project before anything is started anew'), 'NOT_HEARD': ('NOT_HEARD', 'look on Railway whether the coordinator service runs. If it has stopped, deploy it again. If it runs, leave it alone and contact the coordinator of this project'),
+    'DOWN': ('LOCKED', 'wait until the work that is under way has ended; the next mail then names the command'),
     'BLOCKED': ('NO_BACKUP_POSSIBLE', 'what the mail says: it names the reason and one command. The business is open, only the next backup cannot begin'),
     'NO_BACKUP': ('BACKUP_FAILED', 'contact the coordinator of this project'), 'ARCHIVE_FULL': ('ARCHIVE_FULL', 'contact the coordinator of this project'),
     'RECOVERY_LOCKED': ('LOCKED', 'contact the coordinator of this project')}
+DEPLOYS = ('APPLICATION_SAYS_ITS_STORE_IS_DAMAGED', 'APPLICATION_DOES_NOT_ANSWER', 'STORAGE_NOT_MEASURED', 'START')  # their advice names a deployment
 OWN_VOLUME = {'coordinator': 'nothing can be written there: no backup, and no reopening. The mail may also name the time that a copy takes: at its limit every backup fails', 'observer': 'nobody can be mailed'}
 FILLS_UP = ('STORAGE', 'START')  # their level is HALF, URGENT or FULL; at HALF (half of the limit) the step may close, and the note names it
 
@@ -3753,6 +3758,8 @@ def what_it_asks(key):
     if head == 'STORAGE' and rest in OWN_VOLUME:  # not a store of a client: round 35 (rt-counterfeit R35-CF4)
         return 'STORAGE', 'contact the coordinator of this project: the own volume of that service fills up. When it is full, ' + OWN_VOLUME[rest]
     word, advice = TROUBLES.get(head, ('UNKNOWN', 'nobody has judged this word: contact the coordinator of this project'))
+    if head in DEPLOYS:
+        advice += '. ' + UNDER_WAY_FIRST
     return {'OVERDUE': 'OVERDUE', 'MISSING': 'MISSING_TRIGGER'}.get(rest.rpartition(':')[2], word) if head == 'NO_BACKUP' else word, advice
 
 def what_stands(lines):
@@ -3808,13 +3815,14 @@ def its_mail(mail):
     return {'its_last_alert': {k: credential_plan.outside(mail[k]) for k in ('event', 'primary', 'secondary')}}
 
 def observer_can_tell(lines):
-    """Since the last ARMED its last word on its own mails is a good one, or there was none to say. Round 35 (rt-counterfeit R35-CF1): and the provider took its last mail of all for both addresses; of a trouble that stands
-    its own mail was taken since, or a test alert (a new start does not send again what was told within a day)."""
+    """A positive proof that its mails arrive, since its last ARMED (round 36, rt-counterfeit R36-CF1: silence proves nothing): there is a mail, and the provider took the last one for both addresses. Round 35: and of a trouble that
+    stands its own mail was taken since, or a test alert (a new start does not send again what was told within a day)."""
     since = list(enumerate(lines, 1))[armed_at(lines) + 1:]
     last = [x for _, x in since if 'primary' in x or 'event' not in x][-1:]
     need(not last or last[0]['reason'] in OBSERVER_LAST_WORDS, 'OBSERVER_CANNOT_TELL', lambda: [{'its_reason': credential_plan.outside(last[0]['reason'])}])
     mails = [(n, x) for n, x in since if 'primary' in x]
-    need(not mails or taken(mails[-1][1]), 'THE_LAST_MAIL_DID_NOT_REACH_YOU', lambda: [its_mail(mails[-1][1])])
+    need(mails, 'NO_MAIL_SINCE_ITS_LAST_START')
+    need(taken(mails[-1][1]), 'THE_LAST_MAIL_DID_NOT_REACH_YOU', lambda: [its_mail(mails[-1][1])])
     waits = [(k, n) for k, (n, _) in what_stands(lines)[0].items() if not any([m >= n and taken(x) and (x['event'] == k or is_a_test(x['event'])) for m, x in mails])]
     need(not waits, 'THE_LAST_MAIL_DID_NOT_REACH_YOU', lambda: [{'line': n, 'no_mail_was_taken_since_for': credential_plan.outside(k)} for k, n in waits])
 
@@ -8716,7 +8724,7 @@ class Rehearsal:
             e = self.state['services'][CRASH_TARGET]
             runs = {'deployment_id': e['latestDeployment']['id'], 'deployment_created_at': e['latestDeployment']['at'], 'start_command': e['deploy']['startCommand'], 'captured_at': self.tick()}
             self.now = max(self.now, instant(canonical_instant(runs['deployment_created_at'])) + TRIGGER_HAS_ENDED)  # the export of this close is not taken before
-            return {**read, 'trigger_runs': runs, 'supervisor_logs': self.logs([('observer', {'expected_due': read['first_due_utc_seconds'], 'reason': 'ARMED'}), *self.coordinator_says()])}
+            return {**read, 'trigger_runs': runs, 'supervisor_logs': self.logs([*self.observer_says(read['first_due_utc_seconds']), *self.coordinator_says()])}
         if kind == 'capacity':
             return {'end_state_export': self.export(), 'portal_health_read_from': 'https://' + self.state['services']['client-portal']['domains']['serviceDomains'][0].split(':')[0] + '/health', 'measured_at': self.tick(), 'stores': {
                 m: {'source_bytes': 1, 'source_files': 1, 'available_bytes': 2 ** 32} for m in capacity_report.MEMBERS}}
@@ -8748,6 +8756,12 @@ class Rehearsal:
             out[n]['lines'].append('ZBM_BACKUP ' + json.dumps(line, sort_keys=True))
         return out
 
+    @staticmethod
+    def observer_says(due):
+        """Its log at both activations: it was not started anew between them."""
+        return [('observer', {'expected_due': due, 'reason': 'ARMED'}),
+                ('observer', {'event': 'test-0001', 'primary': 'ACCEPTED', 'provider_message_ids': ['rehearsal-receipt', 'rehearsal-second'], 'reason': 'ALERT', 'secondary': 'ACCEPTED'})]
+
     def coordinator_says(self):
         """Its log: of the deployment that opened the business, or of a later one that found it open."""
         now = self.state['services']['coordinator']['latestDeployment']['id']
@@ -8765,8 +8779,7 @@ class Rehearsal:
             killed = self.values.get('seo', {}).get('SEO_KILLED_CAPABILITIES', '').split(',')
             due = chain_facts(self.run.chain, 'closed-configuration')['first_due_utc_seconds']
             return self.staged(touched, through_the_coordinator=200, seo_capabilities_by_env=killed, alert_delivery_receipt_id='rehearsal-receipt', supervisor_logs=self.logs([
-                ('observer', {'expected_due': due, 'reason': 'ARMED'}),
-                ('observer', {'event': 'test-0001', 'primary': 'ACCEPTED', 'provider_message_ids': ['rehearsal-receipt', 'rehearsal-second'], 'reason': 'ALERT', 'secondary': 'ACCEPTED'}),
+                *self.observer_says(due),
                 *[(o, x) for o in OWNER_ORDER for x in ({'phase': 'CLOSED', 'reason': 'NEW'}, {'phase': 'OPEN', 'reason': 'PUBLISH'})], *self.coordinator_says()]))
         if name != 'closed-configuration':
             return self.staged(touched)

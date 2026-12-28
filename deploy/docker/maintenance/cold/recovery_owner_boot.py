@@ -5,7 +5,7 @@ interrupted write is retained and requires a new fresh destination, never retry.
 """
 import hashlib,os,secrets,signal,threading,time,fcntl
 from pathlib import Path
-from owner_wire import Server,canonical,Refused
+from owner_wire import Server,canonical,Refused,TALK
 from cold_front import Front
 class RestoreBoot:
  def __init__(self,cfg,*,restore,construct,prerequisites,front):
@@ -13,13 +13,13 @@ class RestoreBoot:
   validate_config(cfg)
   self.cfg=cfg;self.member=cfg['member'];self.boot=secrets.token_hex(16);self.restore=restore;self.construct=construct;self.prerequisites=prerequisites;self.front=front;self.owner=None;self.lock=threading.RLock();self.worker=None;self.record=None;self.identity=None
  def dispatch(self,path,body):
+  if body.get('action')!='recovery-restore':
+   if self.owner is None:raise Refused('restore boot only')
+   return self.owner.dispatch(path,body) # not under the lock: it asks the coordinator, and has a lock of its own
   with self.lock:
-   if body.get('action')!='recovery-restore':
-    if self.owner is not None:return self.owner.dispatch(path,body)
-    raise Refused('restore boot only')
    base={'action','member','boot'}
    if body.get('member')!=self.member:raise Refused('restore member')
-   if path=='/status' and body.get('boot')=='discover' and set(body)==base:return {'member':self.member,'boot':self.boot,'phase':'RESTORE_WAIT' if self.record is None else self.record['state']}
+   if path=='/status' and body.get('boot')=='discover' and set(body)==base:return {'talk':TALK,'member':self.member,'boot':self.boot,'phase':'RESTORE_WAIT' if self.record is None else self.record['state']}
    if body.get('boot')!=self.boot:raise Refused('restore boot changed')
    if path=='/status':
     if set(body)!=base|{'operation'} or body['operation']!=self.identity or self.record is None:raise Refused('restore status identity')

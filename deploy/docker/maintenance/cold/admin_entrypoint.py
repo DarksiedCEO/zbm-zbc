@@ -5,7 +5,7 @@ from datetime import datetime,timezone
 ROLES={'coordinator','observer','trigger','repair','recover','recover-trigger','test-alert'}
 REPAIRS={'inspect','retry-upload','finish-cleanup','recover-catalog','finish-repaired-run','reopen','end-backup'}
 ROOT={'coordinator','observer','recover'} # they own the volume's control folder
-OPENS={'reopen','end-backup'} # typed by a person, wherever that person is
+OPENS={'inspect','reopen','end-backup'} # typed by a person, wherever that person is
 class Refused(ValueError):pass
 
 def give_up_root(argv):

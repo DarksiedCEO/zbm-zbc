@@ -52,7 +52,7 @@ def request(profile,o):
  body=o['body'].encode();first=datetime.fromtimestamp(o['first'],timezone.utc)
  return FrozenResendRequest('resend-receipt-v1','resend',profile.profile_id,profile.revision,body,hashlib.sha256(body).hexdigest(),o['key'],first,first+LIFE)
 class Teller:
- def __init__(self,root,profile,send):self.outbox=Outbox(root);self.profile=profile;self.send=send;self.open={}
+ def __init__(self,root,profile,send):self.outbox=Outbox(root);self.profile=profile;self.send=send;self.open={};self.logged=set()
  def lines(self,troubles):
   """The log of this very deployment says what stands: a line for every trouble when it is first seen here or changes its level, and one when it is over."""
   now={x['key']:level(x) for x in troubles if x['bad'] and x['error']!='TEST'}
@@ -83,17 +83,20 @@ class Teller:
   answer=answer if type(answer)is dict else {};pid=answer.get('provider_message_id');before=row['last']
   if answer.get('outcome')=='accepted' and type(pid)is str and 0<len(pid)<=256:row=dict(row,told=o['epoch'],times=[*row['times'],t][-8:],open=None,last='ACCEPTED',provider_id=pid)
   else:row=dict(row,last='FAILED' if answer.get('outcome')=='failed' else 'UNKNOWN',provider_id=None)
+  row['of']=o['epoch'];first=(a,k)not in self.logged;self.logged.add((a,k)) # the log of this very start says it too, if nothing has changed since the last one
   self.outbox.put(a,k,row)
-  if row['last']!=before or row['last']=='ACCEPTED':self.log(k)
+  if first or row['last']!=before or row['last']=='ACCEPTED':self.log(k)
   return a,k,row['last']
  def words(self,key):
   rows=self.outbox.rows();return [rows.get((a,key),NEW) for a in ADDRESSES]
  def ids(self,key):return [r['provider_id'] for r in self.words(key) if r['provider_id']]
+ def results(self,key):
+  """What came of the mail about the same occurrence at both addresses; None until both were tried for it."""
+  p,s=self.words(key);return (p['last'],s['last']) if p['last'] and s['last'] and p.get('of')==s.get('of') else None
  def log(self,key):
-  p,s=self.words(key)
-  if p['last'] and s['last']:say('observer',reason='ALERT',event=key,primary=p['last'],secondary=s['last'],provider_message_ids=self.ids(key))
+  r=self.results(key)
+  if r:say('observer',reason='ALERT',event=key,primary=r[0],secondary=r[1],provider_message_ids=self.ids(key))
  def delivery(self,key):
   """ACCEPTED only if both were taken; PENDING until both were tried."""
-  last=[r['last'] for r in self.words(key)]
-  return 'PENDING' if None in last else 'ACCEPTED' if set(last)=={'ACCEPTED'} else 'UNKNOWN' if 'UNKNOWN' in last else 'FAILED'
+  r=set(self.results(key)or());return 'PENDING' if not r else 'ACCEPTED' if r=={'ACCEPTED'} else 'UNKNOWN' if 'UNKNOWN' in r else 'FAILED'
  def close(self):self.outbox.close()

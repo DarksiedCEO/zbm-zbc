@@ -20,9 +20,11 @@ import owner_wire
 import self_open
 import telling
 import test_every_shut_state as walk
+import under_way
+from capacity_policy import member as limits
 from cold_alerts import Alerts
 from five_owners import RUN
-from owner_wire import Refused
+from owner_wire import MEMBERS, Refused
 from resend_receipts import ResendTransportProfile
 
 DAY, STEP = 86400, 900
@@ -125,13 +127,21 @@ def restarts_without_end(s):
     s.strange.start()
 
 
+FULL = {m: {"manifest": {"files": dict.fromkeys(range(32))}, "repository_files": {"x": {"bytes": limits(m)["repository"]}}} for m in MEMBERS}  # the largest that each service may have
+
+
+def runs(s, phase, seals=None):
+    """A backup is under way and has come that far."""
+    s.w.c.scheduled_worker, s.w.c.doc = NS(is_alive=lambda: True), dict(s.w.c.doc, phase=phase, seals=seals or {})
+
+
 def busy_and_shut(s):
     s.w.c.front.close()
-    s.w.c.normal_active = True
+    runs(s, "SEALING")
 
 
 def a_backup_that_hangs(s):
-    s.w.c.normal_active = True
+    runs(s, "UPLOADING", FULL)
     s.w.c.observer.call("/submit", {"action": "started", "due": s.due(), "run": s.w.c.doc["run"]})
 
 
@@ -156,12 +166,12 @@ TABLE = (
     (a_failed_backup_and_a_shut_service, ("LOCKED", "seo stays shut", "what to do: repair end-backup cold-", ", then repair reopen"), True, True, 0),
     (nobody_answers, ("LOCKED", "finance stays shut", "OWNER_DOES_NOT_ANSWER", "deploy finance again"), True, True, 900),
     (restarts_without_end, ("NOT_SETTLED",), True, True, 900),
-    (busy_and_shut, ("NOT_SETTLED", "BUSY", "none of the five"), True, True, 1800),
-    (a_backup_that_hangs, ("NOT_SETTLED", "BUSY"), True, False, 4 * 3600),
+    (busy_and_shut, ("NOT_SETTLED", "BACKUP_HAS_ALL_SHUT", "none of the five"), True, True, under_way.shut() + under_way.LATE),
+    (a_backup_that_hangs, ("NOT_SETTLED", "BACKUP_COPIES"), True, False, under_way.copies(FULL) + under_way.LATE),
     (killed, ("NOT_HEARD", "Nobody knows"), False, False, 900),
     (a_failed_backup, ("no ", "what to do: repair end-backup cold-", ", then repair reopen"), True, True, 0),
     (lambda s: None, ("MISSING_TRIGGER", "no complete backup for the due of"), True, False, 7200 + 900),
-    (a_backup_that_hangs, ("OVERDUE", "has not ended"), True, False, 7200 + 4 * 3600),
+    (a_backup_that_hangs, ("OVERDUE", "has not ended"), True, False, max(7200 + 900, under_way.copies(FULL) + under_way.LATE)),
     (archive_full, ("ARCHIVE_FULL", "legal"), True, False, 0),
     (the_locator_is_lost, ("LOCATOR", "The business is open"), True, False, 0),
 )

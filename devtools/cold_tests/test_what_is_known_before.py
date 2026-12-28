@@ -5,6 +5,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -14,6 +15,7 @@ import tempfile
 import threading
 import time
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace as NS
 from unittest.mock import patch
@@ -29,16 +31,21 @@ import condition
 import coordinator_rearm as rearm
 import dependency_relay
 import distributed_transfer
+import five_owners
+import given_up
 import last_good
 import member_restore
 import metadata_retirement
+import owner_wire
 import remote_restore
 import schedule_state
 import scheduled_trigger
 import scheduler_channel
 import self_open
 import test_a_person_is_told as told
+import under_way
 from test_child_log import Folder
+from five_owners import TOKEN
 from member_limits import limits
 from owner_wire import MEMBERS, Refused
 
@@ -209,7 +216,7 @@ class ItsOwnTimetable(Sitting):
                 self.assertEqual(w.reopen(), condition.WORKING)
                 self.assertEqual((w.c.about, self.gates()), ("compliance", [True] * 5))
                 with self.assertRaisesRegex(Refused, condition.WORKING):
-                    w.c.clients["compliance"].call("/status", {"member": "compliance", "boot": o.boot, "inspect": "capacity"})
+                    w.c.clients["compliance"].call("/status", {"member": "compliance", "boot": o.boot, "inspect": "capacity", "talk": 1})
                 o.scheduler_control.working = lambda limit: False
                 o.application.look()
                 self.assertEqual(w.reopen(), "OPENED")
@@ -566,16 +573,157 @@ class TheirOwnQuestion(Folder):
 
 class ASlowBackup(Sitting):
     def test_it_is_not_called_overdue_and_a_hanging_one_is_told_the_same_day(self):
+        """Each part of it has its own time, from its own beginning; the longest parts one after the other are told by nobody."""
+        self.begin(due_in=60)
+        self.now += 60
+        told.a_backup_that_hangs(self)
+        for phase, seals, seconds in (("OPEN", None, 1000), ("SEALING", None, 2300), ("UPLOADING", told.FULL, under_way.copies(told.FULL))):
+            told.runs(self, phase, seals)
+            self.w.c.front.opened = phase != "SEALING"
+            for _ in range(seconds // 100):
+                self.now += 100
+                self.look.look()
+                self.tick()
+        self.assertEqual(self.mails, [])
+        self.go(1800)
+        self.assertEqual((len(self.taken("OVERDUE")), len(self.taken("NOT_SETTLED", "BACKUP_COPIES"))), (1, 1))
+
+    def test_what_follows_a_long_work_has_its_own_time(self):
+        self.begin(due_in=5 * DAY)
+        told.runs(self, "UPLOADING", told.FULL)
+        self.go(5000)
+        self.w.c.scheduled_worker, self.look.judge = None, lambda: "SETTLES"
+        self.go(800)
+        self.assertEqual(self.mails, [])
+        self.go(1800)
+        self.assertEqual(len(self.taken("NOT_SETTLED", "SETTLES")), 1)
+
+    def test_one_lost_answer_during_a_copy_is_told_to_nobody(self):
+        w = self.begin(due_in=5 * DAY)
+        told.runs(self, "UPLOADING", told.FULL)
+        real = w.c.clients["seo"]
+        for n in range(30):
+            w.c.clients["seo"] = NS(call=lambda *a: (_ for _ in ()).throw(owner_wire.NoAnswer("x"))) if n % 5 == 0 else real
+            self.now += 5
+            self.look.look()
+            self.tick()
+        self.assertEqual(self.mails, [])
+
+    def test_a_service_that_falls_while_the_others_are_copied_is_named(self):
+        """R36-NEM-3."""
         w = self.begin(due_in=60)
         self.now += 60
-        first = self.now
-        w.c.normal_active = True  # it runs
-        w.c.observer.call("/submit", {"action": "started", "due": self.due(), "run": w.c.doc["run"]})
-        self.go(schedule_state.WHOLE - 900)
+        told.a_backup_that_hangs(self)
+        for fallen in (False, True):
+            w.owners["finance"].fenced = fallen
+            for _ in range(20):
+                self.now += 5
+                self.look.look()
+                self.tick()
+            self.assertEqual(len(self.mails) > 0, fallen)
+        m = self.taken("LOCKED", "finance does not answer or is shut, while BACKUP_COPIES is under way", "wait until that has ended")
+        self.assertEqual(len(m), 1)
+        self.assertNotIn("deploy", m[0].text)
+
+
+class WhatHappensIfThePersonObeys(Sitting):
+    """R36-NEM-1. No mail advises a deployment while something is under way that it breaks, and every one that advises it says when not."""
+
+    def every_mail(self, w, limit):
+        """All troubles that there can be, as the observer words them."""
+        s, now = w.observer.schedule, self.now
+        s.observe(now)
+        kinds = [{"word": n, "member": "coordinator" if what == "list of the copies" else "legal", "what": what, "used": 99, "limit": 100, "since": 1} for n in schedule_state.NOTICES for what in ("bytes", "seconds to copy", "list of the copies")]
+        state = dict(schedule_state.NOBODY, heard=now, run=told.RUN, open=True, start=1, count=1)
+        way = {"since": now if limit == "inside" else 1, "word": "REOPENING" if limit else "SETTLES", "open": True, "member": None, "limit": 900 if limit else None}
+        helps = [h % {"who": "legal"} for h in self_open.HELPS.values()]
+        for command in (None, "repair reopen", "deploy legal again, then repair reopen", "end the open ssh session of legal or deploy it again, then repair reopen", "give recover-trigger. Do not deploy this role again after that", "repair end-backup " + told.RUN + ", then repair reopen", *helps):
+            for more in ({"trouble": {"word": "X", "member": "legal", "since": 1}}, {"blocked": {"word": "X", "member": "legal", "since": 1}}, *({"notices": {"k": k}} for k in kinds)):
+                s.remember("state", dict(state, command=command, way=way, **more))
+                for s.quiet in (0, 10 ** 6):
+                    yield from s.troubles(now)
+        s.quiet = 0
+
+    def test_it(self):
+        w = self.begin()
+        for limit in (None, "inside", "over"):
+            seen = set()
+            for x in self.every_mail(w, limit):
+                text = "\n".join(x["lines"])
+                seen.add(x["key"].split(":")[0])
+                if x["key"] == "NOT_HEARD":
+                    self.assertIn("If it runs, leave it alone", text)
+                elif "deploy" in text:
+                    self.assertIn("NOT NOW" if limit else "Before you deploy anything: repair inspect", text, x)
+                if x["key"].startswith("NOT_SETTLED:REOPENING"):
+                    self.assertNotIn("deploy", text)
+            self.assertTrue({"SHUT", "STORAGE", "START", "NOT_HEARD"} <= seen, seen)
+            self.assertEqual("NOT_SETTLED" in seen, limit != "inside")
+
+    def test_every_command_that_is_named_is_taken_where_it_is_said_to_be_typed(self):
+        """The whole line of each mail, with the environment of that container; and nothing that looks like a command is left without its line."""
+        import admin_entrypoint
+        w = self.begin()
+        common = {"BACKUP_LAUNCH_ENABLED": "1", "BACKUP_COORD_TOKEN": TOKEN}
+        inside = {"coordinator": {**common, "BACKUP_RESTIC_PASSWORD": "p", "BACKUP_B2_KEY_ID": "k", "BACKUP_B2_APPLICATION_KEY": "a", "BACKUP_CAPACITY_POLICY": "{}"},
+                  "observer": {**common, "BACKUP_FIRST_DUE_UTC_SECONDS": "1", "BACKUP_RESEND_API_KEY": "r", "BACKUP_ALERTS_ENABLED": "1", "BACKUP_ALERT_FROM": "backup@zbestmedia.com"}}
+        typed = set()
+        for limit in (None, "inside", "over"):
+            for x in self.every_mail(w, limit):
+                lines = [line for line in x["lines"] if line.startswith("/opt/")]
+                text = " ".join(line for line in x["lines"] if not line.startswith("/opt/"))
+                named = {"repair " + c for c in re.findall(r"(?<!a )\brepair ((?:[a-z]+-)?[a-z]+(?: cold-[0-9a-f]{32})?)", text)}
+                self.assertEqual({line.split("admin_launcher.py ")[1] for line in lines}, named, x["lines"])
+                self.assertEqual(bool(named), "to be typed in the container of the coordinator:" in x["lines"])
+                typed |= {tuple(line.split()) for line in lines}
+        self.assertEqual({t[4:6] for t in typed}, {("repair", c) for c in admin_entrypoint.OPENS})
+        words = " ".join([*self_open.HELPS.values(), given_up.command({"run": told.RUN})])  # what the look says in the log
+        self.assertLessEqual(set(re.findall(r"\brepair ([a-z-]+)", words)), admin_entrypoint.OPENS)
+        for line in typed:
+            self.assertEqual(line[:4], ("/opt/venv/bin/python", "-I", "-B", "/opt/zbm-maintenance/admin_launcher.py"))
+            for where, env in inside.items():
+                with self.subTest(line[4:], where=where):
+                    self.assertEqual(admin_entrypoint.configuration(env, list(line[4:]))["token"], TOKEN)
+        out = io.StringIO()
+        with patch.object(owner_wire, "Client", lambda *a: NS(call=lambda path, body: five_owners.wire(w.c.catalog_status, path, body))), contextlib.redirect_stdout(out):
+            before = (w.c.root / "run.json").read_bytes()
+            self.assertEqual(admin_entrypoint.main(inside["coordinator"], ["repair", "inspect"]), 0)
+            told.runs(self, "UPLOADING", told.FULL)
+            self.assertEqual(admin_entrypoint.main(inside["observer"], ["repair", "inspect"]), 0)
+        self.assertEqual([(json.loads(x)["under_way"] or {}).get("word") for x in out.getvalue().splitlines()], [None, "BACKUP_COPIES"])
+        self.assertEqual((w.c.root / "run.json").read_bytes(), before)
+
+    def test_a_whole_recovery(self):
+        """From the role that waits for its trigger over the longest recovery: one mail that says what is to be given, and none while it works."""
+        import recovery_service
+        from standing import Standing
+        w = self.begin(due_in=5 * DAY)
+        s = recovery_service.Service.__new__(recovery_service.Service)
+        s.lock, s.co, s.state = threading.RLock(), None, "WAIT"
+        says = Standing(w.c.observer)
+
+        def lasts(seconds):
+            for _ in range(seconds // 60):
+                self.now += 60
+                says.say(s.stands(), self.now)
+                self.tick()
+        lasts(1500)
+        self.assertEqual(len(self.taken("RECOVERY_WAIT", "give recover-trigger. Do not deploy this role again after that")), 1)
+        self.assertFalse([m for m in self.mails if "repair " in m.text and "RECOVERY_WAIT" in m.text])  # it answers none of them yet
+        self.mails.clear()
+        s.state = "RUNNING"
+        lasts(recovery_service.WHOLE)
         self.assertEqual(self.mails, [])
-        self.go(3600)
-        self.assertEqual((len(self.taken("OVERDUE")), len(self.taken("NOT_SETTLED", "BUSY"))), (1, 1))
-        self.assertLess(self.mails[0].at - first, 5 * 3600)
+        lasts(1200)
+        self.assertEqual(len(self.taken("NOT_SETTLED", "RECOVERY_RUNNING", "call the coordinator of this project")), 1)
+        self.assertFalse([m for m in self.mails if "deploy" in m.text])
+
+    def test_the_list_of_the_copies(self):
+        """R36-NEM-5."""
+        said = []
+        schedule_state.Schedule.notice(lambda key, epoch, error, *lines, **k: said.extend(lines), "k", {"word": "STORAGE_HALF", "member": "coordinator", "what": "list of the copies", "used": 15000, "limit": 24576, "since": 1})
+        self.assertIn("15000 of the 24576 bytes", said[0])
+        self.assertNotIn("volume", " ".join(said))
 
 
 class WhatTheLogSays(Sitting):
@@ -589,6 +737,33 @@ class WhatTheLogSays(Sitting):
 
     def seen(self, what):
         return [(x["reason"], x["event"], x.get("level")) for x in self.lines(what) if x["reason"] in ("TROUBLE", "OVER")]
+
+    def answers(self, what):
+        return [(x["primary"], x["secondary"]) for x in self.lines(what) if x["reason"] == "ALERT"]
+
+    def test_the_first_result_after_a_start_is_said_again(self):
+        """R36-CF1: whoever reads only what follows the last ARMED."""
+        w = self.begin(due_in=5 * DAY)
+        w.deploy("ledger")
+        self.away = True
+        self.assertEqual(self.answers(lambda: self.go(900))[:1], [("UNKNOWN", "UNKNOWN")])
+        self.assertEqual(self.answers(lambda: self.go(3600)), [])  # nothing new
+        self.start()
+        self.assertIn(("UNKNOWN", "UNKNOWN"), self.answers(lambda: self.go(3600)))
+        self.assertEqual(self.answers(lambda: self.go(3600)), [])
+
+    def test_a_line_speaks_of_one_occurrence(self):
+        """R36-CF2: a new level went to one address only."""
+        self.begin()
+        teller, mail = self.alerts.teller, {"key": "STORAGE:legal", "error": "STORAGE", "lines": ["x"], "once": False, "bad": True}
+        at = datetime.fromtimestamp(self.now, timezone.utc)
+        half, urgent = dict(mail, epoch="STORAGE_HALF"), dict(mail, epoch="STORAGE_URGENT")
+        teller.tick([half], at)
+        self.assertEqual(teller.delivery("STORAGE:legal"), "PENDING")
+        self.assertEqual(self.answers(lambda: teller.tick([half], at)), [("ACCEPTED", "ACCEPTED")])
+        self.assertEqual(self.answers(lambda: teller.tick([urgent], at)), [])
+        self.assertEqual(teller.delivery("STORAGE:legal"), "PENDING")
+        self.assertEqual(self.answers(lambda: teller.tick([urgent], at)), [("ACCEPTED", "ACCEPTED")])
 
     def test_a_trouble_begins_stands_after_a_restart_and_is_over(self):
         w = self.begin()
@@ -758,20 +933,42 @@ class TheCopyInB2(unittest.TestCase):
             self.assertGreater(b2.allowed(len(commands), 31, 2 << 20), 2 * (sum(slow[c] for c in commands) + .4 * 31))
         self.assertGreater(b2.allowed(3, 5, 8 << 20), b2.allowed(3, 5, 0) + 200)
 
-    def test_an_honest_backup_ends_before_anybody_calls_it_hanging(self):
-        """All limits of all steps, one after the other, and all that is waited for before: the longest backup that is not broken. Told as hanging only after it, and on the same day."""
-        import recovery_operator
+    def test_every_work_ends_before_anybody_calls_it_hanging(self):
+        """R36-NEM-1, 2. For each of them: the limits of all its steps, as the programs have them, are inside what the look says to the observer; also with the largest stores that a policy allows."""
+        import capacity_policy
         import coordinator
-        full = {m: {"manifest": {"files": dict.fromkeys(range(32))}, "repository_files": {"x": {"bytes": limits(m)["repository"]}}} for m in MEMBERS}
-        steps = sum(b2.of(n, s) + 30 for s in full.values() for n in (b2.UPLOAD, b2.VERIFY, b2.CLEANUP))
-        catalog = sum(b2.of(b2.VERIFY, s) for s in full.values()) + b2.allowed(5, 1, 0)
-        shut = 5 * (50 + 50 + 110 + 50 + 50 + 50)
-        whole = 600 + 480 + 60 + shut + steps + catalog + 5 * 50
-        self.assertTrue(3 * 3600 < whole < schedule_state.WHOLE < 24 * 3600 - 2 * 3600, whole)
-        self.assertEqual(schedule_state.WAY_OPEN, schedule_state.WHOLE)
-        self.assertLessEqual(shut, schedule_state.WAY_SHUT)
+        import coordinator_rearm
+        import recovery_operator
+        import repair_cli
+        raw = capacity_policy.parse(json.dumps({"version": 1, "sources": dict.fromkeys(MEMBERS, 32 * 1048576 // 5)}))
+        large = {m: {"manifest": {"files": dict.fromkeys(range(32))}, "repository_files": {"x": {"bytes": capacity_policy.derive_member(raw, m)["repository"]}}} for m in MEMBERS}
+        for seals in (told.FULL, large):
+            transfers = sum(b2.of(n, s) + 30 for s in seals.values() for n in (b2.UPLOAD, b2.VERIFY, b2.CLEANUP))
+            catalog = sum(b2.of(b2.VERIFY, s) for s in seals.values()) + b2.allowed(5, 1, 0)
+            shut = 5 * (50 + 50 + 110 + 50 + 50 + 50)
+            retry = 5 * 30 + sum(b2.of(9, s) for s in seals.values()) + 2 * catalog + transfers
+            c = NS(front=NS(opened=True), normal_active=False, repair_worker=None, scheduled_worker=NS(is_alive=lambda: True))
+            seen = {}
+            for phase, needs in (("OPEN", 480 + 60), ("CLOSING", shut), ("SEALING", shut), ("PUBLISHING", shut), ("OPEN_SEALED", transfers + catalog + 250), ("UPLOADING", transfers + catalog + 250), ("RETIRED", transfers + catalog + 250)):
+                c.doc = {"phase": phase, "seals": seals}
+                word, seconds = under_way.work(c)
+                seen[word] = seconds
+                self.assertGreaterEqual(seconds, needs + 600, phase)
+                self.assertLessEqual(seconds, schedule_state.LONGEST)
+            c.scheduled_worker = None
+            for name, needs in (("reopening", 480 + 30 * 55), ("repair", retry), ("end-backup", 60), ("x", shut)):
+                c.repair_worker = NS(is_alive=lambda: True, name=name)
+                word, seconds = under_way.work(c)
+                seen[word] = seconds
+                self.assertGreaterEqual(seconds, needs + 500, name)
+                self.assertLessEqual(seconds, schedule_state.LONGEST)
+            self.assertEqual(set(seen), {"BACKUP_WAITS", "BACKUP_HAS_ALL_SHUT", "BACKUP_COPIES", "REOPENING", "REPAIR_OF_A_COPY", "END_BACKUP", "BUSY"})
+            self.assertLess(seen["BACKUP_WAITS"] + seen["BACKUP_HAS_ALL_SHUT"] + seen["BACKUP_COPIES"], 20 * 3600)  # hanging is told on the same day
         self.assertGreater(recovery_operator.WHOLE, 900 + sum(member_restore.seconds(m) + 30 for m in MEMBERS))
-        self.assertTrue(coordinator.b2 is b2)
+        for command, n in (("retry-upload", 9), ("finish-cleanup", b2.CLEANUP)):  # R36-NEM-4
+            self.assertGreater(under_way.repair_step(command, large["ledger"]), b2.of(n, large["ledger"]))
+        self.assertTrue(coordinator.step is under_way.step and coordinator_rearm.STAGE is under_way.STAGE)
+        self.assertEqual((repair_cli.until({"under_way": {"seconds": 5000}}, 100, 900), repair_cli.until({"under_way": None}, 100, 900)), (5100, 900))
 
     def test_its_time_is_measured_and_told(self):
         for used, word in ((49, None), (50, "HALF"), (85, "URGENT")):

@@ -162,8 +162,8 @@ class NoAnswerIsSupplied(unittest.TestCase):
         tree = ast.parse((GATE5 / "sitting_runner.py").read_text())
         rehearsal = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "Rehearsal")
         builders = [m for m in rehearsal.body if isinstance(m, ast.FunctionDef) and m.name in (
-            "export", "deployed", "guard", "staged", "attest", "begin_evidence", "planned", "close_evidence", "closing", "staged_step", "binding", "names")]
-        self.assertEqual(len(builders), 12)
+            "export", "deployed", "guard", "staged", "attest", "begin_evidence", "planned", "close_evidence", "closing", "staged_step", "observer_says", "binding", "names")]
+        self.assertEqual(len(builders), 13)
         walk = r18.Codes(tree)
         checks = [walk.functions[f] for f in walk.reached()]
         module = {t.id for n in tree.body if isinstance(n, ast.Assign) for x in n.targets for t in ast.walk(x) if isinstance(t, ast.Name)} | set(walk.functions)

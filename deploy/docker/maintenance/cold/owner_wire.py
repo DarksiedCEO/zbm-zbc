@@ -12,6 +12,14 @@ class NoAnswer(Refused):
  def __init__(self,cause):super().__init__(LOST);self.cause=str(cause)[:60]
 class Unheard(Refused):
  """The server: the order did not arrive whole. It says nothing against it."""
+TALK=1 # raise it by one whenever an order, a question or an answer between coordinator and services changes: every release deploys them one after the other
+DIFFERENT='programs of different versions'
+AWAY='the service does not reach the coordinator'
+def speaks(v):n=v.get('talk');return n if type(n)is int else 0
+def others(states):return [m for m in MEMBERS if m in states and speaks(states[m])!=TALK]
+def same(v):
+ """Asked by both sides before anybody is shut: of the question by the service, of the answer by the coordinator."""
+ if speaks(v)!=TALK:raise Refused(DIFFERENT)
 def lost(exc):return str(exc)==LOST
 def cause(exc):v=getattr(exc,'cause',None);return {'cause':v} if v else {}
 def again(ask,seconds=30):

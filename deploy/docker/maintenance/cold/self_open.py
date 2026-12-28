@@ -5,7 +5,7 @@ left in order, and no backup is known to the observer as under way; the reopenin
 At most three times an hour: then the gate is shut and stays so until a person has reopened, however long that takes. How it stands goes to the
 observer at every change and every minute, and the observer tells a person (standing.py, telling.py)."""
 import time
-from owner_wire import Refused,MEMBERS,decode,cause
+from owner_wire import Refused,MEMBERS,decode,cause,TALK,speaks,others
 from metadata_retirement import read,save
 from supervisor_log import word
 from leftover import aside,marked
@@ -17,6 +17,7 @@ from standing import Standing
 from coordinator_rearm import ask_all,before,begin,ended,finish,give_up,observer_binding
 from condition import Condition,silent,working,unheard
 from scheduled_trigger import refusal
+from under_way import work
 HELPS={ # words that no command ends
  'ORIGINAL_STORE_MISSING_RESTORE_REQUIRED':'contact the coordinator of this project first. The store of %(who)s is not on its volume, the right volume or the full recovery brings it back',
  'MEMBER_SERVICE_TOKEN_MISSING':'set the missing service token of %(who)s in Railway, deploy %(who)s again, then repair reopen',
@@ -28,7 +29,7 @@ EVERY=5;HOUR=3600;MOST=3;PATIENCE=900
 class SelfOpen:
  def __init__(self,c,now=time.time,opens=True):
   self.opens=opens # False: the recovery role looks and tells, and a person opens
-  self.condition=Condition(c);self.states={};self.notices=[];self.late=None;self.c=c;self.now=now;self.path=c.root/'self-open.json';self.said=None;self.seen=None;self.missing=None;self.about=None;self.cause={};self.standing=Standing(c.observer)
+  self.condition=Condition(c);self.states={};self.notices=[];self.late=None;self.c=c;self.now=now;self.path=c.root/'self-open.json';self.said=None;self.seen=None;self.missing=None;self.about=None;self.cause={};self.standing=Standing(c.observer);self.down={}
  def number(self):return (before(self.c) or {}).get('number',0)
  def record(self):
   """opened: when. shut: after which reopening it was too often. counted, days: how often it opened by itself, day by day."""
@@ -47,8 +48,8 @@ class SelfOpen:
  def look(self):
   """One look. Whatever goes wrong here opens nothing, and says nothing about shut unless one of the six is."""
   try:
-   if self.busy():result='BUSY'
-   else:self.count();result=self.judge()
+   if self.busy():result='BUSY';self.fallen()
+   else:self.down={};self.count();result=self.judge()
   except Exception as exc:self.why=word(exc);result=('NO_BACKUP_CAN_BEGIN_' if self.all_open() else 'STAYS_SHUT_')+self.why
   self.said=result
   if result!='BUSY':
@@ -63,6 +64,16 @@ class SelfOpen:
   try:self.report(result)
   except (Refused,OSError,ValueError):pass # asked again at the next look; the observer notices a silence
   return result
+ def fallen(self):
+  """A service that has been away or shut for a minute although the work that is under way leaves all five open."""
+  self.about=None;w=work(self.c)
+  if w is None or w[0]not in ('BACKUP_WAITS','BACKUP_COPIES','REPAIR_OF_A_COPY'):self.down={};return
+  for m in MEMBERS:
+   try:v=self.c.clients[m].call('/status',{'member':m,'boot':'discover'});well=v.get('phase')=='OPEN' and not v.get('in_doubt',True)
+   except Refused:well=False
+   if well:self.down.pop(m,None)
+   else:self.down.setdefault(m,self.now())
+  self.about=','.join(m for m in MEMBERS if m in self.down and self.now()-self.down[m]>=60) or None
  def doubt(self):return [m for m in MEMBERS if m in self.states and self.states[m].get('in_doubt',True)]
  def all_open(self):
   return self.c.front.opened and len(self.states)==len(MEMBERS) and all(v.get('phase')=='OPEN' and not v.get('in_doubt',True) for v in self.states.values())
@@ -72,16 +83,19 @@ class SelfOpen:
   if last and last['phase']=='DONE' and last.get('by')=='ITSELF' and last['number']>v['counted']:
    day=int(self.now())//86400;days={d:n for d,n in v['days']};days[day]=days.get(day,0)+1;save(self.path,dict(v,counted=last['number'],days=sorted([d,n] for d,n in days.items())[-3:]))
  def report(self,result):
-  c=self.c;now=self.now();member=self.about;kind,reason='way',result
+  c=self.c;now=self.now();member=self.about;kind,reason='way',result;under=work(c) if result=='BUSY' else None
+  if under:reason=under[0]
   for start,k in (('STAYS_SHUT_','shut'),('NO_BACKUP_CAN_BEGIN_','blocked')):
    if result.startswith(start):kind,reason=k,result.removeprefix(start)
   if result=='FINE':kind='fine'
   broke=(before(c) or {}).get('broke') if reason=='REARM_NOT_DONE' else None
   if broke:member,reason=broke['member'],broke['reason']
-  doubt=self.doubt()
+  doubt=self.doubt() if result!='BUSY' else []
   if kind=='shut' and doubt:member=','.join(doubt) # every one of them has to be deployed again, and they are named at once
   if kind=='fine' and missing(c.root,c.doc):kind='shut';reason='GOOD_LOCATOR_NOT_KNOWN';member=None
-  if reason.startswith('THE_LEDGER_IS_TOO_LARGE'):ends=['contact the coordinator of this project first, and deploy no service until then']
+  if reason.endswith('PROGRAMS_OF_DIFFERENT_VERSIONS'): # in the middle of a release, or after a half one
+   talks={'coordinator':TALK,**{m:speaks(v) for m,v in self.states.items()}};ends=['deploy %s again, of the same commit as the others'%' and '.join(m for m,n in talks.items() if n<max(talks.values()))]
+  elif reason.startswith('THE_LEDGER_IS_TOO_LARGE'):ends=['contact the coordinator of this project first, and deploy no service until then']
   elif reason in HELPS:ends=[HELPS[reason]%{'who':member or 'that service'}]
   elif reason.endswith('_CONTACT_THE_COORDINATOR_OF_THIS_PROJECT_FIRST'):ends=['contact the coordinator of this project first. Then the newer volume of %s back, or all six of one moment, or the full recovery'%(member or 'that service')]
   elif kind in ('shut','blocked') and reason!='GOOD_LOCATOR_NOT_KNOWN':
@@ -90,7 +104,7 @@ class SelfOpen:
   elif reason=='WAITS_FOR_AN_APPLICATION':ends=['deploy %s again, then repair reopen'%(member or 'that service').replace(',',' and ')]
   else:ends=[]
   days=[d for d in self.record()['days'] if d[0]<int(now)//86400]
-  self.standing.say({'run':c.doc['run'],'kind':kind,'word':reason[:96],'member':member,'command':', then '.join(ends) or None,'open':bool(c.front.opened),
+  self.standing.say({'run':c.doc['run'],'limit':under[1] if under else None,'kind':kind,'word':reason[:96],'member':member,'command':', then '.join(ends) or None,'open':bool(c.front.opened),
    'opened':{'day':days[-1][0],'times':days[-1][1]} if days else None,'notices':self.notices,'refusal':refusal(c)},now)
  def mend(self,view):
   """What the last backup or its booking left, and what may be ended without a person: every step can be asked again. The word of what was done, or None."""
@@ -133,6 +147,7 @@ class SelfOpen:
   if marked(c.root):return 'STAYS_SHUT_INTERRUPTED_WRITE'
   last=before(c)
   if not ended(c,last):return 'STAYS_SHUT_REARM_NOT_DONE'
+  if others(states) and not self.doubt():self.about=','.join(others(states));return 'WAITS_PROGRAMS_OF_DIFFERENT_VERSIONS' # the last deployment of a release ends it
   wait=silent(states)or working(states)or unheard(states)
   if wait:self.about=','.join(wait);return 'WAITS_FOR_AN_APPLICATION'
   try:ask_all(c,states,'ITSELF')

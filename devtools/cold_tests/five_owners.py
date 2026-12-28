@@ -72,7 +72,7 @@ class Token(str):
     """It knows its world: whoever is given it as a key finds the coordinator and the observer there."""
 
 
-def client(member, host, port, key):
+def client(member, host, port, key, seconds=3):
     """owner_wire.Client for an owner: the two that it asks."""
     return NS(call=lambda path, body: wire(key.world.c.catalog_status if member == "coordinator" else key.world.observer.dispatch, path, body))
 
@@ -129,7 +129,7 @@ class Owner:
 
     def view(self, operation=None):
         d = self.journal.doc
-        return {"member": self.member, "boot": self.boot, "phase": self.phase, "run": d["run"], "child_pid": 7 if self.child else None, "fenced": self.fenced or self.journal.recovered, "in_doubt": self.fenced, "number": d.get("number", 0), "busy": False,
+        return {"talk": owner_wire.TALK, "member": self.member, "boot": self.boot, "phase": self.phase, "run": d["run"], "child_pid": 7 if self.child else None, "fenced": self.fenced or self.journal.recovered, "in_doubt": self.fenced, "number": d.get("number", 0), "busy": False,
                 "left_in_order": self.left_in_order() is not None, "application": self.application.says(), "last_success": d.get("last_success"), "operations": copy.deepcopy(owner.Owner.visible_operations(self))}
 
     def start(self, initial=False):
@@ -198,6 +198,7 @@ class Owner:
     lost = owner.Owner.lost
     visible_operations = owner.Owner.visible_operations
     dispatch = owner.Owner.dispatch
+    way_back = owner.Owner.way_back
 
     def submit(self, body):
         """The real dispatch with its real thread, only that the thread's end is waited for."""

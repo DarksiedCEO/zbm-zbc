@@ -69,7 +69,7 @@ class Control:
   if path=='/submit' and body=={'action':'state-begin'}:
    with self.store() as store:return store.begin_reports()
   if path=='/submit' and type(body)is dict and body.get('action')=='state':
-   if set(body)!={'action','start','count','run','kind','word','member','command','open','opened','notices','refusal'}:raise Refused('state schema')
+   if set(body)-{'limit'}!={'action','start','count','run','kind','word','member','command','open','opened','notices','refusal'}:raise Refused('state schema')
    with self.store() as store:return store.report(body,int(time.time()))
   if path=='/submit' and type(body)is dict and body.get('action')=='refused':
    if set(body)!={'action','refusal'}:raise Refused('refusal schema')

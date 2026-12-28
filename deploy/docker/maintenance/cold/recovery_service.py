@@ -7,6 +7,7 @@ from recovery_gateway import Inbox
 from leftover import publish,mark,sweep
 import recovery_controller as controller
 from recovery_operator import WHOLE
+from under_way import LATE
 
 def construct_coordinator(root,cfg):
  from coordinator import Coordinator
@@ -91,6 +92,10 @@ class Service:
    eid,body,signature=self.inbox.take(end)
    yield body,signature # execute sends unchanged signature, then waits exact DONE
    self.inbox.done(eid);missing.discard(eid)
+ def go_on(self):
+  """Asked at the entrance. For each order it is asked by the service that gets it (order-permit, dispatch): so no order is ever given under the lock."""
+  with self.lock:
+   if self.stopped or self.state not in ('RUNNING','OPEN'):raise Refused('publication stopped')
  def work(self):
   timer=threading.Timer(WHOLE,self.fail);timer.daemon=True;timer.start()
   try:
@@ -98,12 +103,10 @@ class Service:
    with self.lock:
     self.co=co
     if self.stopped:raise Refused('recovery stopped')
-   original_publish=co.publish
-   def publish():
-    with self.lock:
-     if self.stopped or self.state not in ('RUNNING','OPEN'):raise Refused('publication stopped')
-     original_publish()
-   co.publish=publish
+   enter=co.front.open
+   def open_entrance():
+    with self.lock:self.go_on();enter() # nobody else is asked while the lock is held
+   co.front.open=open_entrance
    result=controller.execute(self.command_value(),restore=lambda v:controller.restore_group(v,self.cfg['token']),coordinator_factory=lambda *a:co,provider_factory=__import__('provider_recovery').transport_from_key,deliveries=self.deliveries)
    with self.lock:
     if self.stopped:raise Refused('recovery stopped')
@@ -114,7 +117,7 @@ class Service:
  def stands(self):
   """As self_open says it for the coordinator."""
   with self.lock:state=self.state;co=self.co
-  return {'run':co.doc['run'] if co is not None and co.doc else 'cold-'+'0'*32,'kind':{'OPEN':'fine','LOCKED':'shut'}.get(state,'way'),'word':'RECOVERY_'+state,'member':None,'command':'see the runbook, recovery' if state=='LOCKED' else None,'open':state=='OPEN','opened':None,'notices':[],'refusal':None}
+  return {'run':co.doc['run'] if co is not None and co.doc else 'cold-'+'0'*32,'kind':{'OPEN':'fine','LOCKED':'shut'}.get(state,'way'),'word':'RECOVERY_'+state,'member':None,'limit':WHOLE+LATE if state=='RUNNING' else None,'command':{'LOCKED':'see the runbook, recovery','WAIT':'give recover-trigger. Do not deploy this role again after that'}.get(state),'open':state=='OPEN','opened':None,'notices':[],'refusal':None}
  def close(self):
   self.fail()
   if self.worker and self.worker.is_alive():self.worker.join(3)

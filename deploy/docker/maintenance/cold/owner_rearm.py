@@ -1,6 +1,6 @@
 """Owner-local stages of one current-boot idle rearm; never adopts old PIDs."""
 import copy,hashlib,os,threading,time
-from owner_wire import Refused,Client,canonical,decode
+from owner_wire import Refused,Client,canonical,decode,same
 from metadata_retirement import read,save
 from idle_rearm import current_journal
 from supervisor_log import word
@@ -49,6 +49,7 @@ def check(o,permit):
   if sizes(o.source)[0]<=8388608:stored(o.source,o.member) # every byte can be read; a larger store would need longer than this answer may take
  return {'member':o.member,'boot':o.boot,'ready':True}
 def dispatch(o,path,body):
+ if path=='/rearm-check':same(body);body={k:v for k,v in body.items() if k!='talk'}
  if set(body)!={'member','boot','identity','action'} or body['boot']!=o.boot or body['action']not in ACTIONS:raise Refused('rearm context')
  p=o.root/'idle-rearm.json'
  if path=='/rearm-status':

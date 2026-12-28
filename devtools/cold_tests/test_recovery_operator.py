@@ -1,7 +1,7 @@
 import _runtime_path
 import unittest,json,hashlib
 from unittest.mock import Mock
-from owner_wire import Refused,canonical
+from owner_wire import NoAnswer,Refused,canonical
 from b2_adapter import Refused as B2Refused
 from recovery_operator import wait_result,request_from_text
 class Operator(unittest.TestCase):
@@ -14,11 +14,11 @@ class Operator(unittest.TestCase):
   for value in (dict(request,password='not-allowed'),dict(request,scope=dict(scope,mode='other')),dict(request,selection={'locator':loc})):
    with self.assertRaises((Refused,B2Refused)):request_from_text(json.dumps(value))
   with self.assertRaises(Refused):request_from_text('x'*16385)
- def test_lost_submit_only_queries_exact_identity(self):
+ def test_a_lost_submit_is_the_very_same_once_more(self):
   request={'kind':'recover'};digest=hashlib.sha256(canonical(request)).hexdigest();client=Mock()
-  client.call.side_effect=[Refused('lost'),{'state':'RUNNING','request_sha256':digest},{'state':'OPEN','request_sha256':digest}]
+  client.call.side_effect=[NoAnswer('TimeoutError'),{'state':'RUNNING'},{'state':'RUNNING','request_sha256':digest},{'state':'OPEN','request_sha256':digest}]
   times=iter([0,1,2]);result=wait_result(client,request,clock=lambda:next(times),sleep=lambda _:None)
-  self.assertEqual(result['state'],'OPEN');self.assertEqual([x.args[0] for x in client.call.call_args_list],['/submit','/status','/status'])
+  self.assertEqual(result['state'],'OPEN');self.assertEqual([x.args[0] for x in client.call.call_args_list],['/submit','/submit','/status','/status'])
  def test_conflict_locked_or_unbound_cannot_succeed(self):
   req={'kind':'recover'};digest=hashlib.sha256(canonical(req)).hexdigest()
   for response in ({'state':'OPEN','request_sha256':'a'*64},{'state':'LOCKED','request_sha256':digest},{'state':'WAIT','request_sha256':None}):

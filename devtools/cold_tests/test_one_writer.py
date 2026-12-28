@@ -31,7 +31,9 @@ import repair_cli
 import self_open
 import test_a_person_is_told as told
 import test_every_shut_state as walk
+import under_way
 from five_owners import TOKEN
+from test_a_person_is_told import DAY
 from owner_wire import LOST, MEMBERS, Client, NoAnswer, Refused, canonical, decode
 
 COLD = Path(leftover.__file__).parent
@@ -776,6 +778,213 @@ class AnOrderThatIsLost(told.Sitting):
     fails = EveryCaller.fails
 
 
+class InTheMiddleOfARelease(told.Sitting):
+    """Round 8, 1. Six programs are deployed one after the other. As long as two of them talk differently, nobody is shut for a backup or a reopening."""
+
+    def old_service(self, w, m, talk=None):
+        """The program of that service is another one: it answers in its own way, and takes no question that a newer one brings."""
+        real = w.owners[m].call
+
+        def call(path, body):
+            if path == "/rearm-check":
+                raise Refused("rearm context")
+            out = dict(real(path, dict(body, talk=owner_wire.TALK) if body.get("inspect") == "capacity" else body))
+            out.pop("talk", None)
+            return out if talk is None else dict(out, talk=talk)
+        w.owners[m].call = call
+
+    def old_coordinator(self, w, talk=None):
+        """It looks at no number, and says none or its own."""
+        for name, blind in (("could_book.others", lambda s: []), ("coordinator_rearm.others", lambda s: []), ("self_open.others", lambda s: []), ("coordinator.same", lambda v: None)):
+            self.enterContext(patch(name, blind))
+        for client in w.c.clients.values():
+            def call(path, body, real=client.call):
+                body = {k: v for k, v in body.items() if k != "talk"}
+                return real(path, body if talk is None else dict(body, talk=talk))
+            client.call = call
+
+    def test_a_new_coordinator_and_old_services(self):
+        for talk in (None, owner_wire.TALK - 1, owner_wire.TALK + 1, "1", True):
+            for names in (("legal",), MEMBERS):
+                with self.subTest(talk, names=names):
+                    w = self.begin(due_in=0)
+                    for m in names:
+                        self.old_service(w, m, talk)
+                    self.assertTrue(w.coordinate())  # its own deployment shuts nobody
+                    self.look = self_open.SelfOpen(w.c, now=lambda: self.now)
+                    self.assertEqual((w.due(), w.all_open(), w.c.doc.get("schedule")), ("no backup can begin now", True, None))
+                    self.assertEqual(self.look.look(), "NO_BACKUP_CAN_BEGIN_PROGRAMS_OF_DIFFERENT_VERSIONS")
+                    self.assertEqual(self.look.about, ",".join(m for m in MEMBERS if m in names))
+                    self.assertEqual((w.reopen(), w.all_open()), (owner_wire.DIFFERENT, True))
+                    self.assertEqual(self.command(w), "PROGRAMS_OF_DIFFERENT_VERSIONS")
+                    self.assertTrue(w.all_open())
+
+    def test_a_service_that_is_another_one_since_the_booking(self):
+        """The look before the shutting asks it once more, on both sides."""
+        w = self.begin(due_in=0)
+        real, seen = w.c.clients["seo"].call, []
+
+        def call(path, body):
+            out = real(path, body)
+            if body.get("inspect") == "capacity":
+                seen.append(body["talk"])
+                out.pop("talk")
+            return out
+        w.c.clients["seo"].call = call
+        self.assertEqual((w.due(), w.all_open(), seen), ("ACCEPTED", True, [owner_wire.TALK]))
+        self.assertEqual((w.c.last_word, w.c.last_about), ("BACKUP_REFUSED_PROGRAMS_OF_DIFFERENT_VERSIONS", "seo"))
+
+    def test_an_old_coordinator_and_new_services(self):
+        for talk in (None, owner_wire.TALK - 1, owner_wire.TALK + 1):
+            with self.subTest(talk):
+                w = self.begin(due_in=0)
+                self.old_coordinator(w, talk)
+                self.assertEqual((w.due(), w.all_open(), w.c.doc["phase"]), ("ACCEPTED", True, "OPEN"))
+                self.assertEqual(w.c.last_word, "BACKUP_REFUSED_PROGRAMS_OF_DIFFERENT_VERSIONS")
+                self.assertEqual((w.reopen(), w.all_open()), (owner_wire.DIFFERENT, True))
+                w.deploy("legal", clean=True)  # and by itself: the other four stay open
+                for _ in range(3):
+                    self.look.look()
+                    if w.c.repair_worker:
+                        w.c.repair_worker.join()
+                self.assertEqual([m for m, o in w.owners.items() if not o.front.opened], ["legal"])
+
+    def test_a_whole_release(self):
+        """The coordinator first, then one service after the other; a due comes in between. Told after 15 minutes, and the last deployment ends it with one reopening."""
+        w = self.begin(due_in=1800)
+        for m in MEMBERS:
+            self.old_service(w, m, owner_wire.TALK - 1)
+        self.assertTrue(w.coordinate())
+        self.look = self_open.SelfOpen(w.c, now=lambda: self.now)
+        self.go(600)
+        self.assertEqual(self.mails, [])
+        self.go(900)
+        self.assertEqual(len(self.taken("NO_BACKUP_POSSIBLE", "PROGRAMS_OF_DIFFERENT_VERSIONS", "deploy ledger and finance and legal and compliance and seo again, of the same commit")), 1)
+        for n, m in enumerate(MEMBERS):
+            w.deploy(m, clean=True)  # Owner is new: it talks as the coordinator does
+            if n < 4:
+                self.assertEqual({self.look.look() for _ in range(3)}, {"WAITS_PROGRAMS_OF_DIFFERENT_VERSIONS"})
+                self.assertEqual([o.front.opened for o in w.owners.values()], [k > n for k in range(5)])
+                if n == 2:
+                    self.go(1200, trigger=True)
+                    self.assertEqual(len(w.b2), 0)
+                    self.assertEqual(len(self.taken("NOT_SETTLED", "PROGRAMS_OF_DIFFERENT_VERSIONS", "deploy compliance and seo again, of the same commit")), 1)
+        said = []
+        for _ in range(4):
+            said.append(self.look.look())
+            if w.c.repair_worker:
+                w.c.repair_worker.join()
+        self.assertEqual((said.count("REOPENS"), self.look.look(), w.all_open()), (1, "FINE", True))
+        self.assertFalse(self.taken("LOCKED"))
+        self.go(DAY, trigger=True)
+        self.assertEqual((len(w.b2), w.all_open()), (5, True))
+
+    def test_a_service_in_doubt_is_told_at_once_all_the_same(self):
+        w = self.begin()
+        self.old_service(w, "legal")
+        w.deploy("seo")
+        w.owners["seo"].fenced = True
+        self.assertEqual((self.look.look(), self.look.doubt()), ("STAYS_SHUT_OWNER_FENCED_DEPLOY_IT_AGAIN_FIRST", ["seo"]))
+
+    def test_the_older_side_is_the_one_to_deploy(self):
+        w = self.begin()
+        self.old_service(w, "legal", owner_wire.TALK + 1)
+        self.look.look()
+        self.assertIn("deploy coordinator and ledger and finance and compliance and seo again", w.observer.schedule.meta("state")["command"])
+
+    def test_a_first_start_and_a_recovery_begin_nothing(self):
+        c = coordinator.Coordinator.__new__(coordinator.Coordinator)
+        c.doc, c.about, given = {"boots": {}}, None, []
+        c.status = lambda m, **k: {"phase": "CLOSED", "run": None, "child_pid": None, "boot": "b"}
+        c.update = lambda **k: given.append(k)
+        with self.assertRaisesRegex(Refused, owner_wire.DIFFERENT):
+            c.discover()
+        import recovery_controller
+        import test_recovery_boot
+        locator = test_recovery_boot.Tests().fixture()[2]
+        value = {"schema": "fixed-b2-data-restore-v1", "password": "p", "credentials": {}, "selection": {"locator": locator, "cutoff_utc": "2026-11-03T00:00:00Z"}}
+        old = NS(call=lambda path, body: given.append(1) if path == "/submit" else {"member": body["member"], "boot": "a" * 32, "phase": "RESTORE_WAIT"})
+        with self.assertRaisesRegex(Refused, owner_wire.DIFFERENT):
+            recovery_controller.restore_group(value, TOKEN, client_factory=lambda m: old)
+        self.assertEqual(given, [])
+
+
+class BeforeAnybodyIsShut(told.Sitting):
+    """Round 8, 7 and 8: what is waited for before a backup ends in time whoever is silent, and the way back to the coordinator is tried."""
+
+    def waits(self, w, spoil):
+        """A due whose last look before the shutting is spoiled that way. -> how long it was waited, by the clock of the programs."""
+        asked = []
+        for m in MEMBERS:
+            def call(path, body, m=m, real=w.c.clients[m].call):
+                if body.get("inspect") != "capacity":
+                    return real(path, body)
+                asked.append(m)
+                spoil(m, len(asked))
+                return real(path, body)
+            w.c.clients[m].call = call
+        with patch.object(coordinator, "time", QUICK):
+            began = QUICK.monotonic()
+            self.assertEqual(w.due(), "ACCEPTED")
+            return QUICK.monotonic() - began
+
+    def test_each_of_the_five_is_silent(self):
+        """R36-BLA-2: a good answer of another one set the minute back, for hours."""
+        for who in MEMBERS:
+            with self.subTest(who):
+                w = self.begin(due_in=0)
+
+                def spoil(m, n, who=who):
+                    if m == who:
+                        raise NoAnswer("TimeoutError")
+                self.assertTrue(55 < self.waits(w, spoil) < 100)
+                self.assertEqual((w.all_open(), w.c.last_word, w.c.last_about, w.c.doc["phase"]), (True, "BACKUP_REFUSED_CONTROL_OUTCOME_UNAVAILABLE", who, "OPEN"))
+
+    def test_all_of_it_has_one_end(self):
+        """Each time somebody else: nobody is shut for a backup that is later than all the waiting together."""
+        w = self.begin(due_in=0)
+
+        rounds = [sum(1 + k % 5 for k in range(i + 1)) for i in range(400)]  # the first, then the second, ... of the five
+
+        def spoil(m, n):
+            if n in rounds:
+                raise NoAnswer("TimeoutError") if n % 2 else Refused("its own scheduled work is under way; try again in a few minutes")
+            QUICK.sleep(5)
+        self.assertLess(self.waits(w, spoil), under_way.APPLICATION + under_way.ANSWER + 60)
+        self.assertEqual((w.all_open(), w.b2, w.c.doc["phase"]), (True, {}, "OPEN"))
+
+    def test_one_after_the_other_each_has_its_minute(self):
+        w = self.begin(due_in=0)
+        away = {"ledger": 40, "finance": 40, "seo": 40}
+
+        def spoil(m, n):
+            if away.get(m, 0) > 0:
+                away[m] -= 2
+                raise NoAnswer("TimeoutError")
+        self.assertGreater(self.waits(w, spoil), 100)
+        self.assertEqual((w.all_open(), len(w.b2)), (True, 5))
+
+    def test_the_way_back_to_the_coordinator(self):
+        for lasts, good in ((3, True), (10 ** 6, False)):
+            with self.subTest(good=good):
+                w = self.begin(due_in=0)
+                real, lost = w.c.catalog_status, []
+
+                def ask(path, body):
+                    if body.get("kind") == "way-back" and len(lost) < lasts:
+                        lost.append(1)
+                        raise NoAnswer("TimeoutError")
+                    return real(path, body)
+                w.c.catalog_status = ask
+                with patch.object(coordinator, "time", QUICK):
+                    w.due()
+                self.assertEqual((w.all_open(), bool(w.b2), bool(lost)), (True, good, True))
+                if not good:
+                    self.assertEqual((w.c.last_word, w.c.last_about), ("BACKUP_REFUSED_THE_SERVICE_DOES_NOT_REACH_THE_COORDINATOR", "ledger"))
+                    self.go(1800)
+                    self.assertEqual(len(self.taken("THE_SERVICE_DOES_NOT_REACH_THE_COORDINATOR, at ledger")), 1)
+
+
 class ARecoveryLosesAnAnswer(unittest.TestCase):
     """It is locked after a failure and needs five new volumes: no single lost packet may do that."""
 
@@ -839,6 +1048,30 @@ class ARecoveryLosesAnAnswer(unittest.TestCase):
         with self.assertRaises(Refused):  # a late part of the first one
             v.apply(dict(t.binding, action="recovery-event", phase="commit"))
         self.assertEqual(v.pending["event_id"], "evt_two")
+
+    def test_an_outage_in_the_middle_of_the_restore(self):
+        import recovery_controller
+        import test_recovery_boot
+        locator = test_recovery_boot.Tests().fixture()[2]
+        value = {"schema": "fixed-b2-data-restore-v1", "password": "p", "credentials": {}, "selection": {"locator": locator, "cutoff_utc": "2026-11-03T00:00:00Z"}}
+        for seconds in (10, 40, 90):
+            for at in range(1, 5):
+                with self.subTest(seconds, at=at), patch.object(recovery_controller, "time", QUICK):
+                    seen, away, begun = [], [None], []
+
+                    def call(m, path, body):
+                        seen.append(1)
+                        if len(seen) == at and away[0] is None:
+                            away[0] = QUICK.monotonic() + seconds
+                        if away[0] and QUICK.monotonic() < away[0]:
+                            raise NoAnswer("TimeoutError")
+                        if body["boot"] == "discover":
+                            return {"talk": owner_wire.TALK, "member": m, "boot": "a" * 32, "phase": "RESTORE_WAIT"}
+                        if path == "/submit" and m not in begun:
+                            begun.append(m)
+                        return {"state": "DONE", "operation": body["operation"], "receipt": {"schema": "member-restore-v1", "member": m, "set_id": locator["set_id"], "catalog_snapshot": locator["snapshot"], "catalog_sha256": locator["catalog_sha256"], "manifest_sha256": "b" * 64, "application_start": "NOT_PERFORMED"}}
+                    result = recovery_controller.restore_group(value, TOKEN, client_factory=lambda m: NS(call=lambda path, body: call(m, path, body)))
+                    self.assertEqual((set(result["data"]["members"]), sorted(begun)), (set(MEMBERS), sorted(MEMBERS)))
 
     def test_a_restore_is_begun_once(self):
         import recovery_owner_boot

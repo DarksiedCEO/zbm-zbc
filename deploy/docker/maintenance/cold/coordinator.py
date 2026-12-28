@@ -1,12 +1,13 @@
 """Durable run-level cold sequence over authenticated owner APIs only."""
 import os,re,time,secrets,copy,threading,fcntl
 from pathlib import Path
-from owner_wire import Server,Client,canonical,decode,Refused,MEMBERS,LOST,ACTIVE,lost,again
+from owner_wire import Server,Client,canonical,decode,Refused,MEMBERS,LOST,ACTIVE,lost,again,TALK,same,AWAY
 from cold_front import Front
 from coordinator_repair import exclusive
 from capacity_policy import configured,fingerprint
 from backup_room import COPY
 import b2_adapter as b2
+from under_way import step,APPLICATION,ANSWER,SILENCE
 from supervisor_log import say,word
 from leftover import publish,mark,marked,settled,sweep
 from last_good import keep,find
@@ -64,11 +65,11 @@ class Coordinator:
   value=copy.deepcopy(self.doc);value.update(fields);keep(self.root,value);self.save(value)
  def ask(self,m,op=None,patience=5):
   """A question without an answer is asked again: it moves nothing, and no answer is ever taken for a yes. What an answer SAYS is judged once, by status()."""
-  end=time.monotonic()+patience
+  began=time.monotonic()
   while True:
    try:return self.clients[m].call('/status',{'member':m,'boot':self.doc['boots'].get(m,'discover'),'operation':op})
-   except Refused:
-    if time.monotonic()>=end:raise
+   except Refused as exc:
+    if time.monotonic()-began>=(patience if lost(exc) else min(patience,5)):raise # a clear no does not become a yes
     time.sleep(.1)
  def status(self,m,op=None,patience=5):
   self.about=m;v=self.ask(m,op,patience)
@@ -104,15 +105,16 @@ class Coordinator:
   if len(canonical(reserved))+24576+512>262144:raise Refused('coordinator terminal reservation')
   self.update(receipts=rs)
   self.counts[(m,action)]=i
-  steps={'upload':b2.UPLOAD,'verify_remote':b2.VERIFY,'cleanup':b2.CLEANUP}
-  limit=b2.of(steps[action],self.doc['seals'][m])+30 if action in steps else 110 if action=='seal' else 50 # longer than the owner itself allows it
+  limit=step(action,self.doc['seals'].get(m)) # longer than the owner itself allows it
   self.waits_for=body
   try:return self.follow(m,op,body,limit)
   finally:self.waits_for=None
  def follow(self,m,op,body,limit):
   no=self.send(m,body);sent=time.monotonic();end=sent+limit;unknown=sent+60
   while time.monotonic()<end:
-   v=self.status(m,op,max(5,end-time.monotonic()));record=v['operations'].get(op)
+   asked=time.monotonic();v=self.status(m,op,SILENCE);gone=time.monotonic()-asked
+   if gone>5:end+=gone;unknown+=gone # nobody was heard: that time is not the step's
+   record=v['operations'].get(op)
    if record is None:
     if no:raise no # it begins nothing, and says why
     if time.monotonic()>unknown:break
@@ -129,12 +131,13 @@ class Coordinator:
  def discover(self):
   boots={}
   for m in MEMBERS:
-   end=time.monotonic()+30
+   began=time.monotonic()
    while True:
     try:v=self.status(m,patience=0);break
-    except Refused:
-     if time.monotonic()>end:raise
+    except Refused as exc:
+     if time.monotonic()-began>(SILENCE if lost(exc) else 30):raise
      time.sleep(.1)
+   same(v)
    if v['phase']!='CLOSED' or v['run']is not None or v['child_pid']is not None:raise Refused('owner not fresh closed')
    boots[m]=v['boot']
   self.update(boots=boots)
@@ -185,7 +188,7 @@ class Coordinator:
   return None
  def bind_relays(self):
   """The same roster again changes nothing."""
-  for m in MEMBERS:again(lambda:self.clients[m].call('/relay-bind',{'member':m,'boot':self.doc['boots'][m],'boots':self.doc['boots']}))
+  for m in MEMBERS:again(lambda:self.clients[m].call('/relay-bind',{'member':m,'boot':self.doc['boots'][m],'boots':self.doc['boots']}),SILENCE)
  @exclusive
  def start(self):
   from schedule_advance import require_no_pending
@@ -198,14 +201,14 @@ class Coordinator:
  def publish(self):
   # Central external front remains closed throughout individual owner publication.
   for m in MEMBERS:
-   v=self.status(m,patience=60)
+   v=self.status(m,patience=SILENCE)
    if v['phase']!='VERIFIED_CLOSED' or type(v['child_pid'])is not int:raise Refused('not all owners currently ready')
   self.update(phase='PUBLISHING')
   for m in MEMBERS:self.command(m,'publish') # each has said that it is open
   self.front.open();self.update(phase='OPEN') # a write that fails now shuts nobody
  def require_stopped(self):
   for m in MEMBERS:
-   v=self.status(m,patience=60)
+   v=self.status(m,patience=SILENCE)
    if v['phase']not in ('STOPPED_LOCKED','SEALED_LOCKED') or v['child_pid']is not None:raise Refused('stopped owner barrier changed')
  @exclusive
  def cycle(self):
@@ -213,16 +216,16 @@ class Coordinator:
   from condition import WORKING
   from could_book import writes
   require_no_pending(self)
-  waits={WORKING:480,LOST:60};since={};asked=[]
+  waits={WORKING:APPLICATION,LOST:ANSWER,AWAY:ANSWER};since={};asked=[];end=time.monotonic()+APPLICATION+ANSWER # one end for all of it: nobody is shut for a backup that is that late
   while asked!=list(MEMBERS): # all five are open: the end of a scheduled run is waited for, and an answer. After a wait all five are asked anew
    m=self.about=MEMBERS[len(asked)]
-   try:v=self.clients[m].call('/status',{'member':m,'boot':self.doc['boots'][m],'inspect':'capacity'})
+   try:v=self.clients[m].call('/status',{'member':m,'boot':self.doc['boots'][m],'inspect':'capacity','talk':TALK})
    except Refused as exc:
-    why=str(exc)
-    if why!=LOST:since.pop(LOST,None) # it answers: the time for lost answers begins anew with the next one
-    if why not in waits or time.monotonic()-since.setdefault(why,time.monotonic())>waits[why]:raise
+    why=str(exc);now=time.monotonic()
+    if why!=LOST:since.pop((m,LOST),None) # it is heard again
+    if why not in waits or now>end or now-since.setdefault((m,why),now)>waits[why]:raise # each service has its own time for each reason; another one that answers does not set it back
     asked=[];time.sleep(2);continue
-   since.pop(LOST,None)
+   since={k:t for k,t in since.items() if k[0]!=m};same(v)
    if v.get('phase')!='OPEN' or v.get('fenced') is not False or v.get('boot')!=self.doc['boots'][m]:raise Refused('preflight owner binding')
    asked.append(m)
   why=writes(self) # nobody is shut without room for the way back
@@ -293,6 +296,7 @@ class Coordinator:
   from recovery_bootstrap import advance
   return advance(self)
  def catalog_status(self,path,body):
+  if path=='/status' and body=={'kind':'way-back'}:return {'talk':TALK}
   if path=='/status' and set(body)=={'kind','order'} and body['kind']=='order-permit':return self.permit(body['order'])
   if path=='/status' and body.get('kind')=='start-over-permit':
    from start_over import permit
@@ -351,7 +355,7 @@ class Coordinator:
    stage='catalog';stage_member=None
    began=time.monotonic()
    try:proof=self.catalog.create(self.doc['run'],uploads,self.doc['seals'])
-   finally:self.rows={COPY:[int(time.monotonic()-began+.99),sum(b2.of(b2.VERIFY,s) for s in self.doc['seals'].values())+b2.allowed(5,1,0)],'list of the copies':[len(canonical(self.doc['seals'])),24576]}
+   finally:self.rows={COPY:[int(time.monotonic()-began+.99),b2.catalog(self.doc['seals'].values())],'list of the copies':[len(canonical(self.doc['seals'])),24576]}
    stage='verify_remote'
    for m in MEMBERS:
     stage_member=m

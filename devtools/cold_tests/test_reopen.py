@@ -361,7 +361,7 @@ class TheCoordinator(Folder):
         c.save, c.catalog, c.completion = lambda doc: setattr(c, "doc", doc), NS(proof=1), NS(published=1)
         c.tell = lambda reason, member=None, **more: (setattr(c, "last_word", reason), setattr(c, "last_about", member), c.said.append(reason))
         c.observer = NS(call=lambda *a: {"monitoring": {"state": "ARMED", "expected_due": 200}, "current": None})
-        c.states = {m: {"member": m, "boot": BOOT, "run": RUN, "last_success": c.doc.get("last_success"), "phase": "OPEN", "in_doubt": False, "left_in_order": False, "fenced": False, "child_pid": 7} for m in MEMBERS}
+        c.states = {m: {"talk": owner_wire.TALK, "member": m, "boot": BOOT, "run": RUN, "last_success": c.doc.get("last_success"), "phase": "OPEN", "in_doubt": False, "left_in_order": False, "fenced": False, "child_pid": 7} for m in MEMBERS}
         c.states["seo"].update(boot=NEXT, phase="RECOVERY_REQUIRED", left_in_order=True, child_pid=None)
         for m, change in states.items():
             c.states[m].update(change)
@@ -463,7 +463,7 @@ class TheCoordinator(Folder):
     def test_a_command_names_the_one_it_saw(self):
         c = self.make()
         with self.stage(c):
-            self.assertEqual(rearm.control_reopen(c, "/repair-status", {"command": "reopen"}), {"number": 0, "active": False, "end_backup_first": None, "why": None, "last": None})
+            self.assertEqual(rearm.control_reopen(c, "/repair-status", {"command": "reopen"}), {"under_way": None, "number": 0, "active": False, "end_backup_first": None, "why": None, "last": None})
             rearm.control_reopen(c, "/repair", {"command": "reopen", "after": 0})
             c.repair_worker.join(5)
             self.assertEqual((c.said, c.normal_active, rearm.control_reopen(c, "/repair-status", {"command": "reopen"})["last"]["phase"]), (["REOPEN_BY_PERSON", "OPENED"], False, "DONE"))

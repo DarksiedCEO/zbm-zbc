@@ -4,7 +4,8 @@ Installer is trusted supervisor configuration, never an application-facing API.
 No signature generation, auth bypass, public opening or durable retry authority.
 """
 import base64,hashlib,json,re,threading,http.client,socket,time
-from owner_wire import Refused,canonical,again
+from owner_wire import Refused,canonical,again,lost
+from under_way import SILENCE
 MAX=256*1024
 class RecoveryEvents:
  def __init__(self,owner,*,set_id,account,inventory):
@@ -51,7 +52,7 @@ class RecoveryEvents:
     if p is not None and p['event_id']==eid and all(p[a]==body[b] for a,b in (('size','bytes'),('sha256','sha256'),('signature','signature'))):return {'state':'RECEIVING'} # its answer was lost
     if eid in self.results:raise Refused('existing attempt; status only')
     if self.pending is not None:raise Refused('one pending delivery')
-    self.pending={'event_id':eid,'size':body['bytes'],'sha256':body['sha256'],'signature':body['signature'],'raw':bytearray(),'deadline':time.monotonic()+30};self.results[eid]={'state':'RECEIVING'};return {'state':'RECEIVING'}
+    self.pending={'event_id':eid,'size':body['bytes'],'sha256':body['sha256'],'signature':body['signature'],'raw':bytearray(),'deadline':time.monotonic()+2*SILENCE};self.results[eid]={'state':'RECEIVING'};return {'state':'RECEIVING'}
    p=self.pending
    if p is None or p['event_id']!=eid:raise Refused('delivery absent/expired') # a late part of an earlier one leaves this one alone
    if time.monotonic()>p['deadline']:self.results[eid]={'state':'UNKNOWN'};self.pending=None;raise Refused('delivery absent/expired')
@@ -87,17 +88,19 @@ def submit_signed(client,context,raw,signature):
  """Trusted command receives ORIGINAL provider body+signature, never synthesizes it."""
  if type(raw)is not bytes or not 1<=len(raw)<=MAX:raise Refused('signed input bound')
  base=dict(context,action='recovery-event')
- again(lambda:client.call('/submit',dict(base,phase='begin',bytes=len(raw),sha256=hashlib.sha256(raw).hexdigest(),signature=signature)))
+ again(lambda:client.call('/submit',dict(base,phase='begin',bytes=len(raw),sha256=hashlib.sha256(raw).hexdigest(),signature=signature)),SILENCE)
  for offset in range(0,len(raw),1536):
-  again(lambda:client.call('/submit',dict(base,phase='chunk',offset=offset,chunk=base64.b64encode(raw[offset:offset+1536]).decode())))
+  again(lambda:client.call('/submit',dict(base,phase='chunk',offset=offset,chunk=base64.b64encode(raw[offset:offset+1536]).decode())),SILENCE)
  def commit():
   try:client.call('/submit',dict(base,phase='commit'))
-  except Refused:pass # the status says it
- commit();end=time.monotonic()+25
+  except Refused as exc:return None if lost(exc) else exc
+ no=commit();end=time.monotonic()+SILENCE
  while time.monotonic()<end:
-  result=again(lambda:client.call('/status',dict(base,phase='status')))
+  result=again(lambda:client.call('/status',dict(base,phase='status')),SILENCE)
   if result['state']=='DONE':return result
-  if result['state']=='RECEIVING':commit() # it never came. The effect follows the first commit that comes, and only that one
+  if result['state']=='RECEIVING':
+   if no:raise no
+   no=commit() # it never came. The effect follows the first commit that comes, and only that one
   elif result['state']!='PENDING':raise Refused('signed delivery unresolved')
   time.sleep(.1)
  raise Refused('signed delivery deadline')

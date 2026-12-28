@@ -6,6 +6,7 @@ New source proof is available only before native startup, against owned source.
 import base64,hashlib,json,re,threading,http.client,socket,time
 from owner_wire import Refused,canonical
 from metadata_retirement import read
+from under_way import SILENCE
 CAP=4*1048576
 
 def install(o):
@@ -57,7 +58,7 @@ def install(o):
      raise Refused('recovery already bound')
     if phase=='begin':
      if set(body)!={'member','boot','action','phase','bytes','sha256'} or binding is not None and any(binding[k]!=body[k] for k in ('bytes','sha256')) or type(body['bytes'])is not int or not 1<=body['bytes']<=262144 or not re.fullmatch('[0-9a-f]{64}',str(body['sha256'])):raise Refused('binding shape')
-     if binding is None:binding={'raw':bytearray(),'bytes':body['bytes'],'sha256':body['sha256'],'deadline':time.monotonic()+30}
+     if binding is None:binding={'raw':bytearray(),'bytes':body['bytes'],'sha256':body['sha256'],'deadline':time.monotonic()+2*SILENCE}
      return {'state':'RECEIVING'}
     if binding is None or time.monotonic()>binding['deadline']:raise Refused('binding expired')
     if phase=='chunk':

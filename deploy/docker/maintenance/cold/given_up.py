@@ -104,7 +104,7 @@ def control(c,path,b):
    except BaseException as exc:work['error']={'reason':word(exc),'member':c.about}
    finally:
     with c.control_lock:c.normal_active=False
-  c.repair_worker=threading.Thread(target=run,daemon=True);c.repair_worker.start()
+  c.repair_worker=threading.Thread(target=run,name='end-backup',daemon=True);c.repair_worker.start()
  return {'phase':'STARTING'}
 def operator_end(client,run=None):
  """Without the run number it only shows what it would write down, and the whole command. A lost answer is asked for; the same command may be given again."""

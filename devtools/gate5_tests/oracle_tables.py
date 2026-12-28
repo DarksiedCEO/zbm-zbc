@@ -11,6 +11,9 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                  'first, each copied whole, with the time and zone that stand before it (all lines with a '
                                  'time, or none)',
                     'ADMIN_COMMAND': '/opt/venv/bin/python -I -B /opt/zbm-maintenance/admin_launcher.py',
+                    'UNDER_WAY_FIRST': 'Before you deploy an owner or the coordinator once the five were opened, look at the '
+                                       'last line in the log of the coordinator. BACKUP_BEGINS or REOPEN_BY_ there: that work '
+                                       'still goes on, and a deployment would break it. Wait until another line follows',
                     'REOPEN': 'one command opens all five again: in the container of the coordinator /opt/venv/bin/python -I '
                               '-B /opt/zbm-maintenance/admin_launcher.py repair reopen. Exit 0: all five are open. Otherwise '
                               'the line before says why: OWNER_FENCED_DEPLOY_IT_AGAIN_FIRST with a member: deploy that service '
@@ -18,7 +21,10 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                               'word that ends with DEPLOY_IT_AGAIN_FIRST. A word that ends with TRY_AGAIN_IN_A_FEW_MINUTES: '
                               'wait, then the same command. comes_first with a command: a backup had broken off; contact the '
                               'coordinator of this project before you give that one. Any other word: change nothing, contact '
-                              'the coordinator of this project',
+                              'the coordinator of this project. Before you deploy an owner or the coordinator once the five '
+                              'were opened, look at the last line in the log of the coordinator. BACKUP_BEGINS or REOPEN_BY_ '
+                              'there: that work still goes on, and a deployment would break it. Wait until another line '
+                              'follows',
                     'DIGEST': {'re': '"[A-Za-z_]*(?:sha256|[Dd]igest)"\\s*:\\s*"(?:sha256:)?[0-9a-f]{64}"', 'flags': 32},
                     'SEED_SHA256': 'bc6d371aa2703a231e03180b1c09907fc25a20dc09f44cdeb5a82f854df070f5',
                     'SEO_KILLED': {'set': ['ai_probe', 'audit', 'fetch', 'render']},
@@ -714,7 +720,11 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                              'TRY_AGAIN_IN_A_FEW_MINUTES: wait, then the same command. '
                                                              'comes_first with a command: a backup had broken off; contact the '
                                                              'coordinator of this project before you give that one. Any other '
-                                                             'word: change nothing, contact the coordinator of this project',
+                                                             'word: change nothing, contact the coordinator of this project. '
+                                                             'Before you deploy an owner or the coordinator once the five were '
+                                                             'opened, look at the last line in the log of the coordinator. '
+                                                             'BACKUP_BEGINS or REOPEN_BY_ there: that work still goes on, and '
+                                                             'a deployment would break it. Wait until another line follows',
                                                              'Then one authorized request through the coordinator: GET '
                                                              'http://coordinator.railway.internal:27001/seo/v1/status, sent '
                                                              'from the container of seo (the command stands in the checklist). '
@@ -806,7 +816,10 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                              'Its last line must say phase OPEN, open true, reason OPENED or '
                                                              'FOUND_OPEN. What is wrong although all are open is told by the '
                                                              'observer alone: open its log after the export and before that of '
-                                                             'the coordinator. Close evidence: supervisor_logs of observer and '
+                                                             'the coordinator. If it was deployed again since its test alert, '
+                                                             'give the test alert with the next number first, as in '
+                                                             'control-activation: only an accepted mail shows that its mails '
+                                                             'arrive. Close evidence: supervisor_logs of observer and '
                                                              'coordinator, each with deployment_id, deployment_created_at, '
                                                              'captured_at (when you read it) and lines: every line with '
                                                              'ZBM_BACKUP in the log of that deployment, from its start on, the '
@@ -823,7 +836,11 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                              'TRY_AGAIN_IN_A_FEW_MINUTES: wait, then the same command. '
                                                              'comes_first with a command: a backup had broken off; contact the '
                                                              'coordinator of this project before you give that one. Any other '
-                                                             'word: change nothing, contact the coordinator of this project']}],
+                                                             'word: change nothing, contact the coordinator of this project. '
+                                                             'Before you deploy an owner or the coordinator once the five were '
+                                                             'opened, look at the last line in the log of the coordinator. '
+                                                             'BACKUP_BEGINS or REOPEN_BY_ there: that work still goes on, and '
+                                                             'a deployment would break it. Wait until another line follows']}],
                                                  ['rollback',
                                                   'Stage the trigger cron cleared and BACKUP_LAUNCH_ENABLED=0 on '
                                                   'backup-trigger, then press Deploy for that: without it the running trigger '
@@ -873,15 +890,19 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                              'The end state must show, for every service, a deployment created '
                                                              'after the begin of the last step that changed it (round 20). '
                                                              'NOT_DEPLOYED, NOT_DEPLOYED_SINCE, SERVICE_NOT_RUNNING, '
-                                                             'DEPLOYMENT_GONE or an OLDER deployment names the service: deploy '
-                                                             'it once more (Redeploy on the row of its newest deployment, a '
-                                                             "removed one too: it takes today's variables and that "
-                                                             "deployment's own start command, so look at that command first), "
-                                                             'look at its health again, take a fresh export and close again; '
-                                                             'for SERVICE_NOT_RUNNING_YET only wait and export again. SLEEPING '
-                                                             'counts as running only where app sleeping is on. No earlier step '
-                                                             'is closed again: what it proved is recorded and compares nothing '
-                                                             'with the later deployment']}],
+                                                             'DEPLOYMENT_GONE or an OLDER deployment names the service. Before '
+                                                             'you deploy an owner or the coordinator once the five were '
+                                                             'opened, look at the last line in the log of the coordinator. '
+                                                             'BACKUP_BEGINS or REOPEN_BY_ there: that work still goes on, and '
+                                                             'a deployment would break it. Wait until another line follows. '
+                                                             'Then deploy it once more (Redeploy on the row of its newest '
+                                                             "deployment, a removed one too: it takes today's variables and "
+                                                             "that deployment's own start command, so look at that command "
+                                                             'first), look at its health again, take a fresh export and close '
+                                                             'again; for SERVICE_NOT_RUNNING_YET only wait and export again. '
+                                                             'SLEEPING counts as running only where app sleeping is on. No '
+                                                             'earlier step is closed again: what it proved is recorded and '
+                                                             'compares nothing with the later deployment']}],
                                                  ['rollback', 'None: read-only. Admission stays closed.'],
                                                  ['evidence', 'capacity'], ['pre', None], ['pre_export', None]]},
                                        {'dict': [['name', 'admission'], ['kind', 'operator'],
@@ -1503,7 +1524,11 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                                 'comes_first with a command: a backup had broken off; contact '
                                                                 'the coordinator of this project before you give that one. Any '
                                                                 'other word: change nothing, contact the coordinator of this '
-                                                                'project',
+                                                                'project. Before you deploy an owner or the coordinator once '
+                                                                'the five were opened, look at the last line in the log of the '
+                                                                'coordinator. BACKUP_BEGINS or REOPEN_BY_ there: that work '
+                                                                'still goes on, and a deployment would break it. Wait until '
+                                                                'another line follows',
                                                                 'Then one authorized request through the coordinator: GET '
                                                                 'http://coordinator.railway.internal:27001/seo/v1/status, sent '
                                                                 'from the container of seo (the command stands in the '
@@ -1602,15 +1627,18 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                                 'taken. Its last line must say phase OPEN, open true, reason '
                                                                 'OPENED or FOUND_OPEN. What is wrong although all are open is '
                                                                 'told by the observer alone: open its log after the export and '
-                                                                'before that of the coordinator. Close evidence: '
-                                                                'supervisor_logs of observer and coordinator, each with '
-                                                                'deployment_id, deployment_created_at, captured_at (when you '
-                                                                'read it) and lines: every line with ZBM_BACKUP in the log of '
-                                                                'that deployment, from its start on, the oldest first, each '
-                                                                'copied whole, with the time and zone that stand before it '
-                                                                '(all lines with a time, or none). If the coordinator says '
-                                                                'anything else, one command opens all five again: in the '
-                                                                'container of the coordinator /opt/venv/bin/python -I -B '
+                                                                'before that of the coordinator. If it was deployed again '
+                                                                'since its test alert, give the test alert with the next '
+                                                                'number first, as in control-activation: only an accepted mail '
+                                                                'shows that its mails arrive. Close evidence: supervisor_logs '
+                                                                'of observer and coordinator, each with deployment_id, '
+                                                                'deployment_created_at, captured_at (when you read it) and '
+                                                                'lines: every line with ZBM_BACKUP in the log of that '
+                                                                'deployment, from its start on, the oldest first, each copied '
+                                                                'whole, with the time and zone that stand before it (all lines '
+                                                                'with a time, or none). If the coordinator says anything else, '
+                                                                'one command opens all five again: in the container of the '
+                                                                'coordinator /opt/venv/bin/python -I -B '
                                                                 '/opt/zbm-maintenance/admin_launcher.py repair reopen. Exit 0: '
                                                                 'all five are open. Otherwise the line before says why: '
                                                                 'OWNER_FENCED_DEPLOY_IT_AGAIN_FIRST with a member: deploy that '
@@ -1621,7 +1649,11 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                                 'comes_first with a command: a backup had broken off; contact '
                                                                 'the coordinator of this project before you give that one. Any '
                                                                 'other word: change nothing, contact the coordinator of this '
-                                                                'project']}],
+                                                                'project. Before you deploy an owner or the coordinator once '
+                                                                'the five were opened, look at the last line in the log of the '
+                                                                'coordinator. BACKUP_BEGINS or REOPEN_BY_ there: that work '
+                                                                'still goes on, and a deployment would break it. Wait until '
+                                                                'another line follows']}],
                                                     ['rollback',
                                                      'Stage the trigger cron cleared and BACKUP_LAUNCH_ENABLED=0 on '
                                                      'backup-trigger, then press Deploy for that: without it the running '
@@ -1677,15 +1709,19 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                                 'created after the begin of the last step that changed it '
                                                                 '(round 20). NOT_DEPLOYED, NOT_DEPLOYED_SINCE, '
                                                                 'SERVICE_NOT_RUNNING, DEPLOYMENT_GONE or an OLDER deployment '
-                                                                'names the service: deploy it once more (Redeploy on the row '
-                                                                "of its newest deployment, a removed one too: it takes today's "
-                                                                "variables and that deployment's own start command, so look at "
-                                                                'that command first), look at its health again, take a fresh '
-                                                                'export and close again; for SERVICE_NOT_RUNNING_YET only wait '
-                                                                'and export again. SLEEPING counts as running only where app '
-                                                                'sleeping is on. No earlier step is closed again: what it '
-                                                                'proved is recorded and compares nothing with the later '
-                                                                'deployment']}],
+                                                                'names the service. Before you deploy an owner or the '
+                                                                'coordinator once the five were opened, look at the last line '
+                                                                'in the log of the coordinator. BACKUP_BEGINS or REOPEN_BY_ '
+                                                                'there: that work still goes on, and a deployment would break '
+                                                                'it. Wait until another line follows. Then deploy it once more '
+                                                                '(Redeploy on the row of its newest deployment, a removed one '
+                                                                "too: it takes today's variables and that deployment's own "
+                                                                'start command, so look at that command first), look at its '
+                                                                'health again, take a fresh export and close again; for '
+                                                                'SERVICE_NOT_RUNNING_YET only wait and export again. SLEEPING '
+                                                                'counts as running only where app sleeping is on. No earlier '
+                                                                'step is closed again: what it proved is recorded and compares '
+                                                                'nothing with the later deployment']}],
                                                     ['rollback', 'None: read-only. Admission stays closed.'],
                                                     ['evidence', 'capacity'], ['pre', None], ['pre_export', None]]}],
                                          ['admission',
@@ -1885,7 +1921,7 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                               'flags': 32}],
                                             ['observer', {'re': 'ARMED', 'flags': 32}],
                                             ['coordinator',
-                                             {'re': 'INTERRUPTED_WRITE_PUT_ASIDE|FIRST_START|START_OVER|FOUND_OPEN|REOPEN_BY_PERSON|BACKUP_ENDED_.*|BACKUP_REFUSED_.*|STAYS_SHUT_(PHASE.*|RUN_NOT_IDLE|OPERATION_NOT_DONE|INTERRUPTED_WRITE|REARM_NOT_DONE|ADVANCE_NOT_DONE|THE_VOLUMES?_.*|OWNER_(LEDGER|LEGAL|COMPLIANCE|FINANCE|SEO)_.*)',
+                                             {'re': 'INTERRUPTED_WRITE_PUT_ASIDE|FIRST_START|START_OVER|FOUND_OPEN|REOPEN_BY_PERSON|BACKUP_ENDED_.*|BACKUP_REFUSED_.*|BACKUP_BEGINS|STAYS_SHUT_(PHASE.*|RUN_NOT_IDLE|OPERATION_NOT_DONE|INTERRUPTED_WRITE|REARM_NOT_DONE|ADVANCE_NOT_DONE|THE_VOLUMES?_.*|OWNER_(LEDGER|LEGAL|COMPLIANCE|FINANCE|SEO)_.*)',
                                               'flags': 32}]]},
                     'LOG_FIELDS': {'dict': [['owner',
                                              {'tuple': [{'set': ['boot', 'fenced', 'member', 'phase', 'reason', 'who']},
@@ -1935,10 +1971,17 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                           ['SHUT', {'tuple': ['LOCKED', 'the command that stands in the mail']}],
                                           ['NOT_SETTLED',
                                            {'tuple': ['NOT_SETTLED',
-                                                      'what the mail says: a command, or look at the log of the coordinator, '
-                                                      'and deploy it again']}],
+                                                      'what the mail says: a command, or contact the coordinator of this '
+                                                      'project before anything is started anew']}],
                                           ['NOT_HEARD',
-                                           {'tuple': ['NOT_HEARD', 'look at the log of the coordinator, and deploy it again']}],
+                                           {'tuple': ['NOT_HEARD',
+                                                      'look on Railway whether the coordinator service runs. If it has '
+                                                      'stopped, deploy it again. If it runs, leave it alone and contact the '
+                                                      'coordinator of this project']}],
+                                          ['DOWN',
+                                           {'tuple': ['LOCKED',
+                                                      'wait until the work that is under way has ended; the next mail then '
+                                                      'names the command']}],
                                           ['BLOCKED',
                                            {'tuple': ['NO_BACKUP_POSSIBLE',
                                                       'what the mail says: it names the reason and one command. The business '
@@ -1949,6 +1992,8 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                            {'tuple': ['ARCHIVE_FULL', 'contact the coordinator of this project']}],
                                           ['RECOVERY_LOCKED',
                                            {'tuple': ['LOCKED', 'contact the coordinator of this project']}]]},
+                    'DEPLOYS': {'tuple': ['APPLICATION_SAYS_ITS_STORE_IS_DAMAGED', 'APPLICATION_DOES_NOT_ANSWER',
+                                          'STORAGE_NOT_MEASURED', 'START']},
                     'OWN_VOLUME': {'dict': [['coordinator',
                                              'nothing can be written there: no backup, and no reopening. The mail may also '
                                              'name the time that a copy takes: at its limit every backup fails'],
@@ -2226,7 +2271,10 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                      'command; so also for every other word that ends with DEPLOY_IT_AGAIN_FIRST. A word that '
                                      'ends with TRY_AGAIN_IN_A_FEW_MINUTES: wait, then the same command. comes_first with a '
                                      'command: a backup had broken off; contact the coordinator of this project before you '
-                                     'give that one. Any other word: change nothing, contact the coordinator of this project',
+                                     'give that one. Any other word: change nothing, contact the coordinator of this project. '
+                                     'Before you deploy an owner or the coordinator once the five were opened, look at the '
+                                     'last line in the log of the coordinator. BACKUP_BEGINS or REOPEN_BY_ there: that work '
+                                     'still goes on, and a deployment would break it. Wait until another line follows',
                     'DEPLOY_AGAIN': {'tuple': ['DEPLOYMENT_NOT_AFTER_THE_COMMIT:', 'DEPLOYMENT_NOT_AFTER_BEGIN:',
                                                'NOT_DEPLOYED_SINCE:', 'NOT_DEPLOYED:', 'DEPLOYMENT_GONE:', 'READBACK_REPLAYED:',
                                                'DEPLOYMENT_NOT_THE_ONE_SEEN_LAST:', 'DEPLOYMENT_OLDER_THAN_THE_ONE_SEEN_LAST:',
@@ -2639,6 +2687,10 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                             'comes_first with a command: a backup had broken off; contact the '
                                                             'coordinator of this project before you give that one. Any other '
                                                             'word: change nothing, contact the coordinator of this project. '
+                                                            'Before you deploy an owner or the coordinator once the five were '
+                                                            'opened, look at the last line in the log of the coordinator. '
+                                                            'BACKUP_BEGINS or REOPEN_BY_ there: that work still goes on, and a '
+                                                            'deployment would break it. Wait until another line follows. '
                                                             'docs/runbooks/cold-backup.md has the whole way. Folders named '
                                                             'leftovers and given-up in a control folder: delete nothing. After '
                                                             'the good backup you keep a copy of /volume/control/last-good.json '
@@ -2667,7 +2719,11 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                             'TRY_AGAIN_IN_A_FEW_MINUTES: wait, then the same command. '
                                                             'comes_first with a command: a backup had broken off; contact the '
                                                             'coordinator of this project before you give that one. Any other '
-                                                            'word: change nothing, contact the coordinator of this project']}],
+                                                            'word: change nothing, contact the coordinator of this project. '
+                                                            'Before you deploy an owner or the coordinator once the five were '
+                                                            'opened, look at the last line in the log of the coordinator. '
+                                                            'BACKUP_BEGINS or REOPEN_BY_ there: that work still goes on, and a '
+                                                            'deployment would break it. Wait until another line follows']}],
                                                 ['admission', {'tuple': [{'tuple': []}, '']}]]},
                     'STARTS_ONLY_ONCE': 'this step can be begun only once for this project, in this run or any other. Once it '
                                         'is begun, nothing gives a second start: not a new run, not `stop`, not a FAIL. If it '

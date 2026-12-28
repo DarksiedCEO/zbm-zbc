@@ -5,6 +5,7 @@ No incident adoption, journal reset, or synthetic cleanup proof.
 """
 import copy,hashlib,secrets
 from owner_wire import Refused,canonical,decode,MEMBERS,again
+from under_way import SILENCE
 from metadata_retirement import read,save
 
 def digest(v):return hashlib.sha256(canonical(v)).hexdigest()
@@ -34,10 +35,10 @@ def advance(c):
  if decode(read(c.path))!=c.doc or set(c.doc['boots'])!=set(MEMBERS):raise Refused('bootstrap durable cohort')
  expected=set()
  for m in MEMBERS:
-  ops=owner_operations(c.doc,m);expected.update(ops);v=c.status(m)
+  ops=owner_operations(c.doc,m);expected.update(ops);v=c.status(m,patience=SILENCE)
   if v.get('phase')!='VERIFIED_CLOSED' or v.get('run')!=c.doc['run'] or type(v.get('child_pid'))is not int or set(v.get('operations',{}))!=set(ops):raise Refused('live closed bootstrap cohort')
   for op,record in ops.items():
-   if c.status(m,op)['operations'].get(op)!=record:raise Refused('fresh bootstrap receipt mismatch')
+   if c.status(m,op,SILENCE)['operations'].get(op)!=record:raise Refused('fresh bootstrap receipt mismatch')
  if set(c.doc['receipts'])!=expected:raise Refused('unexpected bootstrap operation')
  path=c.root/'recovery-bootstrap.json'
  if path.exists() or path.is_symlink():raise Refused('bootstrap archive already exists')
@@ -49,7 +50,7 @@ def advance(c):
  c.update(phase='RECOVERY_RETIRING_CLOSED',recovery_bootstrap=intent)
  for m in MEMBERS:
   body={'kind':'recovery-bootstrap-permit','member':m,'boot':c.doc['boots'][m],'run':c.doc['run']};p=permit(c,body)
-  result=again(lambda:c.clients[m].call('/submit',{'action':'recovery-bootstrap-retire','member':m,'boot':body['boot'],'run':body['run'],'proof_sha256':digest(p)}))
+  result=again(lambda:c.clients[m].call('/submit',{'action':'recovery-bootstrap-retire','member':m,'boot':body['boot'],'run':body['run'],'proof_sha256':digest(p)}),SILENCE)
   if result!={'member':m,'boot':body['boot'],'proof_sha256':digest(p),'state':'RECOVERY_BOOTSTRAP_RETAINED'}:raise Refused('bootstrap retirement unknown')
  c.update(run=a['next_run'],receipts={},barrier=None,seals={},phase='RECOVERY_READY_TO_PUBLISH',recovery_bootstrap={**intent,'state':'RETAINED'})
  c.counts={}

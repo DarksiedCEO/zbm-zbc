@@ -6,6 +6,7 @@ from metadata_retirement import read,save
 from repaired_owner import immutable
 from distributed_transfer import require_proof,preflight_catalog
 from coordinator_repair import exclusive
+from under_way import says
 
 def digest(v):return hashlib.sha256(canonical(v)).hexdigest()
 def archive_root(c):
@@ -140,7 +141,7 @@ def finish(c):
 
 def control(c,path,body):
  if body!={'command':'finish-repaired-run'}:raise Refused('fixed repaired command')
- if path=='/repair-status':return {'active':bool(c.repair_worker and c.repair_worker.is_alive()),'phase':state(c)['phase'] if paths(c)[1].exists() else 'ABSENT','failure':getattr(c,'repaired_failure',None)}
+ if path=='/repair-status':return {'under_way':says(c),'active':bool(c.repair_worker and c.repair_worker.is_alive()),'phase':state(c)['phase'] if paths(c)[1].exists() else 'ABSENT','failure':getattr(c,'repaired_failure',None)}
  from scheduled_trigger import busy_other,let_end
  let_end(c)
  with c.control_lock:
@@ -149,14 +150,15 @@ def control(c,path,body):
   def work():
    try:finish(c)
    except BaseException:c.repaired_failure='REPAIRED_DISPOSITION_REFUSED'
-  c.repair_worker=threading.Thread(target=work,daemon=False);c.repair_worker.start()
+  c.repair_worker=threading.Thread(target=work,name='repair',daemon=False);c.repair_worker.start()
  return {'accepted':True}
 def operator_finish(client):
+ from repair_cli import until
  try:client.call('/repair',{'command':'finish-repaired-run'})
  except Refused:pass
- end=time.monotonic()+600
+ began=time.monotonic();end=began+600
  while time.monotonic()<end:
-  s=again(lambda:client.call('/repair-status',{'command':'finish-repaired-run'}))
+  s=again(lambda:client.call('/repair-status',{'command':'finish-repaired-run'}));end=until(s,began,end)
   if not s['active']:
    if s['phase']=='DONE' and s['failure']is None:return s
    raise Refused('repaired disposition unresolved; retain evidence')
