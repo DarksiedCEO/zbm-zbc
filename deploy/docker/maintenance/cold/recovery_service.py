@@ -12,11 +12,14 @@ from self_open import HEARD
 from coordinator import ordinary
 from supervisor_log import say
 from contradiction import marked
+from provider_recovery import PAYMENT
 from recovery_owner_boot import told
 
-SELECTION='recovery-selection.json';RESULT='recovery-service-result.json';WHY='recovery-why.json';TRIES='recovery-tries.json';BEFORE='try-before'
+SELECTION='recovery-selection.json';RESULT='recovery-service-result.json';TRIES='recovery-tries.json';BEFORE='try-before'
 STAYS={SELECTION,TRIES,BEFORE,'recovery-service.lock','leftovers'} # all else on the volume of this role is of one try
+OTHERS='THE_VOLUME_OF_ANOTHER_COORDINATOR'
 EVENT=300 # Stripe sends again by itself, or a person in its dashboard
+def same_question(value):return hashlib.sha256(canonical({'locator':value['selection']['locator'],'scope':value['scope']})).hexdigest() # no check reads cutoff_utc: with another one it is no corrected request
 PASSED=('OPEN','REOPEN') # an ordinary coordinator stands here
 
 def construct_coordinator(root,cfg):
@@ -36,8 +39,8 @@ def read(path):
  fd=os.open(path,os.O_RDONLY|os.O_NONBLOCK|os.O_NOFOLLOW)
  try:
   s=os.fstat(fd)
-  if not stat.S_ISREG(s.st_mode) or s.st_size>4096:raise Refused('recovery record bound')
-  return decode(os.read(fd,4097))
+  if not stat.S_ISREG(s.st_mode) or s.st_size>16384:raise Refused('recovery record bound')
+  return decode(os.read(fd,16385))
  finally:os.close(fd)
 
 UNREADABLE='the volume of this role cannot be read; deploy it again'
@@ -70,8 +73,8 @@ def harmless(root):
  from start_over import first_start_failed
  try:return first_start_failed(decode(record(root/'run.json')))
  except (OSError,Refused,KeyError,TypeError,AttributeError):return False
-PAYMENT=('account','invoice','session','payment_intent','mode')
 class Service:
+ unwritten=False # the volume did not take the last record
  def __init__(self,root,cfg):
   keycheck(cfg['token']);self.root=Path(root);self.root.mkdir(mode=0o700,parents=True,exist_ok=True)
   if self.root.is_symlink() or self.root.resolve()!=self.root:raise Refused('recovery custody')
@@ -86,19 +89,28 @@ class Service:
   self.cfg=cfg;self.gateway_auth=cfg['gateway_auth'];self.lock=threading.RLock();self.inbox=Inbox();self.co=None;self.worker=None;self.value=None;self.identity=None
   self.state='WAIT';self.why=None # why: what ended the last try, or the no before one
   self.stopped=False;self.leaving=False;self.proved=False;self.turn=0 # of this try: it is to end; of this program: it is to end; the line is passed
-  # refused: the requests that contradicted the evidence. payment: the one that Stripe has confirmed and the books contradict; no corrected request changes that one
-  t=certain(self.root/TRIES)or{};self.tries=t.get('tries',0);self.refused=t.get('refused',[]);self.payment=t.get('payment');self.kept=None
+  # The record of this role, one file and one write: how many tries, what ended the last one (why; None: nobody saw it), whether it was a contradiction (locked), the requests that
+  # contradicted the evidence (refused), the fields that no other request changes (fixed), and those that would be, as long as nobody has seen the end of a try (confirmed).
+  t=certain(self.root/TRIES)or{};self.tries=t.get('tries',0);self.refused=t.get('refused',[]);self.fixed=t.get('fixed')or{};self.confirmed=t.get('confirmed')or{};self.kept=None;self.begun=None
   there=lambda n:(self.root/n).exists() or (self.root/n).is_symlink()
   if there(SELECTION):
    self.value=self.kept=request(certain(self.root/SELECTION));self.identity=hashlib.sha256(canonical(self.value)).hexdigest()
-   why=certain(self.root/WHY);self.why=why['why'] if why and why.get('why') else {'word':'THE_PROGRAM_ENDED_IN_THE_MIDDLE','member':None}
-   if why and why.get('contradiction')is True or there(RESULT):self.state='LOCKED' # a result that over() does not take is none that anybody may begin over
-  elif there(RESULT) or there('run.json') and not harmless(self.root):self.state='LOCKED';self.why={'word':'THE_VOLUME_OF_ANOTHER_COORDINATOR','member':None}
+   self.why=t.get('why')or{'word':'THE_PROGRAM_ENDED_IN_THE_MIDDLE','member':None}
+   if t.get('locked')is True or there(RESULT):self.state='LOCKED' # a result that over() does not take is none that anybody may begin over
+  elif there(RESULT) or there('run.json') and not harmless(self.root):self.state='LOCKED';self.why={'word':OTHERS,'member':None}
  def settle(self):
   """Under the lock, before anybody hears or uses the state. CHECKS and RUNNING are only as long as somebody works: whatever ended the worker, and wherever, this is so."""
+  if self.unwritten and self.state in ('WAIT','LOCKED'):self.remember()
   if self.state in ('CHECKS','RUNNING') and not (self.worker and self.worker.is_alive()):
    self.state='REOPEN' if self.proved else 'WAIT';self.why=self.why or {'word':'THE_TRY_BROKE_OFF','member':None}
- def count(self):publish(self.root/TRIES,canonical({'tries':self.tries,'refused':self.refused[-32:],'payment':self.payment}))
+ def record(self,**now):publish(self.root/TRIES,canonical({'tries':self.tries,'refused':self.refused[-32:],'fixed':self.fixed,'confirmed':self.confirmed,'why':self.why,'locked':self.state=='LOCKED',**now}));self.unwritten=False
+ def remember(self):
+  """Under the lock. A disk that does not take it changes nothing here: this program holds it, says so (stands), and writes it as soon as it can."""
+  try:self.record()
+  except (OSError,Refused):self.unwritten=True
+ def confirm(self,value,fields):
+  """Before the first comparison. If it cannot be written, nothing is compared."""
+  with self.lock:self.confirmed={k:value['scope'][k] for k in fields};self.record(why=None,locked=False)
  def status(self):
   with self.lock:
    self.settle()
@@ -127,8 +139,8 @@ class Service:
      return self.status()
     # Until the line a corrected request for the same copy is a new try, from the start, with every check: nothing of the one before is believed.
     if self.kept is not None and value['selection']['locator']!=self.kept['selection']['locator']:raise Refused('another copy than that of the first request')
-    if identity in self.refused:raise Refused('this request contradicts the evidence; only a corrected one may be given')
-    if self.payment is not None and any(value['scope'][k]!=self.payment[k] for k in PAYMENT):raise Refused('the payment that contradicts the books cannot be left out')
+    if same_question(value)in self.refused:raise Refused('this request contradicts the evidence; only a corrected one may be given')
+    self.stands_firm(value['scope'])
     before=(self.state,self.why,self.value,self.identity)
     self.value=value;self.identity=identity;self.state='CHECKS';self.why=None;self.turn+=1
     worker=threading.Thread(target=self.work,args=(self.worker,),name='fixed-recovery-run',daemon=False)
@@ -136,28 +148,46 @@ class Service:
     except BaseException:self.state,self.why,self.value,self.identity=before;raise Refused('no try could begin; give the trigger again') from None
     return self.status()
   return co.catalog_status(path,body)
+ def stands_firm(self,scope):
+  """No other request leads round a contradiction about something real."""
+  other=lambda fields:[k for k,v in fields.items() if scope[k]!=v]
+  if set(other(self.fixed))&set(PAYMENT):raise Refused('the payment that contradicts the books cannot be left out')
+  if other(self.fixed):raise Refused('the acceptance or the audit that contradicts cannot be left out')
+  if other(self.confirmed):raise Refused('the end of the last try was not seen; give its request again first')
  def command_value(self):
   return {'schema':'fixed-application-recovery-v1','coordination_token':self.cfg['token'],'stripe_key':self.cfg['stripe_key'],'scope':self.value['scope'],'restore':{'schema':'fixed-b2-data-restore-v1','selection':self.value['selection'],'password':self.cfg['password'],'credentials':{'key_id':self.cfg['credentials']['key_id'],'application_key':self.cfg['credentials']['key']}}}
- def fail(self,why='THE_ROLE_WAS_STOPPED_IN_THE_MIDDLE',member=None,running=None,contradiction=False,payment=False):
-  """This try is to end. running: only this one, and only if it still works; the timer may come a moment after its good end.
-  Before the line nothing was opened: a trigger may be given again, unless the evidence contradicts itself. After it an ordinary coordinator goes on."""
+ def fail(self,why='THE_ROLE_WAS_STOPPED_IN_THE_MIDDLE',running=None):
+  """This try is to end. running: only this one, and only if it still works; the timer may come a moment after its good end. What it has found out by then is heard when it has
+  ended (ended): so nobody forgets here what was confirmed."""
   with self.lock:
    if self.proved or running is not None and (running!=self.turn or self.state not in ('CHECKS','RUNNING')):return
    self.stopped=True;self.inbox.close();co=self.co
    if self.state!='RUNNING' and running is None:return # nothing was begun, or its end is known
-   begun=self.state=='RUNNING';self.state='LOCKED' if contradiction and begun else 'WAIT';self.why={'word':why,'member':member}
-   if self.state=='LOCKED':
-    self.refused.append(self.identity)
-    if payment:self.payment={k:self.value['scope'][k] for k in PAYMENT}
-   try:
-    if begun:publish(self.root/WHY,canonical({'why':self.why,'contradiction':contradiction}))
-    if self.state=='LOCKED':self.count()
-   except (OSError,Refused):pass # then a program that starts here says that it ended in the middle
-  self.tell()
+   begun=self.state=='RUNNING';self.state='WAIT';self.why={'word':why,'member':None}
+   if begun:self.remember()
+  self.tell();self.shut(co)
+ def ended(self,turn,value,exc):
+  """The worker of a try has come to its end, perhaps long after somebody else ended the try. A contradiction counts whenever it is found: before the line nothing was opened, and
+  a trigger may be given again, unless the evidence contradicts itself. After the line an ordinary coordinator goes on."""
+  with self.lock:
+   if self.proved or self.fd is None:return
+   works=turn==self.turn and self.state in ('CHECKS','RUNNING');found=marked(exc) and self.begun==turn;co=self.co
+   if self.begun==turn:self.confirmed={}
+   if found:
+    question=same_question(value);self.fixed.update({k:value['scope'][k] for k in exc.fixed})
+    if question not in self.refused:self.refused.append(question)
+    found=question==same_question(self.value) or any(self.value['scope'][k]!=v for k,v in self.fixed.items()) # the request that stands now is this one, or leads round it
+   if works or found:
+    self.stopped=True;self.inbox.close();self.state='LOCKED' if found else 'WAIT';self.why={'word':told(exc),'member':getattr(exc,'member',None)or getattr(co,'about',None)}
+    if getattr(exc,'events',None):self.why['events']=exc.events
+   if self.begun==turn:self.remember()
+   if not(works or found):return
+  self.tell();self.shut(co)
+  if found:self.alert()
+ def shut(self,co):
   if co is not None:
    try:co.front.close()
    except Exception:pass
-  if contradiction and begun:self.alert()
  def alert(self):
   try:controller.retain_locked(self.command_value(),root=self.root)
   except Exception:print('RECOVERY_ALERT_UNCONFIRMED',flush=True)
@@ -171,7 +201,7 @@ class Service:
   if bad:first=next(iter(bad.values()));exc=Refused(first);exc.member=','.join(m for m,w in bad.items() if w==first);raise exc
   import remote_restore
   v=self.command_value();remote_restore.readable(v['restore']['password'],v['restore']['credentials'],v['restore']['selection']['locator'])
-  controller.provider_scope(__import__('provider_recovery').transport_from_key(v['stripe_key'],v['scope']['mode']),v['scope'],int(time.time()),30).inventory()
+  p=controller.provider_scope(__import__('provider_recovery').transport_from_key(v['stripe_key'],v['scope']['mode']),v['scope'],int(time.time()),30);p.really_paid();p.inventory()
  def deliveries(self,inventory):
   # Only actual closed native committed evidence can remove an event from wait.
   from provider_recovery import ProviderInterval,Refused as ProviderRefused
@@ -181,7 +211,8 @@ class Service:
    except ProviderRefused:missing.add(eid)
   self.inbox.install(inventory,missing)
   while missing:
-   eid,body,signature=self.inbox.take(time.monotonic()+EVENT) # each has its own time: the inbox takes one after the other
+   try:eid,body,signature=self.inbox.take(time.monotonic()+EVENT) # each has its own time: the inbox takes one after the other
+   except Refused as exc:exc.events=[inventory['events'][e]['type']+' '+e for e in sorted(missing)][:3];raise
    yield body,signature # execute sends unchanged signature, then waits exact DONE
    self.inbox.done(eid);missing.discard(eid)
  def go_on(self):
@@ -197,10 +228,10 @@ class Service:
   folder.mkdir(mode=0o700)
   for p in rest:os.replace(p,folder/p.name)
   sync(folder);sync(self.root)
- def begin(self):
+ def begin(self,turn):
   with self.lock:
-   if self.stopped or self.leaving:return None # still nothing was begun
-   self.tries+=1;self.count();self.aside()
+   if self.stopped or self.leaving or turn!=self.turn or self.state!='CHECKS':return None # still nothing was begun
+   self.tries+=1;self.record(why=None,locked=False);self.begun=turn;self.aside()
    if self.kept is not None and self.kept!=self.value:publish(self.root/BEFORE/SELECTION,canonical(self.kept)) # what was corrected stays to be seen
    def written():self.kept=self.value
    publish(self.root/SELECTION,canonical(self.value),then=written);self.state='RUNNING'
@@ -222,23 +253,24 @@ class Service:
    def passed():self.proved=True;co.recovers=None # what is on the disk counts, also if the sync after it fails
    publish(self.root/RESULT,canonical({'request_sha256':self.identity,'state':'PROVED','proof_sha256':hashlib.sha256(canonical(result)).hexdigest(),'maintenance_run':co.doc['run']}),then=passed)
  def work(self,before=None):
-  turn=self.turn;timer=None
+  with self.lock:turn=self.turn;value=self.value
+  timer=None
   try:
    if before is not None:before.join() # the try before ends first, whatever it still waits for
    with self.lock:
-    if self.leaving:return
+    if self.leaving or turn!=self.turn or self.state!='CHECKS':return # the try before has found out something about this request too
     self.stopped=False;self.inbox=Inbox()
    self.let_go();self.checks()
    timer=threading.Timer(WHOLE,lambda:self.fail('THE_RECOVERY_TOOK_LONGER_THAN_ITS_LIMIT',running=turn));timer.daemon=True;timer.start()
-   co=self.begin()
+   co=self.begin(turn)
    if co is None:return
-   controller.execute(self.command_value(),restore=lambda v:controller.restore_group(v,self.cfg['token'],client_factory=co.clients.get),coordinator_factory=lambda *a:co,provider_factory=__import__('provider_recovery').transport_from_key,deliveries=self.deliveries,proved=self.line)
+   controller.execute(self.command_value(),restore=lambda v:controller.restore_group(v,self.cfg['token'],client_factory=co.clients.get),coordinator_factory=lambda *a:co,provider_factory=__import__('provider_recovery').transport_from_key,deliveries=self.deliveries,proved=self.line,confirmed=lambda fields:self.confirm(value,fields))
    with self.lock:self.state='OPEN'
   except BaseException as exc:
    word,member=told(exc),getattr(exc,'member',None)or getattr(self.co,'about',None)
    with self.lock:
     if self.proved:self.state='REOPEN';self.why={'word':word,'member':member}
-   self.tell() if self.proved else self.fail(word,member,running=turn,contradiction=marked(exc),payment=getattr(exc,'payment',False))
+   self.tell() if self.proved else self.ended(turn,value,exc)
   finally: # however it ended, also in the middle of what stands above: settle() says the state as soon as this thread is gone
    if timer is not None:timer.cancel()
    if not self.proved:self.let_go()
@@ -254,7 +286,11 @@ class Service:
   who=why['member'];who=who if who and set(who.split(','))<=set(MEMBERS) else None;broke=state=='WAIT' and self.why is not None and tries>0
   quiet=co.silences.told() if state=='RUNNING' and co is not None else None
   command={'LOCKED':'nothing was opened. the evidence contradicts this request. see the runbook, recovery','REOPEN':'repair reopen','WAIT':('nothing was opened. put right%s what is named, then give the same recover-trigger again, or a corrected one for the same copy. tries so far %d'%(' at '+who.replace(',',' and ') if who else '',tries)) if self.why else 'give recover-trigger. Do not deploy this role again after that'}.get(state)
+  if why['word'].endswith('A_LIMIT_OF_THIS_RECOVERY') and state!='REOPEN':command='nothing was opened. no other request can change this. contact the coordinator of this project'
+  if why['word']==OTHERS:command='nothing was changed. this is the volume of a coordinator in use. give this service the start command of the coordinator back and deploy it again. a recovery needs a new empty volume here too'
   word='RECOVERY_'+state+('_'+why['word'] if why['word'] else '')
+  if self.unwritten:command='nothing was opened. the volume of this role cannot be written. do not deploy it again before that, and see the runbook, recovery'
+  if why.get('events') and state=='WAIT':command=why['events'][0]+' did not come. give the same recover-trigger again, and send that event again in the Stripe dashboard while it works. tries so far %d'%tries
   if quiet is not None:who=quiet or None;word='NO_ANSWER_FOR_15_MINUTES_WHILE_RECOVERY_RUNNING';command=HEARD
   shut=state in ('LOCKED','REOPEN') or broke or quiet is not None
   return {'run':co.doc['run'] if co is not None and co.doc else 'cold-'+'0'*32,'kind':'fine' if state=='OPEN' else 'shut' if shut else 'way','word':word[:96],'member':who,'limit':None if shut else WHOLE+LATE if state=='RUNNING' else LATE if state=='CHECKS' else None,'command':command,'open':state=='OPEN','opened':None,'notices':[],'refusal':None}

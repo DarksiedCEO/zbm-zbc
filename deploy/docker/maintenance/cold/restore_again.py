@@ -20,6 +20,7 @@ OURS=re.compile(r'owner-state\.(json|lock|tmp)|member-restore-(intent|complete|o
 FOREIGN='this volume holds a store of no restore';ANOTHER='this volume holds the restore of another copy';OPENED='this service was opened after its restore'
 UNCLEAR='a control file of this volume is missing or unreadable';RUNS='its program does not end; deploy it again first'
 EMPTY='this service waits for a restore on an empty volume'
+HOLDS='this service holds its own store and is started in the wrong mode'
 UNPROVED='this restored store is not proved; the role recover and recover-trigger come first'
 def folder(path):
  st=path.lstat()
@@ -36,6 +37,11 @@ def plain(path,device):
 def unopened(j,member):
  if type(j)is not dict or j.get('member')!=member or type(j.get('operations'))is not dict:raise Refused(UNCLEAR)
  if set(j)-{'schema','member','boot','run','operations','last_recovery'} or any(type(v)is not dict or v.get('action')not in ('start','verify') for v in j['operations'].values()):raise Refused(OPENED)
+def nothing(store,control,copies,names,member):
+ """Nothing that anybody could lose: also if an ordinary supervisor was started here by mistake, found no store and did nothing."""
+ if any(store.iterdir()) or copies or names-BEFORE-{JOURNAL}:return False
+ if JOURNAL not in names:return True
+ j=record(control/JOURNAL);return type(j)is dict and set(j)=={'schema','member','boot','run','operations'} and (j['member'],j['run'],j['operations'])==(member,None,{})
 def look(root,member,locator):
  """once(), and once more before it says that something is unclear: an application that still runs may have replaced a file at that very moment."""
  try:return once(root,member,locator)
@@ -48,14 +54,14 @@ def once(root,member,locator):
  try:
   device=folder(root)
   if {folder(store),folder(control)}!={device}:raise Refused(UNCLEAR)
-  names={p.name for p in control.iterdir()};held=any(store.iterdir());copies=backup.is_symlink() or backup.exists() and any(backup.iterdir())
+  names={p.name for p in control.iterdir()};copies=backup.is_symlink() or backup.exists() and any(backup.iterdir())
  except OSError:raise Refused(UNCLEAR) from None
  going=AWAY in names
  if going:
   v=record(control/AWAY)
   if type(v)is not dict or set(v)!={'schema','member','locator'} or v['member']!=member:raise Refused(UNCLEAR)
   if v['locator']!=locator:raise Refused(ANOTHER)
- elif not held and not copies and names<=BEFORE:return 'FRESH'
+ elif nothing(store,control,copies,names,member):return 'FRESH'
  elif INTENT not in names:raise Refused(FOREIGN)
  if copies or any(not OURS.fullmatch(n) for n in names):raise Refused(OPENED)
  if INTENT in names:
@@ -76,6 +82,18 @@ def untouched(store,member,proof):
  from cold_capture import stored
  try:return hashlib.sha256(canonical({'member':member,'set_id':proof['set_id'],'files':stored(store)})).hexdigest()==proof['manifest_sha256']
  except (OSError,RuntimeError):return False
+def holds(root,member):
+ """What lies on the volume of a service that was started for a restore. Every word about a volume is said after this look, never before it. It ends without a word only if a restore
+ lies there that is proved and was never opened."""
+ root=Path(root);store=root/member;control=root/'control';backup=root/'backup'
+ try:
+  top={p.name for p in root.iterdir()};names={p.name for p in control.iterdir()} if 'control' in top else set();copies='backup' in top and any(backup.iterdir())
+  if top-{member,'control','backup','lost+found'}:raise Refused(UNCLEAR) # the volume of something else
+  if not names&{INTENT,COMPLETE,OWNER,AWAY}:
+   if member not in top and not names and not copies or member in top and nothing(store,control,copies,names,member):raise Refused(EMPTY)
+   raise Refused(HOLDS)
+  if JOURNAL not in names or type(record(control/JOURNAL).get('last_recovery'))is not dict or unfinished(root):raise Refused(UNPROVED)
+ except (OSError,AttributeError):raise Refused(UNCLEAR) from None
 def copy_of(v):return {k:v[k] for k in ('set_id','catalog_snapshot','catalog_sha256')}
 def unproved(root,journal):
  """A restore has filled this volume, and no coordinator has proved it: last_recovery comes into the control file only with the permit of the one that has

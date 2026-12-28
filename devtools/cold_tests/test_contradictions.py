@@ -70,7 +70,7 @@ class Contradictions(unittest.TestCase):
     def test_the_money(self):
         self.assertIsNone(self.ends(Stripe()))
         event = ("data", 0)
-        for path, keys, value in (("/v1/checkout", ("amount_total",), 1), ("/v1/checkout", ("payment_status",), "unpaid"), ("/v1/checkout", ("livemode",), True), ("/v1/payment", ("amount_received",), 1), ("/v1/payment", ("metadata",), {}),
+        for path, keys, value in (("/v1/checkout", ("amount_total",), 1), ("/v1/checkout", ("livemode",), True), ("/v1/payment", ("amount_received",), 1), ("/v1/payment", ("metadata",), {}),
                                   ("/v1/payment", ("latest_charge", "amount_refunded"), 150001), ("/v1/payment", ("latest_charge", "balance_transaction", "net"), 1), ("/v1/payment", ("latest_charge", "amount_refunded"), 25000), ("/v1/payment", ("latest_charge", "balance_transaction", "fee"), 4381)):
             with self.subTest(keys, value=value):
                 stripe = Stripe()
@@ -86,6 +86,11 @@ class Contradictions(unittest.TestCase):
             self.assertTrue(marked(no.exception))
 
     def test_what_is_only_missing(self):
+        for path, keys, value, word in (("/v1/checkout", ("payment_status",), "unpaid", "not paid at Stripe"), ("/v1/payment", ("status",), "requires_payment_method", "did not succeed at Stripe")):
+            stripe = Stripe()  # R39-REV-2: nobody has paid it, so nothing is held against anybody
+            stripe.changed = (path, keys, value)
+            no = self.ends(stripe)
+            self.assertEqual((marked(no), word in str(no)), (False, True))
         stripe = Stripe()
         stripe.changed = ("/v1/payment", ("latest_charge", "balance_transaction"), None)
         self.assertEqual([marked(self.ends(stripe)), str(self.ends(stripe))], [False, "provider fee not known yet"])
@@ -95,6 +100,21 @@ class Contradictions(unittest.TestCase):
         with self.assertRaisesRegex(provider_recovery.Refused, "inventory changed") as no:  # another payment event has come in meanwhile: the next try sees it
             v.reconcile({**v.inventory(), "events": {}}, test_money_recovery.fixture())
         self.assertFalse(marked(no.exception))
+
+    def test_what_is_fixed(self):
+        """Only what Stripe has confirmed: another account, or a list that does not fit, is no word about the payment."""
+        for changed, fixed in ((("/v1/payment", ("latest_charge", "amount_refunded"), 60000), provider_recovery.PAYMENT), (("/v1/account", ("id",), "acct_other"), ())):
+            stripe = Stripe()
+            v = test_provider_recovery.Tests().make(Patient(stripe, 0))
+            inventory = v.inventory()
+            stripe.changed = changed
+
+            def differs(changed=changed, v=v, inventory=inventory):
+                with patch.object(provider_recovery, "time", self.clock), patch.object(ProviderInterval, "inventory", lambda self, real=ProviderInterval.inventory: inventory if self is not v else real(self)):
+                    v.reconcile(inventory, test_money_recovery.fixture())
+            with self.subTest(changed), self.assertRaises(ValueError) as no:
+                differs()
+            self.assertEqual((marked(no.exception), no.exception.fixed), (True, fixed))
 
     def test_a_refund_that_comes_in_meanwhile(self):
         """Its event is newer than the list that was asked at the beginning. The next try has it."""
@@ -143,7 +163,7 @@ class Contradictions(unittest.TestCase):
             if wanted is None:
                 recovery_controller.provider_scope(stripe, SCOPE, 111)
                 continue
-            with self.assertRaises(Refused) as no:
+            with self.assertRaises(ValueError) as no:
                 recovery_controller.provider_scope(stripe, SCOPE, 111)
             self.assertEqual(marked(no.exception), wanted)
 

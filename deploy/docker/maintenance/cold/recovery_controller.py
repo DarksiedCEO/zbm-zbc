@@ -7,7 +7,7 @@ import base64,hashlib,json,re,secrets,sys,time,select
 from owner_wire import MEMBERS,canonical,Refused,same,again as asked_again
 from under_way import SILENCE
 from coordinator import START
-from provider_recovery import ProviderInterval,Patient
+from provider_recovery import ProviderInterval,Patient,SHAPE,PAYMENT,belongs
 from contradiction import contradicts,marked
 
 def again(ask):return asked_again(ask,SILENCE)
@@ -15,9 +15,12 @@ def provider_scope(port,scope,now,seconds=SILENCE):
  port=Patient(port,seconds)
  # Provider-created Checkout lifetime is conservative; operator cutoff is ignored.
  kind,status,s=port._call('GET','/v1/checkout/sessions/'+scope['session'])
+ if (kind,status)==('http',404):raise Refused('the session of the request is not at Stripe')
  if kind!='ok' or status!=200 or type(s)is not dict:raise Refused('provider read refused')
- if s.get('object')!='checkout.session' or s.get('id')!=scope['session'] or s.get('client_reference_id')!=scope['invoice'] or s.get('payment_intent')!=scope['payment_intent'] or s.get('livemode')is not (scope.get('mode','TEST')=='LIVE'):raise contradicts(Refused('provider lifetime binding'))
- return ProviderInterval(port,**{k:scope[k] for k in ('account','invoice','client','session','payment_intent')},cutoff=s.get('created'),through=now,now=now,livemode=scope.get('mode','TEST')=='LIVE')
+ if s.get('object')!='checkout.session' or type(s.get('id'))is not str or type(s.get('created'))is not int:raise Refused(SHAPE)
+ belongs(s,scope['session'],scope['invoice'],scope['payment_intent'],scope.get('mode','TEST')=='LIVE')
+ if now-s['created']>29*86400:raise Refused('the payment is older than 29 days; a limit of this recovery')
+ return ProviderInterval(port,**{k:scope[k] for k in ('account','invoice','client','session','payment_intent')},cutoff=s['created'],through=now,now=now,livemode=scope.get('mode','TEST')=='LIVE')
 
 def bind(client,member,boot,profile):
  raw=canonical(profile);base={'member':member,'boot':boot,'action':'recovery-bind'}
@@ -50,46 +53,47 @@ def observation(co,member,key,sample):
   if len(chunk)!=12288:raise Refused('short read')
  raise Refused('closed read deadline')
 
+def real(exc,*fields):
+ """It is no slip of the pen: these fields name something that exists, and that belongs to this invoice."""
+ exc.real=fields;return exc
 def business_checks(invoice,acceptance,audit,reports,scope):
  legal=invoice.get('legal_ref',{})
  if invoice.get('client_id')!=scope['client']:raise Refused('the client of the request is not that of the invoice')
  if legal.get('acceptance_id')!=scope['acceptance']:raise Refused('the acceptance of the request is not that of the invoice')
- if acceptance.get('acceptance_id')!=scope['acceptance'] or legal.get('acceptance_id')!=scope['acceptance'] or any(legal.get(k)!=acceptance.get(k) for k in ('doc_id','version','doc_sha256')) or acceptance.get('evidence_sufficient')is not True or acceptance.get('basis_in_force')is not True:raise Refused('actual acceptance evidence')
+ if acceptance.get('acceptance_id')!=scope['acceptance']:raise Refused('the acceptance of the request is not in the restored store')
+ if acceptance.get('acceptance_id')!=scope['acceptance'] or legal.get('acceptance_id')!=scope['acceptance'] or any(legal.get(k)!=acceptance.get(k) for k in ('doc_id','version','doc_sha256')) or acceptance.get('evidence_sufficient')is not True or acceptance.get('basis_in_force')is not True:raise real(Refused('actual acceptance evidence'),'acceptance')
  if audit.get('invoice_id')!=scope['invoice']:raise Refused('the audit of the request is not that of the invoice')
  if audit.get('audit_id')!=scope['audit'] or audit.get('tenant_id')!=scope['tenant'] or audit.get('invoice_id')!=scope['invoice']:raise Refused('actual audit identity')
+ AUDIT=('tenant','audit')
  rows=reports.get('reports') if isinstance(reports,dict) else reports
- if not isinstance(rows,list) or len(rows)>1000:raise Refused('actual report inventory required')
+ if not isinstance(rows,list) or len(rows)>1000:raise real(Refused('actual report inventory required'),*AUDIT)
  disposition='COMPLETED_HASH_BOUND_REPORT'
  if audit.get('status')=='interrupted':
-  if rows or audit.get('report') is not None or audit.get('report_sha256') is not None or type(audit.get('completed_at'))is not str or not audit['completed_at'] or type(audit.get('interrupted_reason'))is not str or not audit['interrupted_reason']:raise Refused('terminal interrupted evidence')
+  if rows or audit.get('report') is not None or audit.get('report_sha256') is not None or type(audit.get('completed_at'))is not str or not audit['completed_at'] or type(audit.get('interrupted_reason'))is not str or not audit['interrupted_reason']:raise real(Refused('terminal interrupted evidence'),*AUDIT)
   disposition='TERMINAL_INTERRUPTED_NO_REEXECUTION'
  else:
-  if audit.get('status')!='completed' or not rows:raise Refused('audit incomplete or ambiguous')
+  if audit.get('status')!='completed' or not rows:raise real(Refused('audit incomplete or ambiguous'),*AUDIT)
   sha=audit.get('report_sha256')
-  if type(sha)is not str or not re.fullmatch('[0-9a-f]{64}',sha):raise Refused('audit digest')
+  if type(sha)is not str or not re.fullmatch('[0-9a-f]{64}',sha):raise real(Refused('audit digest'),*AUDIT)
   for row in rows:
-   if row.get('audit_id')!=scope['audit'] or row.get('tenant_id')!=scope['tenant'] or row.get('audit_report_sha256')!=sha or not re.fullmatch('[0-9a-f]{64}',str(row.get('document_sha256'))):raise Refused('report binding')
+   if row.get('audit_id')!=scope['audit'] or row.get('tenant_id')!=scope['tenant'] or row.get('audit_report_sha256')!=sha or not re.fullmatch('[0-9a-f]{64}',str(row.get('document_sha256'))):raise real(Refused('report binding'),*AUDIT)
  return {'audit_disposition':disposition,'acceptance_sha256':hashlib.sha256(canonical(acceptance)).hexdigest(),'audit_sha256':hashlib.sha256(canonical(audit)).hexdigest(),'reports_sha256':hashlib.sha256(canonical(reports)).hexdigest()}
 
-def business(co,scope,sample,invoice):
+def business(co,scope,sample,invoice,confirmed=None):
  evidence=[observation(co,m,key,sample) for m,key in (('legal','acceptance'),('seo','audit'),('seo','reports'))]
+ if confirmed:confirmed((*PAYMENT,*(('acceptance',) if invoice.get('legal_ref',{}).get('acceptance_id')==scope['acceptance'] else ()),*(('tenant','audit') if evidence[1].get('invoice_id')==scope['invoice'] else ())))
  try:return business_checks(invoice,*evidence,scope)
- except Refused as exc:raise contradicts(exc)
-def of_the_payment(ask):
- """Stripe has confirmed by itself that account, session, invoice and payment belong together: what contradicts now is no typing error in one of them."""
- try:return ask()
- except Exception as exc:
-  if marked(exc):exc.payment=True
-  raise
-def execute(value,*,restore,coordinator_factory,provider_factory,deliveries,clock=time.time,proved=None):
+ except Refused as exc:raise contradicts(exc,*((*PAYMENT,*exc.real) if getattr(exc,'real',()) else ())) # Stripe has said before that the payment of this invoice moved money (really_paid)
+def execute(value,*,restore,coordinator_factory,provider_factory,deliveries,clock=time.time,proved=None,confirmed=None):
  """proved: called once everything is proved and before the first of the five is opened. It is the line: until it has returned nothing was opened, and all of
- this may be done again from the start; after it an ordinary run is being opened."""
+ this may be done again from the start; after it an ordinary run is being opened. confirmed: called before the first comparison, with the fields of the request that are real:
+ whoever keeps a record writes them down, so that an end which nobody sees leaves no way round a contradiction."""
  fields={'schema','restore','coordination_token','stripe_key','scope'}
  if type(value)is not dict or set(value)!=fields or value['schema']!='fixed-application-recovery-v1':raise Refused('fixed recovery command')
  scope=value['scope'];sf={'account','invoice','client','session','payment_intent','acceptance','tenant','audit','mode'}
  if type(scope)is not dict or set(scope)!=sf or any(type(v)is not str or not re.fullmatch('[A-Za-z0-9_-]{1,128}',v) for v in scope.values()):raise Refused('fixed recovery scope')
  if not re.fullmatch('[0-9a-f]{64}',str(value['coordination_token'])):raise Refused('coordination credential')
- if scope['mode'] not in ('TEST','LIVE') or type(value['stripe_key'])is not str or not value['stripe_key'].startswith('sk_test_' if scope['mode']=='TEST' else 'sk_live_'):raise Refused('key/profile mode mismatch')
+ if scope['mode'] not in ('TEST','LIVE') or type(value['stripe_key'])is not str or not value['stripe_key'].startswith('sk_test_' if scope['mode']=='TEST' else 'sk_live_'):raise Refused('the mode of the request is not that of the Stripe key')
  data=restore(value['restore']);loc=data['selected_catalog'];run=loc['set_id']
  if data.get('state')!='DATA_RESTORED_CLOSED' or data.get('business_admission')!='NOT_OPENED':raise Refused('closed data result required')
  co=coordinator_factory(value['coordination_token'],value['restore'],run)
@@ -103,10 +107,10 @@ def execute(value,*,restore,coordinator_factory,provider_factory,deliveries,cloc
   for m in START:co.command(m,'start')
   for m in MEMBERS:co.command(m,'verify')
   co.about=None # what goes wrong now is of no single service
-  provider=provider_scope(provider_factory(value['stripe_key'],scope['mode']),scope,int(clock()));inventory=of_the_payment(provider.inventory)
+  provider=provider_scope(provider_factory(value['stripe_key'],scope['mode']),scope,int(clock()));provider.really_paid();inventory=provider.inventory()
   profile={k:scope[k] for k in ('account','invoice','client','acceptance','tenant','audit')};profile.update(set_id=run,inventory=inventory)
   for m in MEMBERS:bind(co.clients[m],m,co.doc['boots'][m],profile)
-  business(co,scope,1,observation(co,'finance','invoice',1)) # early, before anybody waits for Stripe: does the request fit? It is all compared once more at the end
+  business(co,scope,1,observation(co,'finance','invoice',1),confirmed) # early, before anybody waits for Stripe: does the request fit? It is all compared once more at the end
   from recovery_event import submit_signed
   seen=set()
   for raw,signature in deliveries(inventory):
@@ -117,7 +121,7 @@ def execute(value,*,restore,coordinator_factory,provider_factory,deliveries,cloc
   snapshot={'journal':observation(co,'finance','journal',0),'finance_log':observation(co,'finance','finance-log',0),'invoice':observation(co,'finance','invoice',0),'ledger_events':observation(co,'ledger','ledger',0)}
   if type(snapshot['ledger_events'])is not list or any(type(x)is not dict for x in snapshot['ledger_events']):raise Refused('native Ledger shape')
   snapshot['ledger_events']=[x for x in snapshot['ledger_events'] if x.get('kind')=='event']
-  proof=of_the_payment(lambda:provider.reconcile(inventory,snapshot))
+  proof=provider.reconcile(inventory,snapshot)
   app=business(co,scope,0,snapshot['invoice'])
   for m in MEMBERS:co.command(m,'verify')
   co.about=None

@@ -549,7 +549,7 @@ class ComplianceGuards(Base):
                   "deploy/gate5/compliance_commission.py"):
             self.assertIn(f, K.sitting_runner.IMAGE_SOURCE_FILES)
         self.assertIn("services/compliance-py/src", K.sitting_runner.IMAGE_SOURCE_DIRS)
-        self.assertEqual(len(sr.image_source_files()), 142)
+        self.assertEqual(len(sr.image_source_files()), 143)
 
 
 # ---------------------------------------------------------------- 4. IaC and docs

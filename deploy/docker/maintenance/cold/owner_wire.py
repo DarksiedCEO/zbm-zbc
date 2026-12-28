@@ -12,7 +12,7 @@ class NoAnswer(Refused):
  def __init__(self,cause):super().__init__(LOST);self.cause=str(cause)[:60]
 class Unheard(Refused):
  """The server: the order did not arrive whole. It says nothing against it."""
-TALK=1 # raise it by one whenever an order, a question or an answer between coordinator and services changes: every release deploys them one after the other
+TALK=2 # raise it by one whenever an order, a question or an answer between coordinator and services changes: every release deploys them one after the other
 DIFFERENT='programs of different versions'
 AWAY='the service does not reach the coordinator'
 def speaks(v):n=v.get('talk');return n if type(n)is int else 0

@@ -18,16 +18,23 @@ from coordinator_rearm import ask_all,before,begin,ended,finish,give_up,observer
 from condition import Condition,silent,working,unheard
 from scheduled_trigger import refusal
 from under_way import work
-from restore_again import EMPTY,UNPROVED
+from restore_again import EMPTY,UNPROVED,HOLDS,UNCLEAR
 HELPS={ # words that no command ends
- 'THIS_SERVICE_WAITS_FOR_A_RESTORE_ON_AN_EMPTY_VOLUME':'a recovery is needed, see the runbook. The role recover needs a new empty volume of its own too, beside those of the five. Then recover-trigger',
+ 'THIS_SERVICE_HOLDS_ITS_OWN_STORE_AND_IS_STARTED_IN_THE_WRONG_MODE':'set the variable BACKUP_RECOVERY_MODE of %(who)s to 0 in Railway and deploy it again. Its store is there. No recovery, and no other volume',
+ 'A_CONTROL_FILE_OF_THIS_VOLUME_IS_MISSING_OR_UNREADABLE':'contact the coordinator of this project first. Delete nothing on the volume of %(who)s, and give it no other one',
+ 'THIS_SERVICE_WAITS_FOR_A_RESTORE_ON_AN_EMPTY_VOLUME':'keep all old volumes, nothing is deleted. If the volume with the store is lost, a recovery is needed, see the runbook. The role recover needs a new empty volume of its own too',
  'THIS_RESTORED_STORE_IS_NOT_PROVED_THE_ROLE_RECOVER_AND_RECOVER_TRIGGER_COME_FIRST':'the recovery is not over. In the place of the coordinator the role recover on the volume that it had, then the same recover-trigger',
- 'ORIGINAL_STORE_MISSING_RESTORE_REQUIRED':'contact the coordinator of this project first. The store of %(who)s is not on its volume, the right volume or the full recovery brings it back',
+ 'ORIGINAL_STORE_MISSING_RESTORE_REQUIRED':'contact the coordinator of this project first. The store of %(who)s is not on its volume. Keep all volumes. The right volume or the full recovery brings it back',
  'MEMBER_SERVICE_TOKEN_MISSING':'set the missing service token of %(who)s in Railway, deploy %(who)s again, then repair reopen',
  'OWNER_CAPACITY_POLICY_MISMATCH':'give %(who)s the same BACKUP_CAPACITY_POLICY as the coordinator and deploy it again',
  'THE_DUE_IS_TOO_FAR_AHEAD':'contact the coordinator of this project first. BACKUP_FIRST_DUE_UTC_SECONDS of the observer or a clock is wrong',
  'THE_COORDINATOR_HAS_NO_ROOM_FOR_A_BACKUP_AND_ITS_WAY_BACK':'contact the coordinator of this project first. The volume of the coordinator is nearly full, and give no other command before',
  'THE_COORDINATOR_CANNOT_WRITE':'contact the coordinator of this project first. The volume of the coordinator is full or broken'}
+NOT_PROVED='THIS_RESTORED_STORE_IS_NOT_PROVED_THE_ROLE_RECOVER_AND_RECOVER_TRIGGER_COME_FIRST'
+EARLIER='keep all volumes. The recovery is over and the volume of %(who)s is older. Put back the one that it had then. If that is lost, contact the coordinator of this project'
+def over(root):
+ from recovery_service import over
+ return over(root)
 HEARD='wait, it goes on by itself. Look in Railway whether the service that is named runs. Restart or replace nothing else, and give no command'
 EVERY=5;HOUR=3600;MOST=3;PATIENCE=840 # shorter than the time after which the observer calls a waiting endless (WAY): one mail, about the service
 class SelfOpen:
@@ -107,8 +114,9 @@ class SelfOpen:
   elif reason.endswith('PROGRAMS_OF_DIFFERENT_VERSIONS'): # in the middle of a release, or after a half one
    talks={'coordinator':TALK,**{m:speaks(v) for m,v in self.states.items()}};ends=['deploy %s again, of the same commit as the others'%' and '.join(m for m,n in talks.items() if n<max(talks.values()))]
   elif reason.startswith('THE_LEDGER_IS_TOO_LARGE'):ends=['contact the coordinator of this project first, and deploy no service until then']
+  elif reason==NOT_PROVED and over(c.root):ends=[EARLIER%{'who':member or 'that service'}]
   elif reason in HELPS:ends=[HELPS[reason]%{'who':member or 'that service'}]
-  elif reason.endswith('_CONTACT_THE_COORDINATOR_OF_THIS_PROJECT_FIRST'):ends=['contact the coordinator of this project first. Then the newer volume of %s back, or all six of one moment, or the full recovery'%(member or 'that service')]
+  elif reason.endswith('_CONTACT_THE_COORDINATOR_OF_THIS_PROJECT_FIRST'):ends=['contact the coordinator of this project first. Keep all volumes. Then the newer volume of %s back, or all six of one moment, or the full recovery'%(member or 'that service')]
   elif kind in ('shut','blocked') and reason!='GOOD_LOCATOR_NOT_KNOWN':
    ends=['deploy %s again'%(member or 'that service').replace(',',' and ')] if reason.endswith('DEPLOY_IT_AGAIN_FIRST') or reason in ('OWNER_DOES_NOT_ANSWER','THE_SERVICE_IS_IN_DOUBT','ITS_TIMETABLE_DOES_NOT_ANSWER','ITS_SCHEDULED_WORK_IS_UNDER_WAY') or kind=='shut' and doubt else ['end the open ssh session of %s or deploy it again'%(member or 'that service')] if reason.startswith('ANOTHER_PROCESS_') else []
    ends+=([command(c.doc)] if to_end(c.doc) else [])+['repair reopen']
@@ -137,10 +145,10 @@ class SelfOpen:
    try:states[m]=c.clients[m].call('/status',{'member':m,'boot':'discover'})
    except Refused as exc:
     self.cause=cause(exc)
-    if str(exc)in (EMPTY,UNPROVED):empty[m]=str(exc) # its volume was replaced
-  c.restores=tuple(empty)
-  if empty:
-   self.about=','.join(empty);self.cause={};self.seen=None;return 'STAYS_SHUT_'+word(Refused(EMPTY if EMPTY in empty.values() else UNPROVED))
+    if str(exc)in (HOLDS,UNCLEAR,EMPTY,UNPROVED):empty[m]=str(exc) # what it has seen on its volume
+  c.restores={m:no for m,no in empty.items() if no in (EMPTY,UNPROVED)}
+  if empty: # first what ends without a recovery
+   no=next(x for x in (HOLDS,UNCLEAR,EMPTY,UNPROVED) if x in empty.values());self.about=','.join(m for m,x in empty.items() if x==no or no==EMPTY);self.cause={};self.seen=None;return 'STAYS_SHUT_'+word(Refused(no))
   if len(states)<len(MEMBERS):
    self.about=','.join(m for m in MEMBERS if m not in states);self.seen=None;self.missing=self.now() if self.missing is None else self.missing
    return 'STAYS_SHUT_OWNER_DOES_NOT_ANSWER' if self.now()-self.missing>PATIENCE else 'WAITS_FOR_AN_OWNER'

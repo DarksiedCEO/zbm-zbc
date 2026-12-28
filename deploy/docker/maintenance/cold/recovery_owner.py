@@ -10,7 +10,7 @@ from under_way import SILENCE
 CAP=4*1048576;ABSENT='the application does not know it'
 
 def install(o):
- old=o.dispatch;lock=threading.RLock();binding=None;profile=None;results={}
+ old=o.dispatch;lock=threading.RLock();binding=None;profile=None;results={};past=set() # past: readings whose place a newer one has taken
  def closed(started=True):
   if o.front.opened:raise Refused('public recovery must stay closed')
   if started:
@@ -84,7 +84,8 @@ def install(o):
    if path=='/submit':
     if set(body)!={'member','boot','action','key','sample'}:raise Refused('read schema')
     if identity in results:return {'state':results[identity]['state']}
-    for earlier in [i for i,v in results.items() if i[0]==key and v['state']!='PENDING']:results.pop(earlier) # one reading of a kind is kept: the last one
+    if identity in past:return {'state':'PAST'} # it came late, and begins nothing
+    for earlier in [i for i,v in results.items() if i[0]==key and v['state']!='PENDING']:results.pop(earlier);past.add(earlier) # one reading of a kind is kept: the last one
     if any(v['state']=='PENDING' for v in results.values()) or sum(len(v.get('raw',b'')) for v in results.values())+CAP>8*1048576:raise Refused('read capacity')
     results[identity]={'state':'PENDING'}
     def work():

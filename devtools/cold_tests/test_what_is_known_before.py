@@ -217,7 +217,7 @@ class ItsOwnTimetable(Sitting):
                 self.assertEqual(w.reopen(), condition.WORKING)
                 self.assertEqual((w.c.about, self.gates()), ("compliance", [True] * 5))
                 with self.assertRaisesRegex(Refused, condition.WORKING):
-                    w.c.clients["compliance"].call("/status", {"member": "compliance", "boot": o.boot, "inspect": "capacity", "talk": 1})
+                    w.c.clients["compliance"].call("/status", {"member": "compliance", "boot": o.boot, "inspect": "capacity", "talk": owner_wire.TALK})
                 o.scheduler_control.working = lambda limit: False
                 o.application.look()
                 self.assertEqual(w.reopen(), "OPENED")

@@ -63,11 +63,8 @@ class RestoreBoot:
   shut until a person gives reopen. The control file has last_recovery only with the permit of a coordinator that has reconciled everything."""
   with self.lock:
    if self.owner is not None:return
-   try:proved=type(decode(restore_again.read(self.root/'control'/restore_again.JOURNAL,524288)).get('last_recovery'))is dict and not restore_again.unfinished(self.root)
-   except (OSError,Refused,AttributeError):proved=False
-   if not proved or self.worker and self.worker.is_alive():
-    if (self.root/'control'/restore_again.INTENT).exists():raise Refused(restore_again.UNPROVED)
-    raise Refused(restore_again.EMPTY)
+   if self.worker and self.worker.is_alive():raise Refused(restore_again.UNPROVED)
+   restore_again.holds(self.root,self.member)
    self.begin()
  def end(self):
   """The application and the supervisor of the broken try. -> what proves that they have ended. Its store is thrown away: no clean stop is needed."""

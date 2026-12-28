@@ -50,14 +50,15 @@ JUDGED = {
     ("owner_rearm.py", "why", "word(exc)"): (), ("start_over.py", "why", "'START_OVER'"): (), ("left_in_order.py", "why", "'STOP'"): (), ("left_in_order.py", "why", "'LEFT_IN_ORDER'"): (),
     ("owner.py", "say", "'INTERRUPTED_WRITE_PUT_ASIDE'"): (), ("owner.py", "say", "self.why"): (), ("coordinator.py", "say", "reason"): (), ("supervisor_log.py", "say", "word(exc)"): (),
     ("admin_entrypoint.py", "say", "'ARMED'"): (), ("admin_entrypoint.py", "say", "'ALERTS_REFUSED_' + trouble if trouble else 'ALERTS_GO_ON'"): ("ALERTS_GO_ON",), ("telling.py", "say", "'ALERT'"): ("ALERT",),
-    ("self_open.py", "judge", "'STAYS_SHUT_' + word(Refused(EMPTY if EMPTY in empty.values() else UNPROVED))"): (),  # round 10: a volume was replaced, or holds a restore that nobody proved
+    ("self_open.py", "judge", "'STAYS_SHUT_' + word(Refused(no))"): (),  # round 11: what a service has seen on its volume: the wrong mode, unreadable, empty, or a restore that nobody proved
+    ("finance_reconcile.py", "say", "'FINANCE_WOULD_VOID'"): (), ("finance_reconcile.py", "say", "'FINANCE_HAS_VOIDED'"): (),
     ("coordinator.py", "tell", "'OPENED_BUT_NOT_YET_WRITTEN'"): (),  # round 9: open, and the file does not say so yet; during a backup the copy still goes on
     ("self_open.py", "tell", "reason"): (),  # NO_ANSWER_FOR_15_MINUTES_WHILE_<work>: all five are shut
     # The role recover and BACKUP_RECOVERY_MODE=1, in no sitting: their lines have keys that the runner refuses (test_a_recovery_is_no_sitting).
     ("recovery_service.py", "say", "v['word']"): (), ("recovery_owner_boot.py", "say", "'BROKEN_RESTORE_PUT_AWAY'"): (),
     **{("recovery_service.py", "why", x): () for x in (
-        "certain(self.root / WHY)", "self.why or {'word': 'THE_TRY_BROKE_OFF', 'member': None}", "{'word': word, 'member': member}", "{'word': why, 'member': member}", "self.why or {'word': '', 'member': None}",
-        "{'word': 'THE_VOLUME_OF_ANOTHER_COORDINATOR', 'member': None}", "None", "why['why'] if why and why.get('why') else {'word': 'THE_PROGRAM_ENDED_IN_THE_MIDDLE', 'member': None}")},
+        "t.get('why') or {'word': 'THE_PROGRAM_ENDED_IN_THE_MIDDLE', 'member': None}", "{'word': told(exc), 'member': getattr(exc, 'member', None) or getattr(co, 'about', None)}", "self.why or {'word': 'THE_TRY_BROKE_OFF', 'member': None}", "{'word': word, 'member': member}", "{'word': why, 'member': None}", "self.why or {'word': '', 'member': None}",
+        "{'word': OTHERS, 'member': None}", "None")},
     ("repair_cli.py", "why", "v['why'] or {'reason': 'it stays shut', 'member': None}"): ()}  # for the person's screen, no log
 ACTIONS = {"start", "verify", "publish", "close", "stop", "seal", "restart", "upload", "verify_remote", "cleanup", "retire"}  # what owner.dispatch takes: each is a word of its log
 
@@ -95,7 +96,10 @@ MORE = {"command"}
 STATE = {"phase", "open", "run", "member"}
 RECOVERY = {  # by programs that run in no sitting
     ("recovery_service.py", "say", "'coordinator'", "phase reason member open tries command"): {"phase", "member", "open", "tries", "command"},
-    ("recovery_owner_boot.py", "say", "'owner'", "member boot reason"): {"member", "boot"}}
+    ("recovery_owner_boot.py", "say", "'owner'", "member boot reason"): {"member", "boot"},
+    # round 11: Finance with FIN_RECONCILE_MODE, which no sitting sets. The runner does not know these keys: a close with such a line is refused
+    ("finance_reconcile.py", "say", "'owner'", "member boot reason approve events names"): {"member", "boot", "approve", "events", "names"},
+    ("finance_reconcile.py", "say", "'owner'", "member boot reason approve events record"): {"member", "boot", "approve", "events", "record"}}
 KEYS = {
     ("coordinator.py", "tell", "'OPENED_BUT_NOT_YET_WRITTEN'", "cause"): [STATE], ("coordinator.py", "say", "'coordinator'", "phase open run member reason **more"): [STATE], ("self_open.py", "tell", "says", "**self.cause if result != 'FINE' else {} **{'command': command(self.c.doc)} if to_end(self.c.doc) else {}"): [STATE, STATE | MORE],
     ("coordinator_rearm.py", "tell", "c.why_shut['reason'] if str(exc) == SILENCE else 'STAYS_SHUT_' + c.why_shut['reason']", "**cause(exc) **{'command': end_command(c.doc)} if str(exc) == FIRST else {}"): [STATE, STATE | MORE],
@@ -175,8 +179,8 @@ class RoundNine(act.Base):
         self.each(CONTROL, [
             ("not yet written", act.more_lines(ev, "coordinator", early), "COORDINATOR_NOT_OPEN"), ("written, and that word is the last", act.more_lines(ev, "coordinator", self.said("OPENED_BUT_NOT_YET_WRITTEN")), "COORDINATOR_NOT_OPEN"),
             ("OPENED before the file says so", act.more_lines(ev, "coordinator", early, self.said("OPENED", "PUBLISHING")), "COORDINATOR_NOT_OPEN"), ("silent", act.more_lines(ev, "coordinator", silent), "COORDINATOR_NOT_OPEN"),
-            *((w, act.more_lines(ev, "coordinator", self.said("STAYS_SHUT_" + w, opened=False, member="legal")), "COORDINATOR_NOT_OPEN") for w in fixed_words() if w.startswith(("THIS_RESTORED_STORE_", "THIS_SERVICE_WAITS_FOR_A_RESTORE")))])
-        self.assertEqual(len([w for w in fixed_words() if w.startswith(("THIS_RESTORED_STORE_", "THIS_SERVICE_WAITS_FOR_A_RESTORE"))]), 2)
+            *((w, act.more_lines(ev, "coordinator", self.said("STAYS_SHUT_" + w, opened=False, member="legal")), "COORDINATOR_NOT_OPEN") for w in fixed_words() if w.startswith(("THIS_RESTORED_STORE_", "THIS_SERVICE_WAITS_FOR_A_RESTORE", "THIS_SERVICE_HOLDS_ITS_OWN_STORE")))])
+        self.assertEqual(len([w for w in fixed_words() if w.startswith(("THIS_RESTORED_STORE_", "THIS_SERVICE_WAITS_FOR_A_RESTORE", "THIS_SERVICE_HOLDS_ITS_OWN_STORE"))]), 3)
         self.assertIsNone(self.close(CONTROL, act.more_lines(ev, "coordinator", silent, early, self.said("FOUND_OPEN"))))
 
     def test_a_recovery_is_no_sitting(self):

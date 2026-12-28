@@ -12,6 +12,7 @@ from backup_room import READY,CHECK
 from supervisor_log import say,word
 from child_log import ChildLog,prune
 from contradiction import contradicts,marked
+import finance_reconcile
 import gate3_restic as engine
 from restore_again import unproved,require_proved,UNPROVED
 PREFIX={'ledger':'LEDGER','finance':'FIN','legal':'LEGAL','compliance':'COMPLIANCE','seo':'SEO'}
@@ -65,6 +66,7 @@ class Owner:
   supplied=config['app_env'];prefix=PREFIX[self.member]
   if not isinstance(supplied,dict) or any(not isinstance(v,str) or len(v)>16384 or not(k.startswith(prefix+'_') or k.startswith('LEDGER_') or k in ('COLD_LEGAL_PORT','COLD_LEGAL_HOST','COLD_STRIPE_HOST')) for k,v in supplied.items()):raise Refused('child environment allowlist')
   self.env={'PATH':'/opt/venv/bin:/usr/local/bin:/usr/bin:/bin','PYTHONDONTWRITEBYTECODE':'1',**supplied}
+  self.reconcile=finance_reconcile.wanted(self.env)
   self.env[prefix+'_BIND_ADDR']='127.0.0.1';self.env[prefix+'_PORT']='27000'
   self.env[prefix+'_LOG_PATH' if self.member=='ledger' else prefix+'_DATA_DIR']=str(self.source/'ledger.jsonl') if self.member=='ledger' else str(self.source)
   self.runtime=Path('/run/cold');self.runtime.mkdir(mode=0o777,exist_ok=True);self.runtime.chmod(0o777)
@@ -125,6 +127,11 @@ class Owner:
   if not any(p.name!=LOCK[self.member] for p in self.source.iterdir()):
    raise Refused('existing application data required; restore first')
  def start(self,initial=False):
+  if self.member=='finance' and self.reconcile:
+   if initial:self.initialize()
+   finance_reconcile.settle(self) # what stands in the way of the ordinary start
+  return self.launch(initial)
+ def launch(self,initial,**more):
   if self.relay.boots is None:raise Refused("relay roster not bound")
   self.relay_mode="STARTUP"
   if self.child is not None:raise Refused('duplicate child')
@@ -135,7 +142,7 @@ class Owner:
   self.seq+=1;self.child_nonce=secrets.token_hex(16);self.epoch='owner-'+str(self.seq)
   self.log=ChildLog(self.root/('child-'+str(self.seq)+'.log'))
   cmd=['/usr/bin/setpriv','--reuid=10001','--regid=10001','--clear-groups','--no-new-privs','--bounding-set=-all','--inh-caps=-all','--ambient-caps=-all','--']+(['/opt/zbm-maintenance/bin/ledger-server'] if self.member=='ledger' else ['/opt/venv/bin/python','-B','/opt/zbm-maintenance/cold/native_entrypoint.py',self.member,self.epoch])
-  child_env=dict(self.env,ZBM_STARTUP_PROFILE='existing-store',COLD_INSTANCE=self.child_nonce);child_fd=None;parent_fd=None
+  child_env=dict(self.env,**more,ZBM_STARTUP_PROFILE='existing-store',COLD_INSTANCE=self.child_nonce);child_fd=None;parent_fd=None
   if self.member=='compliance' and self.env.get('COMPLIANCE_SCHEDULER_ENABLED','').strip()=='1':
    import socket
    from scheduler_channel import Parent

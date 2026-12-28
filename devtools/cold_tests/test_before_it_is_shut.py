@@ -529,7 +529,10 @@ class TheTrigger(told.TheSecondVoice):
         """The rehearsal found it: the image does not start its supervisors through owner.main."""
         import inspect
         import owner
-        self.assertIn("self.application.start()", inspect.getsource(owner.Owner.start))
+        self.assertIn("self.application.start()", inspect.getsource(owner.Owner.launch))
+        ways = [n for n, f in vars(owner.Owner).items() if inspect.isfunction(f) and "subprocess.Popen(cmd" in inspect.getsource(f)]
+        self.assertEqual(ways, ["launch"])  # no other way starts one, and the ordinary start goes through it
+        self.assertIn("return self.launch(initial)", inspect.getsource(owner.Owner.start))
         w = application_watch.Watch(NS(phase="CLOSED", child=None))
         w.start()
         first = w.thread

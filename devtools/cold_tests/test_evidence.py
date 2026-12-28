@@ -1,14 +1,18 @@
-"""R38-CF-1, 4. The proof of the money and of the business in a recovery: one sound set of evidence, and a table in which exactly ONE thing of it is spoiled. Each has to be
+"""R38-CF-1, 4. The proof of the money and of the business in a recovery: one sound set of evidence, written by the real applications (real_business.py), and a table in which exactly ONE thing of it is spoiled. Each has to be
 refused, and as a contradiction exactly if it is one. Everything goes through the real provider_scope, reconcile and business_checks. At the end two whole recoveries with
 these three and a Stripe that is asked over the wire."""
 import copy
 import hashlib
+import importlib.util
 import http.client
 import http.server
 import json
+import sys
+import tempfile
 import threading
 import time
 import unittest
+from pathlib import Path
 from types import SimpleNamespace as NS
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlencode, urlsplit
@@ -17,37 +21,29 @@ import _runtime_path  # noqa: F401
 import b2_adapter
 import member_restore
 import provider_recovery
+import real_business
 import recovery_controller
 import recovery_service
 import remote_restore
 import test_a_whole_role as whole
-import test_money_recovery
+import test_recovery_owner
 from contradiction import marked
 from owner_wire import MEMBERS, Refused, canonical
-from recovery_money import digest
+from recovery_money import digest, evidence_id
 
-SCOPE = {"account": "acct_test", "invoice": "inv_test", "client": "client_test", "session": "cs_test", "payment_intent": "pi_test", "mode": "TEST", "acceptance": "acc_test", "tenant": "ten_test", "audit": "aud_test"}
-LAST = 5  # the line of Finance's log with the event
+SOUND, SCOPE = real_business.evidence()  # R39, item 14: written by the real applications, not by hand
+AT = SOUND["event"]["created"]  # when the last event was
+NOW = AT + 11
 
 
-def sound(at=100):
-    """What Stripe answers, and what the applications hold. at: when the last event was."""
-    charge = {"id": "ch_test", "object": "charge", "payment_intent": "pi_test"}
-    legal = {"acceptance_id": "acc_test", "doc_id": "doc", "version": "1.0", "doc_sha256": "a" * 64}
-    books = test_money_recovery.fixture()
-    books["invoice"]["legal_ref"] = dict(legal)
-    return {
-        "account": {"id": "acct_test", "object": "account"},
-        "session": {"id": "cs_test", "object": "checkout.session", "created": at - 10, "livemode": False, "payment_intent": "pi_test", "client_reference_id": "inv_test", "currency": "usd", "amount_total": 150000, "payment_status": "paid"},
-        "payment": {"id": "pi_test", "object": "payment_intent", "livemode": False, "status": "succeeded", "currency": "usd", "amount_received": 150000, "metadata": {"invoice_id": "inv_test"},
-                    "latest_charge": {"livemode": False, "payment_intent": "pi_test", "currency": "usd", "amount": 150000, "amount_refunded": 50000, "balance_transaction": {"currency": "usd", "amount": 150000, "fee": 4380, "net": 145620}}},
-        "event": {"id": "evt_one", "object": "event", "type": "charge.refunded", "created": at, "livemode": False, "api_version": provider_recovery.VERSION, "data": {"object": charge}},
-        "page": {"object": "list", "url": "/v1/events", "has_more": False},
-        "books": books,
-        "acceptance": {**legal, "evidence_sufficient": True, "basis_in_force": True},
-        "audit": {"audit_id": "aud_test", "tenant_id": "ten_test", "invoice_id": "inv_test", "status": "completed", "report_sha256": "c" * 64},
-        "reports": [{"audit_id": "aud_test", "tenant_id": "ten_test", "audit_report_sha256": "c" * 64, "document_sha256": "d" * 64}],
-    }
+def sound(at=None):
+    """What Stripe answers, and what the applications hold. at: when the last event was, if it matters."""
+    e = copy.deepcopy(SOUND)
+    if at is not None:
+        e["session"]["created"] += at - AT
+        for event in e["events"]:
+            event["created"] += at - AT
+    return e
 
 
 def put(evidence, path, value):
@@ -79,7 +75,7 @@ def relog(books, change):
 
 def booked(**fields):
     """How Finance has recorded the event."""
-    return lambda e: relog(e["books"], lambda rows: rows[LAST - 1]["data"]["ops"][0][1]["rec"].update(fields))
+    return lambda e: relog(e["books"], lambda rows: next(v for k, v in rows[-1]["data"]["ops"] if k == "put" and v["coll"] == "stripe_events")["rec"].update(fields))
 
 
 class Stripe:
@@ -93,18 +89,18 @@ class Stripe:
             return "ok", 200, self.e["account"]
         if path == "/v1/events":
             high = int(dict(query)["created[lte]"])
-            return "ok", 200, {**self.e["page"], "data": [e for e in [self.e["event"]] if type(e["created"]) is not int or e["created"] <= high]}
+            return "ok", 200, {**self.e["page"], "data": [e for e in self.e["events"] if type(e["created"]) is not int or e["created"] <= high]}
         if path.startswith("/v1/checkout/sessions/"):
             self.asked += 1
             return "ok", 200, {**self.e["session"], **(self.later if self.asked > 1 else {})}
-        return "ok", 200, self.e["payment"]
+        return "ok", 200, self.e["payout" if path.startswith("/v1/payouts/") else "payment"]
 
 
 def judge(e, later=None):
     """The three, as execute asks them."""
     stripe = Stripe(e)
     stripe.later = later or {}
-    v = recovery_controller.provider_scope(stripe, SCOPE, 111, 0)
+    v = recovery_controller.provider_scope(stripe, SCOPE, NOW, 0)
     v.reconcile(v.inventory(), e["books"])
     try:
         recovery_controller.business_checks(e["books"]["invoice"], e["acceptance"], e["audit"], e["reports"], SCOPE)
@@ -121,6 +117,16 @@ def twice(e):
     e["books"]["ledger_events"].append(dict(e["books"]["ledger_events"][0]))
 
 
+def of_the_journal(e, change):
+    """change: a posting of the journal in the Ledger -> what stands there instead, or None."""
+    mine = {x["ledger_event_id"] for x in e["books"]["journal"]["entries"]}
+    e["books"]["ledger_events"] = [x for x in ((change(x) if x["event_id"] in mine else x) for x in e["books"]["ledger_events"]) if x]
+
+
+def fee(**fields):
+    return lambda e: e["payment"]["latest_charge"]["balance_transaction"].update({k: v(e["payment"]["latest_charge"]["balance_transaction"]) for k, v in fields.items()})
+
+
 def other_type(e):
     e["event"]["type"] = "charge.dispute.created"
     booked(type="charge.dispute.created")(e)
@@ -131,27 +137,27 @@ B = C + "balance_transaction."
 YES, NO = True, False
 # (what, how, a contradiction?)
 TABLE = [
-    ("another account", ("account.id", "acct_other"), YES), ("no account", ("account.object", "x"), YES),
-    ("the events are of live money", ("event.livemode", True), YES), ("an event of another version", ("event.api_version", "2020-01-01"), YES), ("a type that nobody asked for", other_type, YES), ("no event", ("event.object", "x"), YES),
+    ("another account", ("account.id", "acct_other"), YES), ("no account", ("account.object", "x"), NO), ("an account without a name", ("account.id", None), NO), ("an empty answer for the account", ("account", {}), NO),
+    ("the events are of live money", ("event.livemode", True), YES), ("an event of another version", ("event.api_version", "2020-01-01"), YES), ("a type that nobody asked for", other_type, YES), ("no event", ("event.object", "x"), NO),
     ("an event of another payment", ("event.data.object.payment_intent", "pi_other"), YES), ("an event without a name", ("event.id", None), NO), ("an event before the session", ("event.created", 1), NO), ("an event without a time", ("event.created", "100"), NO),
     ("no list of events", ("page.object", "x"), NO), ("a list of something else", ("page.url", "/v1/x"), NO), ("no word whether there are more", ("page.has_more", None), NO),
     ("an event that Finance ignored", booked(status="ignored_unknown"), NO), ("Finance booked another object", booked(object_id="ch_other"), NO), ("Finance booked another type", booked(type="charge.succeeded"), NO), ("Finance has it under another name", booked(event_id="evt_two"), NO), ("Finance has no word on it", booked(status=None), NO),
     # the first look at the session
-    ("another session", ("session.id", "cs_other"), YES), ("no session", ("session.object", "x"), YES), ("the session of another invoice", ("session.client_reference_id", "inv_other"), YES), ("the session of another payment", ("session.payment_intent", "pi_other"), YES), ("a session of live money", ("session.livemode", True), YES),
-    ("the session is not paid", ("session.payment_status", "unpaid"), YES), ("the session is in euro", ("session.currency", "eur"), YES), ("the session is over another amount", ("session.amount_total", 149999), YES),
+    ("another session", ("session.id", "cs_other"), YES), ("no session", ("session.object", "x"), NO), ("an empty answer for the session", ("session", {}), NO), ("a session without a time", ("session.created", None), NO), ("the session of another invoice", ("session.client_reference_id", "inv_other"), YES), ("the session of another payment", ("session.payment_intent", "pi_other"), YES), ("a session of live money", ("session.livemode", True), YES),
+    ("the session is not paid", ("session.payment_status", "unpaid"), NO), ("the session is in euro", ("session.currency", "eur"), YES), ("the session is over another amount", ("session.amount_total", 149999), YES),
     # and when the money is compared
-    *(("later " + what, {field: value}, YES) for what, field, value in (("another session", "id", "cs_other"), ("no session", "object", "x"), ("of another invoice", "client_reference_id", "inv_other"), ("of another payment", "payment_intent", "pi_other"), ("of live money", "livemode", True))),
-    ("another payment", ("payment.id", "pi_other"), YES), ("no payment", ("payment.object", "x"), YES), ("a payment of live money", ("payment.livemode", True), YES), ("the payment did not succeed", ("payment.status", "requires_capture"), YES), ("the payment is in euro", ("payment.currency", "eur"), YES),
+    *(("later " + what, {field: value}, field != "object") for what, field, value in (("another session", "id", "cs_other"), ("no session", "object", "x"), ("of another invoice", "client_reference_id", "inv_other"), ("of another payment", "payment_intent", "pi_other"), ("of live money", "livemode", True))),
+    ("another payment", ("payment.id", "pi_other"), YES), ("no payment", ("payment.object", "x"), NO), ("an empty answer for the payment", ("payment", {}), NO), ("the payment is disputed", (C + "disputed", True), NO), ("a payment of live money", ("payment.livemode", True), YES), ("the payment did not succeed", ("payment.status", "requires_capture"), NO), ("the payment is in euro", ("payment.currency", "eur"), YES),
     ("another amount was received", ("payment.amount_received", 149999), YES), ("the payment of another invoice", ("payment.metadata.invoice_id", "inv_other"), YES),
-    ("no charge", ("payment.latest_charge", "ch_test"), YES), ("a charge of live money", (C + "livemode", True), YES), ("the charge of another payment", (C + "payment_intent", "pi_other"), YES), ("the charge is in euro", (C + "currency", "eur"), YES), ("the charge is over another amount", (C + "amount", 149999), YES),
+    ("no charge", ("payment.latest_charge", "ch_test"), NO), ("a charge of live money", (C + "livemode", True), YES), ("the charge of another payment", (C + "payment_intent", "pi_other"), YES), ("the charge is in euro", (C + "currency", "eur"), YES), ("the charge is over another amount", (C + "amount", 149999), YES),
     ("more was given back than paid", (C + "amount_refunded", 150001), YES), ("less was given back than booked", (C + "amount_refunded", 25000), YES), ("more was given back than booked", (C + "amount_refunded", 60000), YES), ("no number for what was given back", (C + "amount_refunded", None), YES),
     ("the fee is not known yet", (C + "balance_transaction", None), NO), ("no fee", (C + "balance_transaction", "txn"), YES), ("the fee is in euro", (B + "currency", "eur"), YES), ("the fee is of another amount", (B + "amount", 149999), YES), ("no number for the fee", (B + "fee", None), YES),
-    ("another fee", (lambda e: e["payment"]["latest_charge"]["balance_transaction"].update(fee=4381, net=145619)), YES), ("the rest does not fit the fee", (B + "net", 145619), YES), ("a fee as high as the amount", (lambda e: e["payment"]["latest_charge"]["balance_transaction"].update(fee=150000, net=0)), YES),
+    ("another fee", fee(fee=lambda t: t["fee"] + 1, net=lambda t: t["net"] - 1), YES), ("the rest does not fit the fee", fee(net=lambda t: t["net"] - 1), YES), ("a fee as high as the amount", fee(fee=lambda t: t["amount"], net=lambda t: 0), YES),
     ("the books are only a part", ("books.journal.next_cursor", "x"), NO), ("the books have something more", ("books.x", 1), NO),
     ("another invoice", ("books.invoice.invoice_id", "inv_other"), YES), ("the invoice of another client", ("books.invoice.client_id", "client_other"), YES), ("an invoice in euro", ("books.invoice.currency", "EUR"), YES), ("an invoice over nothing", ("books.invoice.total", "0.00"), YES),
-    ("Compliance holds the invoice", ("books.invoice.held_compliance", {"at": "x"}), YES), ("the invoice says another refund", ("books.invoice.refunded", "0.00"), YES), ("the invoice is not paid", ("books.invoice.status", "issued"), YES),
+    ("Compliance holds the invoice", ("books.invoice.held_compliance", {"at": "x"}), YES), ("the invoice says another refund", ("books.invoice.refunded", "0.00"), YES), ("the invoice says no refund", lambda e: e["books"]["invoice"].pop("refunded"), YES), ("the invoice says nothing about the refund", ("books.invoice.refunded", None), YES), ("the invoice is not paid", ("books.invoice.status", "issued"), YES),
     ("a posting that the journal does not know", posting, YES), ("one name twice in the Ledger", twice, YES), ("the last refund is not in the journal", ("books.journal.entries", lambda x: x[:-1]), YES), ("no payment in the journal", ("books.journal.entries", lambda x: x[:1]), YES),
-    ("a posting is not in the Ledger", ("books.ledger_events", lambda x: x[2:]), YES), ("another content in the Ledger", ("books.ledger_events.0.payload_sha256", "f" * 64), YES),
+    ("a posting is not in the Ledger", lambda e: of_the_journal(e, lambda x: None), YES), ("another content in the Ledger", lambda e: of_the_journal(e, lambda x: {**x, "payload_sha256": "f" * 64}), YES),
     # acceptance, audit and reports
     ("another acceptance", ("acceptance.acceptance_id", "x"), YES), ("the invoice names another acceptance", ("books.invoice.legal_ref.acceptance_id", "x"), YES), ("the acceptance of another document", ("acceptance.doc_id", "x"), YES), ("of another version", ("acceptance.version", "2.0"), YES), ("of another text", ("acceptance.doc_sha256", "f" * 64), YES),
     ("the evidence is not enough", ("acceptance.evidence_sufficient", False), YES), ("no word about the evidence", ("acceptance.evidence_sufficient", None), YES), ("its basis is not in force", ("acceptance.basis_in_force", False), YES), ("another audit", ("audit.audit_id", "x"), YES), ("the audit of another tenant", ("audit.tenant_id", "x"), YES), ("the audit of another invoice", ("audit.invoice_id", "x"), YES),
@@ -164,7 +170,7 @@ BROKE_OFF = [("a report nevertheless", {}, None), ("with a digest", {"report_sha
 
 class OneThingSpoiled(unittest.TestCase):
     def setUp(self):
-        self.enterContext(patch.object(provider_recovery, "time", NS(sleep=lambda s: None, time=lambda: 111, monotonic=lambda: 0)))
+        self.enterContext(patch.object(provider_recovery, "time", NS(sleep=lambda s: None, time=lambda: NOW, monotonic=lambda: 0)))
 
     def spoiled(self, how):
         e, later = sound(), None
@@ -190,7 +196,7 @@ class OneThingSpoiled(unittest.TestCase):
 
     def test_an_audit_that_broke_off(self):
         e = sound()
-        e["audit"].update(ENDED)
+        e["audit"].update(ENDED, report=None)
         judge({**e, "reports": []})
         for what, more, reports in BROKE_OFF:
             with self.subTest(what), self.assertRaises(Refused):
@@ -201,17 +207,30 @@ class TheFirstLook(unittest.TestCase):
     """Before a service is asked for anything: the session alone, and the list of the events alone."""
 
     def test_the_session(self):
-        recovery_controller.provider_scope(Stripe(sound()), SCOPE, 111, 0)
-        for field, value in (("id", "cs_other"), ("object", "x"), ("client_reference_id", "inv_other"), ("payment_intent", "pi_other"), ("livemode", True)):
+        recovery_controller.provider_scope(Stripe(sound()), SCOPE, NOW, 0)
+        for field, value in (("id", "cs_other"), ("client_reference_id", "inv_other"), ("payment_intent", "pi_other"), ("livemode", True)):
             e = sound()
             put(e, "session." + field, value)
-            with self.subTest(field), self.assertRaisesRegex(Refused, "lifetime binding") as no:
-                recovery_controller.provider_scope(Stripe(e), SCOPE, 111, 0)
+            with self.subTest(field), self.assertRaisesRegex(ValueError, "of the request") as no:
+                recovery_controller.provider_scope(Stripe(e), SCOPE, NOW, 0)
             self.assertTrue(marked(no.exception))
         for answer in (("http", 404, None), ("ok", 201, sound()["session"]), ("http", 200, sound()["session"]), ("ok", 200, [])):
-            with self.subTest(answer[:2]), self.assertRaisesRegex(Refused, "read refused") as no:
-                recovery_controller.provider_scope(NS(_call=lambda *a, answer=answer, **k: answer), SCOPE, 111, 0)
+            with self.subTest(answer[:2]), self.assertRaisesRegex(Refused, "read refused|is not at Stripe") as no:
+                recovery_controller.provider_scope(NS(_call=lambda *a, answer=answer, **k: answer), SCOPE, NOW, 0)
             self.assertFalse(marked(no.exception))
+
+    def test_another_page_that_took_no_money(self):
+        """It was completed and never paid: no money, so nothing to compare. A paid one is another payment."""
+        for status, fits in (("unpaid", True), ("paid", False)):
+            e = sound()
+            e["events"].insert(0, {**e["event"], "id": "evt_page", "type": "checkout.session.completed", "data": {"object": {"id": "cs_another", "object": "checkout.session", "payment_status": status}}})
+            v = recovery_controller.provider_scope(Stripe(e), SCOPE, NOW, 0)
+            with self.subTest(status):
+                if fits:
+                    self.assertNotIn("evt_page", v.inventory()["events"])
+                else:
+                    with self.assertRaisesRegex(ValueError, "there is another payment"):
+                        v.inventory()
 
     def test_the_list_of_the_events(self):
         def events(*rows, more=False):
@@ -220,12 +239,190 @@ class TheFirstLook(unittest.TestCase):
             pages = [[{**e["event"], "id": i, "created": t} for i, t in rows]]
             call = Stripe(e)._call
             port = NS(_call=lambda method, path, query=None: ("ok", 200, {**e["page"], "data": pages[0], "has_more": more}) if path == "/v1/events" else call(method, path, query))
-            return recovery_controller.provider_scope(port, SCOPE, 111, 0).inventory()["events"]
-        self.assertEqual(list(events(("evt_a", 101), ("evt_b", 100))), ["evt_a", "evt_b"])
-        for what, rows, more, word in (("a name twice", [("evt_a", 100)] * 2, False, "identity/order"), ("not in their order", [("evt_a", 100), ("evt_b", 101)], False, "identity/order"), ("after the end", [("evt_a", 112)], False, "identity/order"), ("a strange name", [("evt_a/b", 100)], False, "identity/order"),
-                                      ("too many", [("evt_%d" % n, 100) for n in range(101)], False, "page shape"), ("more, and none is there", [], True, "empty continuation")):
+            return recovery_controller.provider_scope(port, SCOPE, NOW, 0).inventory()["events"]
+        self.assertEqual(list(events(("evt_a", AT + 1), ("evt_b", AT))), ["evt_a", "evt_b"])
+        for what, rows, more, word in (("a name twice", [("evt_a", AT)] * 2, False, "identity/order"), ("not in their order", [("evt_a", AT), ("evt_b", AT + 1)], False, "identity/order"), ("after the end", [("evt_a", NOW + 1)], False, "identity/order"), ("a strange name", [("evt_a/b", AT)], False, "identity/order"),
+                                      ("too many", [("evt_%d" % n, AT) for n in range(101)], False, "page shape"), ("more, and none is there", [], True, "empty continuation")):
             with self.subTest(what), self.assertRaisesRegex(provider_recovery.Refused, word):
                 events(*rows, more=more)
+
+
+class WhatFinanceSays(unittest.TestCase):
+    """Two rules of the recovery are Finance's own: compared with its code here, since the program of the recovery does not import it."""
+
+    def finance(self, name):
+        src = Path(__file__).resolve().parents[2] / "services/finance-py/src"
+        path = src / name
+        spec = importlib.util.spec_from_file_location("finance_" + path.stem, path)
+        module = importlib.util.module_from_spec(spec)
+        with patch.object(sys, "path", [str(src), *sys.path]):
+            old = sys.modules.pop("ledger", None)
+            spec.loader.exec_module(module)
+            sys.modules.pop("ledger", None)
+            if old is not None:
+                sys.modules["ledger"] = old
+        return module
+
+    def test_every_type_that_a_webhook_is_subscribed_for(self):
+        """R39-BLA-2. A new one in Finance's list, or one that is gone, ends here until somebody has said what the recovery does about it."""
+        self.assertEqual(set(provider_recovery.HEARD), set(self.finance("stripe_webhooks.py").WEBHOOK_EVENTS))
+        self.assertEqual(provider_recovery.TYPES, {"checkout.session.completed", "payment_intent.succeeded", "charge.refunded", "refund.failed", "payout.paid", "payout.failed"})
+
+    def test_the_name_of_an_evidence(self):
+        theirs = self.finance("intelligences/i10_evidence_audit.py").evidence_id
+        for rk in ("fin-je-" + "a" * 40, "fin-je", "x", "fin-JE-1", "fin-abcdefghijklm-1"):
+            self.assertEqual(evidence_id(rk, "journal_entry_posted", "b" * 64), theirs(rk, "journal_entry_posted", "b" * 64))
+
+    def test_what_was_only_attempted(self):
+        """R39-BLA-3. No money is only what Finance itself takes for an earlier attempt: the name of a posting that it has committed, from before the line that committed it."""
+        def judged(rk=None, before=True, named=False):
+            e = sound()
+            rows = [json.loads(x) for x in e["books"]["finance_log"].splitlines()]
+            done, seq = next((n, row["seq"]) for row in rows for n in row["data"].get("evidence", []) if n["event_type"] == "journal_entry_posted")
+            eid = evidence_id(rk or done["rk"], "journal_entry_posted", "7" * 64)
+            events = e["books"]["ledger_events"]
+            at = next(n for n, x in enumerate(events) if x["event_id"].startswith("fin-log-") and x["event_id"].split("-")[3] == str(seq))
+            events.insert(at if before else at + 1, {"event_id": eid, "department": "finance", "event_type": "journal_entry_posted", "subject_id": "entry", "payload_sha256": "7" * 64})
+            if named:  # a line of the log says that it was done, and the journal does not know it
+                relog(e["books"], lambda rows: rows[-1]["data"].setdefault("evidence", []).append({"event_id": eid, "event_type": "journal_entry_posted", "rk": done["rk"], "payload_sha256": "7" * 64}))
+            judge(e)
+        with patch.object(provider_recovery, "time", NS(sleep=lambda s: None, time=lambda: NOW, monotonic=lambda: 0)):
+            judged()
+            for how in ({"rk": "fin-je-" + "0" * 40}, {"before": False}, {"named": True}):
+                with self.subTest(how), self.assertRaisesRegex(ValueError, "unmatched_ledger_posting") as no:
+                    judged(**how)
+                self.assertTrue(marked(no.exception))
+
+
+class WhatIsRead(unittest.TestCase):
+    """R39-CF-1. The second look compares what the checks read, and only that."""
+
+    def look(self, evidence, between=lambda e: None):
+        e = evidence
+        with patch.object(provider_recovery, "time", NS(sleep=lambda s: between(e), time=lambda: e["event"]["created"] + 11, monotonic=lambda: 0)):
+            v = recovery_controller.provider_scope(Stripe(e), self.scope, e["event"]["created"] + 11, 0)
+            return v.reconcile(v.inventory(), e["books"])
+
+    def test_a_field_that_is_new_in_every_answer(self):
+        real, self.scope, turn = Stripe._call, SCOPE, iter(range(10 ** 6))
+
+        def moving(stripe, method, path, query=None):
+            kind, status, value = real(stripe, method, path, query)
+            value = {**value, "x": next(turn)}
+            if path.startswith("/v1/payment_intents/"):
+                charge = value["latest_charge"]
+                value.update(latest_charge={**charge, "receipt_url": str(next(turn)), "balance_transaction": {**charge["balance_transaction"], "x": next(turn)}}, metadata={**value["metadata"], "x": next(turn)})
+            return kind, status, value
+        with patch.object(Stripe, "_call", moving):
+            self.look(sound())
+            e = sound()
+            put(e, C + "amount_refunded", 60000)
+            with self.assertRaisesRegex(ValueError, "refund_total") as no:
+                self.look(e)
+            self.assertTrue(marked(no.exception))
+            e, self.scope = real_business.evidence(payout=50000)
+            e["payout"]["amount"] = 49999
+            with self.assertRaisesRegex(ValueError, "posting_amount_or_account") as no:
+                self.look(e)
+            self.assertTrue(marked(no.exception))
+
+    def test_every_field_that_a_check_reads_is_kept(self):
+        """The answers note who asks them for what: exactly the list, no field too few and none too many."""
+        asked = set()
+
+        class Noted(dict):
+            def __init__(self, value, way=""):
+                super().__init__({k: Noted(v, way + k + ".") if type(v) is dict else v for k, v in value.items()})
+                self.way = way
+
+            def get(self, k, other=None):
+                asked.add(self.way + k)
+                return super().get(k, other)
+
+            def __getitem__(self, k):
+                asked.add(self.way + k)
+                return super().__getitem__(k)
+
+        def names(fields, way):
+            return {x for k, more in fields.items() for x in ({way + k} | (names(more, way + k + ".") if more else set()))}
+        e, self.scope = real_business.evidence(payout=50000)
+        real = provider_recovery.only
+        plain = provider_recovery.json.dumps
+        for path, fields in provider_recovery.READ.items():
+            asked.clear()
+
+            def noted(value, wanted, fields=fields):
+                out = real(value, wanted)
+                return Noted(out) if wanted is fields else out
+
+            def dumps(value, **k):  # the digest reads everything; that is no check
+                before = set(asked)
+                text = plain(value, **k)
+                asked.clear()
+                asked.update(before)
+                return text
+            with self.subTest(path), patch.object(provider_recovery, "only", noted), patch.object(provider_recovery.json, "dumps", dumps), patch.object(provider_recovery, "type", lambda v: dict if isinstance(v, dict) else type(v), create=True):
+                self.look(copy.deepcopy(e))
+                self.assertEqual(asked, names(fields, ""))
+
+
+class NoRefund(unittest.TestCase):
+    def test_absent_and_only_absent(self):
+        """R39-BLA-1. Finance writes the field with the first refund. Without one it is not there, or 0.00 after one that failed; everything else is no form of Finance."""
+        e, scope = real_business.evidence(refunds=())
+        self.assertNotIn("refunded", e["books"]["invoice"])
+        now = e["event"]["created"] + 11
+        with patch.object(provider_recovery, "time", NS(sleep=lambda s: None, time=lambda: now, monotonic=lambda: 0)):
+            for value, fits in (("absent", True), ("0.00", True), (None, False), ("", False), ("0", False), (0, False), ("0.01", False)):
+                books = copy.deepcopy(e["books"])
+                if value != "absent":
+                    books["invoice"]["refunded"] = value
+                v = recovery_controller.provider_scope(Stripe(e), scope, now, 0)
+                with self.subTest(value):
+                    if fits:
+                        v.reconcile(v.inventory(), books)
+                        continue
+                    with self.assertRaisesRegex(ValueError, "invoice readback") as no:
+                        v.reconcile(v.inventory(), books)
+                    self.assertTrue(marked(no.exception))
+
+
+class Payouts(unittest.TestCase):
+    """Books of the real Finance with one payout (real_business.evidence), and one word of Stripe about it changed."""
+
+    def test_each_payout_is_compared(self):
+        paid = real_business.evidence(payout=50000)
+        came_back = real_business.evidence(payout=50000, fails=True)
+        for (e, scope), what, change, word in (
+            (paid, "as it is", {}, None), (came_back, "it came back", {}, None), (paid, "another amount", {"amount": 49999}, "posting_amount_or_account"), (paid, "Stripe says that it failed", {"status": "failed"}, "payout_total"),
+            (paid, "it is still on its way", {"status": "in_transit"}, "payout_total"), (came_back, "Stripe says that it was paid", {"status": "paid"}, "payout_total"), (paid, "in euro", {"currency": "eur"}, "payout binding"), (paid, "over nothing", {"amount": 0}, "payout_flow"), (paid, "no payout", {"object": "x"}, "that is none"),
+        ):
+            with self.subTest(what), patch.object(provider_recovery, "time", NS(sleep=lambda s: None, time=lambda e=e: e["event"]["created"] + 11, monotonic=lambda: 0)):
+                stripe = Stripe({**e, "payout": {**e["payout"], **change}})
+                v = recovery_controller.provider_scope(stripe, scope, e["event"]["created"] + 11, 0)
+                if word is None:
+                    self.assertEqual(v.reconcile(v.inventory(), e["books"])["state"], "RECONCILED_CLOSED")
+                    continue
+                with self.assertRaisesRegex(ValueError, word) as no:
+                    v.reconcile(v.inventory(), e["books"])
+                self.assertEqual(marked(no.exception), word != "that is none")
+
+
+class Readings(unittest.TestCase):
+    def test_a_late_order_for_an_earlier_reading(self):
+        """R39-SPL-2. It came a second time, and long after: the newer reading stays."""
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "fin_log.jsonl").write_bytes(b"x")
+            o, c = test_recovery_owner.Tests().make(d)
+            recovery_controller.bind(c, "finance", "b", test_recovery_owner.Tests().profile())
+            co = NS(clients={"finance": c}, doc={"boots": {"finance": "b"}})
+            order = {"member": "finance", "boot": "b", "action": "recovery-read", "key": "finance-log"}
+            self.assertEqual(recovery_controller.observation(co, "finance", "finance-log", 1), b"x")
+            Path(d, "fin_log.jsonl").write_bytes(b"xy")
+            self.assertEqual(recovery_controller.observation(co, "finance", "finance-log", 0), b"xy")
+            self.assertEqual(c.call("/submit", {**order, "sample": 1}), {"state": "PAST"})
+            v = c.call("/status", {**order, "sample": 0, "offset": 0})
+            self.assertEqual((v["state"], v["bytes"]), ("DONE", 2))
 
 
 class TheOtherMarks(unittest.TestCase):
@@ -301,6 +498,7 @@ class AWholeRecovery(whole.TheRecovery):
         catalog["members"]["finance"]["manifest_sha256"] = b2_adapter.digest(manifests["finance"])
         locator.update(catalog_sha256=b2_adapter.digest(catalog), members_sha256=b2_adapter.digest(catalog["members"]))
         order = {"kind": "recover", "selection": {**whole.ORDER["selection"], "locator": locator}, "scope": SCOPE}
+        self.before = files["finance"]["fin_log.jsonl"].count(b'"coll":"stripe_events"')
         for name, value in (("FILES", files), ("MANIFESTS", manifests), ("CATALOG", catalog), ("LOCATOR", locator), ("ORDER", order), ("EVENT", event)):
             self.enterContext(patch.object(whole, name, value))
         self.stripe_server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Http)
@@ -332,6 +530,10 @@ class AWholeRecovery(whole.TheRecovery):
         finally:
             c.close()
 
+    def booked(self):
+        """What came in during the recovery."""
+        return super().booked() - self.before
+
     def books(self, events, eid):
         self.events.append(eid)
         with (events.o.source / "fin_log.jsonl").open("ab") as f:
@@ -341,7 +543,7 @@ class AWholeRecovery(whole.TheRecovery):
     def test_sound_evidence_opens(self):
         s = self.role()
         self.goes_well(s, 1)
-        self.assertEqual(self.events, ["evt_one"])
+        self.assertEqual(self.events, [self.e["event"]["id"]])
 
     def test_one_thing_spoiled_stays_shut(self):
         for how, word in ((lambda e: put(e, "payment.latest_charge.amount_refunded", 60000), "REFUND_TOTAL"), (lambda e: put(e, "acceptance.evidence_sufficient", False), "ACTUAL_ACCEPTANCE_EVIDENCE")):

@@ -13,14 +13,13 @@ from leftover import publish,mark,marked,settled,sweep
 from last_good import keep,find
 from contradiction import contradicts
 from restore_again import EMPTY
-EMPTY_WORD=word(Refused(EMPTY))
 START=('ledger','legal','compliance','finance','seo');STOP=('seo','finance','compliance','legal','ledger')
-NO_RECOVERY='no recovery can begin here. The role recover needs a new empty volume of its own too, beside those of the five. See the runbook, recovery'
+NO_RECOVERY='no recovery can begin here. Keep all volumes there are. The role recover needs a new empty volume of its own too, beside those of the five. See the runbook, recovery'
 def ordinary(c):
  """The answer to recover-trigger: nothing is restored from here. A coordinator, also the one of a recovery that is over, never takes another recovery on its volume."""
- return {'state':'NO_RECOVERY_HERE','request_sha256':None,'why':{'word':EMPTY_WORD if c.restores else 'THIS_IS_AN_ORDINARY_COORDINATOR','member':','.join(c.restores) or None},'tries':0,'command':NO_RECOVERY}
+ return {'state':'NO_RECOVERY_HERE','request_sha256':None,'why':{'word':word(Refused(EMPTY if EMPTY in c.restores.values() else next(iter(c.restores.values())))) if c.restores else 'THIS_IS_AN_ORDINARY_COORDINATOR','member':','.join(c.restores) or None},'tries':0,'command':NO_RECOVERY}
 class Coordinator:
- silences=Silences(time.monotonic);restores=() # the services that wait for a restore (self_open)
+ silences=Silences(time.monotonic);restores={} # the services that wait for a restore, and what each has seen on its volume (self_open)
  recovers=None # which copy: only the role recover sets it, for one try and until the line
  shut_until=None;unheard=None # the end of all silences while all are shut; since when no order of this step was answered
  def __init__(self,root,token,password,*,recover=False,transport_credentials=None,run_id=None,serve_control=True):
