@@ -167,7 +167,8 @@ class Business:
 
     def delivers(self):
         for c in self.clients:
-            c.audit = self.ask("seo", "audit", c.tenant, c.client, c.invoice)
+            self.ask("seo", "knows", c.tenant, c.client)
+            c.audit = self.ask("seo", "audit", c.tenant, c.invoice)
             self.ask("seo", "report", c.tenant, c.audit)
 
 

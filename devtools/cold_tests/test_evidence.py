@@ -20,6 +20,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 import _runtime_path  # noqa: F401
 import b2_adapter
 import member_restore
+import packaged_restore
 import provider_recovery
 import real_business
 import recovery_controller
@@ -161,7 +162,7 @@ TABLE = [
     # acceptance, audit and reports
     ("another acceptance", ("acceptance.acceptance_id", "x"), YES), ("the invoice names another acceptance", ("books.invoice.legal_ref.acceptance_id", "x"), YES), ("the acceptance of another document", ("acceptance.doc_id", "x"), YES), ("of another version", ("acceptance.version", "2.0"), YES), ("of another text", ("acceptance.doc_sha256", "f" * 64), YES),
     ("the evidence is not enough", ("acceptance.evidence_sufficient", False), YES), ("no word about the evidence", ("acceptance.evidence_sufficient", None), YES), ("its basis is not in force", ("acceptance.basis_in_force", False), YES), ("another audit", ("audit.audit_id", "x"), YES), ("the audit of another tenant", ("audit.tenant_id", "x"), YES), ("the audit of another invoice", ("audit.invoice_id", "x"), YES),
-    ("the audit still runs", ("audit.status", "running"), YES), ("an audit without a report", ("reports", []), YES), ("no list of reports", ("reports", None), YES), ("too many reports", ("reports", lambda x: x * 1001), YES), ("an audit without a digest", ("audit.report_sha256", None), YES), ("a digest that is none, on both sides", lambda e: (e["audit"].update(report_sha256="c"), e["reports"][0].update(audit_report_sha256="c")), YES),
+    ("the audit still runs", ("audit.status", "running"), YES), ("no list of reports", ("reports", None), YES), ("too many reports", ("reports", lambda x: x * 1001), YES), ("an audit without a digest", ("audit.report_sha256", None), YES), ("a digest that is none, on both sides", lambda e: (e["audit"].update(report_sha256="c"), e["reports"][0].update(audit_report_sha256="c")), YES),
     ("the report of another audit", ("reports.0.audit_id", "x"), YES), ("the report of another tenant", ("reports.0.tenant_id", "x"), YES), ("another report than the audit's", ("reports.0.audit_report_sha256", "e" * 64), YES), ("a report without a document", ("reports.0.document_sha256", None), YES),
 ]
 ENDED = {"status": "interrupted", "report_sha256": None, "completed_at": "2026-11-03T00:00:00Z", "interrupted_reason": "RUN_FAILED"}  # an audit that broke off has a table of its own
@@ -193,6 +194,39 @@ class OneThingSpoiled(unittest.TestCase):
                 with self.assertRaises((Refused, ValueError)) as no:
                     judge(*self.spoiled(how))
                 self.assertEqual(marked(no.exception), contradiction, no.exception)
+
+    def test_every_state_of_an_audit(self):
+        """R12, 1 and 2. What SEO shows after a start is sound by its name; the same state with something in it that SEO never writes is not."""
+        none = {"report": None, "report_sha256": None, "completed_at": None}
+        listed = {"tenants": [{"tenant_id": SCOPE["tenant"], "finance_client_id": SCOPE["client"]}, {"tenant_id": "zbm", "finance_client_id": None}], "audits": [{"audit_id": "seo-aud-other", "tenant_id": "zbm", "invoice_id": None, "status": "completed"}]}
+
+        def says(scope=SCOPE, reports=(), audit=None, **fields):
+            e = sound()
+            return recovery_controller.business_checks(e["books"]["invoice"], e["acceptance"], audit or {**e["audit"], **fields}, list(reports), scope)["audit_disposition"]
+        rows = sound()["reports"]
+        self.assertEqual(says(reports=rows), "COMPLETED_HASH_BOUND_REPORT")
+        self.assertEqual(says(), "COMPLETED_NO_REPORT_RENDERED_YET")
+        self.assertEqual(says(**none, status="running_elsewhere_or_interrupted"), "STOPPED_IN_THE_MIDDLE_NO_REEXECUTION")
+        for fields, reports in (({**none, "status": "running"}, ()), ({**none, "status": "x"}, ()), ({**none, "status": "running_elsewhere_or_interrupted"}, rows), ({**none, "status": "running_elsewhere_or_interrupted", "completed_at": "x"}, ()),
+                                ({**none, "status": "running_elsewhere_or_interrupted", "interrupted_reason": "x"}, ()), ({"status": "running_elsewhere_or_interrupted", "completed_at": None}, ()), ({"completed_at": None}, ()), ({"interrupted_reason": "x"}, ())):
+            with self.subTest(fields), self.assertRaises(Refused) as no:
+                says(reports=reports, **fields)
+            self.assertEqual(no.exception.real, ("tenant", "audit"))
+        nobody, unknown = {**SCOPE, "audit": None}, {**SCOPE, "audit": None, "tenant": None}
+        self.assertEqual(says(nobody, audit=listed), "NO_AUDIT_YET")
+        self.assertEqual(says(unknown, audit={**listed, "tenants": listed["tenants"][1:]}), "NO_AUDIT_YET")
+        for scope, store, name in ((nobody, {**listed, "audits": [{"audit_id": "a1", "tenant_id": "zbm", "invoice_id": SCOPE["invoice"], "status": "interrupted"}]}, "audit a1 of tenant zbm"), (unknown, listed, "tenant " + SCOPE["tenant"]),
+                                   ({**nobody, "tenant": "zbm"}, listed, "tenant " + SCOPE["tenant"]), (nobody, {**listed, "tenants": listed["tenants"][1:]}, "no tenant of this client")):
+            with self.subTest(name), self.assertRaises(Refused) as no:
+                says(scope, audit=store)
+            self.assertEqual((no.exception.names, getattr(no.exception, "real", None)), ([name], None))
+        with self.assertRaisesRegex(Refused, "audit inventory"):
+            says(nobody, audit={"tenants": []})
+
+    def test_the_form_of_a_request_without_an_audit(self):
+        for change, fits in (({}, True), ({"audit": None}, True), ({"audit": None, "tenant": None}, True), ({"tenant": None}, False), ({"audit": ""}, False), ({"audit": False}, False), ({"acceptance": None}, False), ({"client": None, "audit": None}, False), ({"mode": "x"}, False), ({"x": "y"}, False)):
+            with self.subTest(change):
+                self.assertEqual(packaged_restore.scope_fits({**SCOPE, **change}), fits)
 
     def test_an_audit_that_broke_off(self):
         e = sound()
@@ -364,6 +398,30 @@ class WhatIsRead(unittest.TestCase):
             with self.subTest(path), patch.object(provider_recovery, "only", noted), patch.object(provider_recovery.json, "dumps", dumps), patch.object(provider_recovery, "type", lambda v: dict if isinstance(v, dict) else type(v), create=True):
                 self.look(copy.deepcopy(e))
                 self.assertEqual(asked, names(fields, ""))
+
+
+class AHold(unittest.TestCase):
+    def test_it_is_about_this_payment(self):
+        """R12, 3. The last word of Finance's log and the invoice say the same, and yet it is no hold of this payment."""
+        books = SOUND["books"]
+        payment = next(e for e in books["journal"]["entries"] if e["memo_code"] == "F13")
+        hold = {"kind": "refused", "receipt_id": payment["source"]["id"], "payment_entry_id": payment["entry_id"], "amount": "1200.00"}
+        e = sound()  # Finance's own log knows nothing of it
+        e["books"]["invoice"]["held_compliance"] = hold
+        with patch.object(provider_recovery, "time", NS(sleep=lambda s: None, time=lambda: NOW, monotonic=lambda: 0)), self.assertRaisesRegex(ValueError, "invoice hold"):
+            judge(e)
+        for change, fits in (({}, True), ({"kind": "unverified"}, True), ({"kind": "x"}, False), ({"receipt_id": "x"}, False), ({"payment_entry_id": "x"}, False), ({"amount": "1.00"}, False)):
+            e = sound()
+            held = {**hold, **change}
+            e["books"]["invoice"]["held_compliance"] = held
+            relog(e["books"], lambda rows, held=held: [v["rec"].update(held_compliance=held) for row in rows for k, v in row["data"].get("ops", []) if k == "put" and v["coll"] == "invoices"])
+            with self.subTest(change), patch.object(provider_recovery, "time", NS(sleep=lambda s: None, time=lambda: NOW, monotonic=lambda: 0)):
+                if fits:
+                    judge(e)
+                    continue
+                with self.assertRaisesRegex(ValueError, "invoice hold") as no:
+                    judge(e)
+                self.assertTrue(marked(no.exception))
 
 
 class NoRefund(unittest.TestCase):

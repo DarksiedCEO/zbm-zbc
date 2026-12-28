@@ -49,6 +49,7 @@ def belongs(s,session,invoice,pi,live):
  if s['id']!=session:raise contradicts(Refused('the session of the request is not at Stripe'))
  if s.get('livemode')is not live:raise contradicts(Refused('the mode of the request is not that of its session'))
  if s.get('client_reference_id')!=invoice:raise contradicts(Refused('the invoice and the session of the request do not belong together'))
+ if s.get('payment_status')=='unpaid':raise Refused('the checkout of the request was not paid at Stripe') # it has no payment yet that anybody could name
  if s.get('payment_intent')!=pi:raise contradicts(Refused('the payment_intent of the request is not that of its session'))
 class ProviderInterval:
  def __init__(self,port,*,account,invoice,client,session,payment_intent,cutoff,through,now,livemode=False):
@@ -158,6 +159,14 @@ class ProviderInterval:
   time.sleep(PAUSE);again,_=differs()
   if again!=found:raise Refused('provider answers changed')
   raise result
+ def own_hold(self,held,log,payment,money):
+  """Compliance did not allow the client, or did not answer, when this money came: Finance books it and holds it (svc_stripe._open_compliance_hold). The last word of its log about this
+  invoice is this very hold, and it is about this payment. Nothing here releases it."""
+  last=None
+  for line in log.splitlines():
+   for kind,value in json.loads(line)['data'].get('ops',[]):
+    if kind=='put' and (value.get('coll'),value.get('id'))==('invoices',self.invoice):last=value['rec']
+  return type(held)is dict and last is not None and last.get('held_compliance')==held and held.get('kind')in ('refused','unverified') and (held.get('receipt_id'),held.get('payment_entry_id'),held.get('amount'))==(payment['source']['id'],payment['entry_id'],f"{money['amount_cents']//100}.{money['amount_cents']%100:02d}")
  def compare(self,inventory,snapshot):
   if inventory!=self.inventory():raise Refused('provider inventory changed')
   if type(snapshot)is not dict or set(snapshot)!={'journal','ledger_events','finance_log','invoice'} or snapshot['journal'].get('next_cursor') is not None:raise Refused('complete closed evidence required')
@@ -170,8 +179,10 @@ class ProviderInterval:
   if len(payments)!=1:raise contradicts(Refused('single payment scope'))
   try:proof=check(entries,snapshot['ledger_events'],finance_log=snapshot['finance_log'],invoice_id=self.invoice,client_id=self.client,receipt_id=payments[0]['source']['id'],payment_intent=self.pi,payouts=payouts,**money)
   except MoneyRefused as exc:raise contradicts(exc)
+  held=snapshot['invoice'].get('held_compliance') # Finance re-opens a held invoice only when Andre releases it, also after a full refund
+  if snapshot['invoice'].get('held')is not None or 'held_compliance'in snapshot['invoice'] and not self.own_hold(held,snapshot['finance_log'],payments[0],money):raise contradicts(Refused('invoice hold'))
   inv=snapshot['invoice'] # refunded: Finance writes it with the first refund, and not before
-  if inv.get('invoice_id')!=self.invoice or inv.get('client_id')!=self.client or inv.get('held_compliance') is not None or inv.get('status')!=('issued' if money['refund_cents']==money['amount_cents'] else 'paid') or inv.get('refunded','0.00')!=f"{money['refund_cents']//100}.{money['refund_cents']%100:02d}":raise contradicts(Refused('invoice readback'))
+  if inv.get('invoice_id')!=self.invoice or inv.get('client_id')!=self.client or inv.get('status')!=('issued' if money['refund_cents']==money['amount_cents'] and held is None else 'paid') or inv.get('refunded','0.00')!=f"{money['refund_cents']//100}.{money['refund_cents']%100:02d}":raise contradicts(Refused('invoice readback'))
   return {'state':'RECONCILED_CLOSED','mode':'LIVE' if self.live else 'TEST','provider_inventory':inventory,'money':proof,'business_admission':'NOT_OPENED'}
  def wait(self,read_closed_snapshot,*,seconds=60):
   if type(seconds)is not int or not 1<=seconds<=180:raise Refused('wait bound')

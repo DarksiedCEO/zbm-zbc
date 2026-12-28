@@ -17,11 +17,20 @@ def install(o):
    if o.phase!='VERIFIED_CLOSED' or o.child is None or o.child.poll()is not None:raise Refused('verified current child required')
   elif o.phase!='CLOSED' or o.child is not None:raise Refused('fresh stopped owner required')
  def native(key):
-  p=profile;prefix={'ledger':'LEDGER','finance':'FIN','legal':'LEGAL','compliance':'COMPLIANCE','seo':'SEO'}[o.member]
+  p=profile
   if key=='finance-log' and o.member=='finance':return read(o.source/'fin_log.jsonl',CAP)
-  routes={'ledger':{'ledger':'/ledger/entries'},'finance':{'journal':'/fin/v1/journal/zbm/entries','invoice':'/fin/v1/invoices/'+p['invoice']},'legal':{'acceptance':'/legal/v1/acceptances/'+p['acceptance']},'seo':{'audit':'/seo/v1/tenants/'+p['tenant']+'/audits/'+p['audit'],'reports':'/seo/v1/tenants/'+p['tenant']+'/audits/'+p['audit']+'/client-reports'},'compliance':{}}
+  if key=='audits' and o.member=='seo': # every audit that this store knows, of whatever tenant: a request without an audit is confirmed by nobody else
+   tenants=json.loads(ask('/seo/v1/tenants'));out={'tenants':[{k:t[k] for k in ('tenant_id','finance_client_id')} for t in tenants],'audits':[]}
+   if any(not re.fullmatch('[A-Za-z0-9_-]{1,128}',str(t['tenant_id'])) for t in tenants):raise Refused('fixed recovery read')
+   for t in tenants:out['audits']+=[{k:a[k] for k in ('audit_id','tenant_id','invoice_id','status')} for a in json.loads(ask('/seo/v1/tenants/'+t['tenant_id']+'/audits'))]
+   return canonical(out)
+  audit='/seo/v1/tenants/'+str(p['tenant'])+'/audits/'+str(p['audit'])
+  routes={'ledger':{'ledger':'/ledger/entries'},'finance':{'journal':'/fin/v1/journal/zbm/entries','invoice':'/fin/v1/invoices/'+p['invoice']},'legal':{'acceptance':'/legal/v1/acceptances/'+p['acceptance']},'seo':{'audit':audit,'reports':audit+'/client-reports'} if p['audit'] else {},'compliance':{}}
   path=routes[o.member].get(key)
   if path is None:raise Refused('fixed recovery read')
+  return ask(path)
+ def ask(path):
+  prefix={'ledger':'LEDGER','finance':'FIN','legal':'LEGAL','compliance':'COMPLIANCE','seo':'SEO'}[o.member]
   headers={'Authorization':'Bearer '+o.env[prefix+'_SERVICE_TOKEN'],'X-Andre-Approval-Token':o.env.get(prefix+'_ANDRE_APPROVAL_TOKEN','')}
   if o.member in ('finance','seo'):headers['X-'+prefix+'-Caller-Token']=json.loads(o.env[prefix+'_CALLER_TOKENS'])['onboarding' if o.member=='finance' else 'dashboard']
   c=http.client.HTTPConnection('127.0.0.1',27000,timeout=20);timer=None
@@ -71,7 +80,7 @@ def install(o):
     if phase!='commit' or set(body)!={'member','boot','action','phase'} or len(binding['raw'])!=binding['bytes'] or hashlib.sha256(binding['raw']).hexdigest()!=binding['sha256']:raise Refused('binding digest')
     p=json.loads(binding['raw']);fields={'set_id','account','invoice','client','acceptance','tenant','audit','inventory'}
     if type(p)is not dict or set(p)!=fields or not re.fullmatch('cold-[0-9a-f]{32}',str(p['set_id'])):raise Refused('fixed profile')
-    if any(type(p[k])is not str or not re.fullmatch('[A-Za-z0-9_-]{1,128}',p[k]) for k in fields-{'inventory'}):raise Refused('fixed profile identities')
+    if any((type(p[k])is not str or not re.fullmatch('[A-Za-z0-9_-]{1,128}',p[k])) and not (k in ('tenant','audit') and p[k]is None and p['audit']is None) for k in fields-{'inventory'}):raise Refused('fixed profile identities')
     if o.member=='finance' and ((o.env.get('FIN_STRIPE_LIVE','0')=='1') != (p['inventory'].get('mode')=='LIVE')):raise Refused('native configured Stripe mode')
     if o.member=='finance':
      from recovery_event import RecoveryEvents
@@ -80,7 +89,7 @@ def install(o):
     return {'state':'BOUND'}
    if profile is None:raise Refused('unbound recovery')
    key=body.get('key');sample=body.get('sample');identity=(key,sample)
-   if type(key)is not str or key not in ('ledger','journal','invoice','finance-log','acceptance','audit','reports') or type(sample)is not int or not 0<=sample<=2:raise Refused('fixed observation')
+   if type(key)is not str or key not in ('ledger','journal','invoice','finance-log','acceptance','audit','reports','audits') or type(sample)is not int or not 0<=sample<=2:raise Refused('fixed observation')
    if path=='/submit':
     if set(body)!={'member','boot','action','key','sample'}:raise Refused('read schema')
     if identity in results:return {'state':results[identity]['state']}

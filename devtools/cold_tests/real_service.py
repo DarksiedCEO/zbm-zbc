@@ -191,6 +191,11 @@ class Compliance(Application):
         self.clock = self.t.FixedClock(self.t.NOW)  # its rules have a last day of validity: it lives on the day of its own tests
         return self.t.Harness(data_dir=PLACE["data"], clock=self.clock, ledger=self.ledger)
 
+    def refuses(self, client):
+        """The client does business from another country than it said: a hold on it, so its activation is no longer allowed."""
+        self.h.rule(client, "zbc_brand", self.t.brand_facts(network_country_signal="CA"))
+        return self.h.get(f"/compliance/v1/clients/{client}/activation", caller="finance_31").json()
+
     def activation(self, clients):
         self.h.approve_seed()
         self.h.run_controls()
@@ -257,13 +262,28 @@ class Seo(Application):
         p.compliance = compliance_client.ComplianceClient(url("compliance"), t["compliance"]["service"], t["compliance"]["callers"]["seo_02"])
         return self.t.Harness(Path(PLACE["outside"]), data_dir=PLACE["data"], ledger=self.ledger, clock=self.clock, ports=p, SEO_INVOICE_VERIFICATION=None)
 
-    def audit(self, tenant, client, invoice):
+    def knows(self, tenant, client):
         h, rid = self.h, self.t.rid
         domain = self.sites.pop(0)  # each client has its own
         h.tenant(tenant, domains=(domain,))
         h.ok(h.post(f"/tenants/{tenant}/finance-client", {"request_id": rid(), "finance_client_id": client}, andre=True))
-        a = h.ok(h.post(f"/tenants/{tenant}/audits", {"request_id": rid(), "domain": domain, "scheme": "http", "paths": ["/", "/about"], "invoice_id": invoice}, andre=True), 201)
-        return a["audit_id"]
+
+    def audit(self, tenant, invoice):
+        h = self.h
+        return h.ok(h.post(f"/tenants/{tenant}/audits", {"request_id": self.t.rid(), "domain": h.svc.tenants[tenant]["domains"][0], "scheme": "http", "paths": ["/", "/about"], "invoice_id": invoice}, andre=True), 201)["audit_id"]
+
+    def audit_runs(self, tenant, invoice):
+        """The site of the client does not answer: the audit is still at work when its process ends."""
+        for way in list(self.site.routes):
+            self.site.routes[way] = lambda h: time.sleep(600)
+        threading.Thread(target=self.audit, args=(tenant, invoice), daemon=True).start()
+        while not self.h.svc.running_audits:
+            time.sleep(.01)
+        return next(iter(self.h.svc.running_audits))
+
+    def next_job(self):
+        """Its own timetable, after a start: an audit that nobody runs any more is recorded as interrupted."""
+        return self.h.ok(self.h.post("/jobs/interrupted-audits/run", {"request_id": self.t.rid()}, caller="scheduler"))
 
     def report(self, tenant, audit):
         h = self.h
@@ -424,7 +444,7 @@ def main():
         out.flush()
     with contextlib.suppress(Exception):
         it.close() if NAME == "ledger" else it.h.svc.close()
-    return 0
+    os._exit(0)  # also if something still works, as a process that is told to end
 
 
 if __name__ == "__main__":

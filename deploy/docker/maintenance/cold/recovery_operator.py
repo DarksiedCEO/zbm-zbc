@@ -1,7 +1,7 @@
 """One bounded nonsecret recovery trigger; the persistent service owns ingress."""
 import hashlib,re,time
 from owner_wire import Refused,canonical,decode,lost,again
-from packaged_restore import selection
+from packaged_restore import selection,scope_fits
 from under_way import RECOVERY as WHOLE,SILENCE
 
 def request_from_text(raw):
@@ -9,8 +9,7 @@ def request_from_text(raw):
  request=decode(raw.encode())
  if type(request)is not dict or set(request)!={'kind','selection','scope'} or request['kind']!='recover':raise Refused('fixed recovery selection')
  selection(request['selection'])
- scope=request['scope'];fields={'account','invoice','client','session','payment_intent','acceptance','tenant','audit','mode'}
- if type(scope)is not dict or set(scope)!=fields or any(type(v)is not str or not re.fullmatch('[A-Za-z0-9_-]{1,128}',v) for v in scope.values()) or scope['mode']not in ('TEST','LIVE'):raise Refused('fixed recovery scope')
+ if not scope_fits(request['scope']):raise Refused('fixed recovery scope')
  return request
 
 def wait_result(client,request,*,clock=time.monotonic,sleep=time.sleep):

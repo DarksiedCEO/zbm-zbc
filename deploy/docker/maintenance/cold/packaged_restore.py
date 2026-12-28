@@ -18,6 +18,11 @@ def read(stream):
   return v
  return json.loads(raw,object_pairs_hook=pairs,parse_constant=lambda _:(_ for _ in ()).throw(b.Refused('nonfinite')))
 
+FIELDS=('account','invoice','client','session','payment_intent','acceptance','tenant','audit','mode')
+def scope_fits(v):
+ """The nine fields of a request. A client who has paid and has no audit yet: audit null; and tenant null too if SEO does not know the client yet. The restored store has to say the same."""
+ named=lambda x:type(x)is str and re.fullmatch('[A-Za-z0-9_-]{1,128}',x)is not None
+ return type(v)is dict and set(v)==set(FIELDS) and v['mode']in ('TEST','LIVE') and all(named(x) or k in ('tenant','audit') and x is None and v['audit']is None for k,x in v.items())
 def selection(value):
  if type(value)is not dict or set(value)!={'locator','cutoff_utc'}:raise b.Refused('exact selection required')
  loc=value['locator'];keys={'schema','set_id','repository','snapshot','catalog_sha256','members_sha256','seals_sha256'}

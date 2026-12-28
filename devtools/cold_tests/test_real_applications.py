@@ -114,7 +114,8 @@ class Books(whole.TheRecovery):
                 r.ask("ledger", "goes_away", None)
                 r.ask("finance", "every_day")  # its daily look writes a line in between: the same posting gets a new name when Stripe comes again
             self.heard += [[r.deliver(e) for e in paid["events"]] for _ in range(2 if twice else 1)]
-            c.audit = r.ask("seo", "audit", c.tenant, c.client, c.invoice)
+            r.ask("seo", "knows", c.tenant, c.client)
+            c.audit = r.ask("seo", "audit", c.tenant, c.invoice)
             r.ask("seo", "report", c.tenant, c.audit)
         r.ask("finance", "every_day")
         return r
@@ -278,6 +279,144 @@ class TheWalk(Books):
                 self.assertEqual((s.state, s.why["word"], self.restored), ("WAIT", word + "_A_LIMIT_OF_THIS_RECOVERY", []))
                 self.assertIn("contact the coordinator of this project", s.status()["command"])
 
+    def test_every_step_of_a_client(self):
+        """R12, 5. A backup after each step of the ordinary way, all volumes lost, and the recovery: OPEN, or the declared limit, and never LOCKED."""
+        def nobody_paid(r, c):
+            c.payment, c.tenant, c.audit = "pi_none", None, None
+
+        def paid(r, c):
+            r.pays()
+            c.known, c.tenant, c.audit = c.tenant, None, None
+
+        def known(r, c):
+            c.tenant = c.known
+            r.ask("seo", "knows", c.tenant, c.client)
+
+        def runs(r, c):
+            c.audit = r.ask("seo", "audit_runs", c.tenant, c.invoice)
+
+        def ended(r, c):
+            """The next start of SEO, and its job."""
+            self.assertEqual(r.ask("seo", "next_job")["interrupted"], 1)
+
+        def done(r, c):
+            c.audit = r.ask("seo", "audit", c.tenant, c.invoice)  # the invoice of the broken one is given back
+
+        def rendered(r, c):
+            r.ask("seo", "report", c.tenant, c.audit)
+
+        def refund(r, c):
+            self.happens("refunds", 40000)
+
+        def payout(r, c):
+            self.happens("pays_out", 50000)
+
+        def second(r, c):
+            r.ask("finance", "invoice", c.client, c.contract)
+        done_so_far = []
+        for step, says in ((nobody_paid, None), (paid, "NO_AUDIT_YET"), (known, "NO_AUDIT_YET"), (runs, "STOPPED_IN_THE_MIDDLE_NO_REEXECUTION"), (ended, "TERMINAL_INTERRUPTED_NO_REEXECUTION"), (done, "COMPLETED_NO_REPORT_RENDERED_YET"), (rendered, "COMPLETED_HASH_BOUND_REPORT"),
+                           (refund, "COMPLETED_HASH_BOUND_REPORT"), (payout, "COMPLETED_HASH_BOUND_REPORT"), (second, "THERE_IS_ANOTHER_INVOICE_A_LIMIT_OF_THIS_RECOVERY")):
+            if step is paid:
+                done_so_far.clear()
+            done_so_far.append(step)
+            with self.subTest(step.__name__):
+                self.doCleanups()
+                self.setUp()
+                r = self.w.real = real_business.Business(self.base / "real")
+                self.w.env, self.w.noes = {}, []
+                self.addCleanup(r.end)
+                r.everybody()
+                r.begin()
+                for before in done_so_far:
+                    before(r, r.clients[0])
+                    if before is runs and step is not runs:
+                        r.end("seo", clean=True)
+                        r.start("seo")
+                self.backup()
+                self.disaster()
+                s = self.recovers()
+                if step in (nobody_paid, second):
+                    self.assertEqual((s.state, s.why["word"], len(self.restored)), ("WAIT", says or recovery_service.UNPAID, 0 if step is nobody_paid else 5))
+                    self.assertIn("contact the coordinator of this project", s.status()["command"])
+                    continue
+                self.assertEqual((s.state, s.why, self.w.noes), ("OPEN", None, []))
+                proof = json.loads((self.base / "recover/recovery-bootstrap.json").read_bytes())
+                self.assertIn(says, str(proof))
+                self.same_books()
+                if step is runs:  # and the client gets what was paid for
+                    ended(r, r.clients[0])
+                    done(r, r.clients[0])
+                self.a_day(s.co)
+
+    def test_a_request_that_forgets_the_audit(self):
+        """R12, 1. The store knows one: a slip of the pen, the answer names it, and the right request opens."""
+        self.lives({})
+        s, r = self.role(), self.w.real
+        scope, c = r.scope(), r.clients[0]
+        for change, name in (({"audit": None}, "audit %s of tenant %s" % (c.audit, c.tenant)), ({"audit": None, "tenant": None}, "audit %s of tenant %s" % (c.audit, c.tenant))):
+            with self.subTest(change):
+                self.client.call("/submit", {**whole.ORDER, "scope": {**scope, **change}})
+                self.soon(lambda: not s.worker.is_alive(), 200)
+                self.assertEqual((s.state, s.why["word"], s.why["names"], s.fixed), ("LOCKED", "THE_RESTORED_STORE_HAS_AN_AUDIT_OF_THIS_INVOICE", [name], {}))
+                self.assertIn(name, s.status()["command"])
+        self.order()
+        self.soon(lambda: not s.worker.is_alive(), 200)
+        self.opens(s)
+
+    def test_a_held_invoice(self):
+        """R12, 3. Compliance refuses the client when the money comes, or does not answer: Finance books and holds it. The recovery opens with the hold as it was, and touches nothing of it."""
+        for how, when, refund in (("refused", "before", 0), ("unverified", "before", 0), ("refused", "before", 120000), ("refused", "after", 0)):
+            with self.subTest(how, when=when, refund=refund):
+                self.doCleanups()
+                self.setUp()
+                r = self.w.real = real_business.Business(self.base / "real")
+                self.w.env, self.w.noes = {}, []
+                self.addCleanup(r.end)
+                r.everybody()
+                r.begin()
+                c = r.clients[0]
+                c.tenant = c.audit = None
+                if how == "refused":
+                    self.assertEqual(r.ask("compliance", "refuses", c.client)["decision"], "REFUSE")
+                else:
+                    r.end("compliance", clean=True)
+                if when == "after":
+                    self.backup()
+                r.pays()
+                if refund:
+                    self.happens("refunds", refund)
+                before = r.native("finance", "/fin/v1/invoices/" + c.invoice, "onboarding")
+                self.assertEqual(before["held_compliance"]["kind"], how)
+                if how == "unverified":
+                    r.start("compliance")
+                if when == "before":
+                    self.backup()
+                self.disaster()
+                s = self.recovers()
+                self.opens(s)
+                after = r.native("finance", "/fin/v1/invoices/" + c.invoice, "onboarding")
+                timed = lambda v: {k: x for k, x in v.items() if k not in ("since", "value_date")} if when == "after" else v  # noqa: E731
+                self.assertEqual(timed(after["held_compliance"]), timed(before["held_compliance"]))
+                self.assertEqual([after.get(k) for k in ("status", "refunded")], [before.get(k) for k in ("status", "refunded")])
+                self.same_books()
+
+    def test_a_hold_that_is_not_finances_own(self):
+        """Spoiled by hand on its way: another word than the last one in Finance's own log, or about another payment, or only the word that somebody holds it."""
+        self.lives({})
+        s, real = self.role(), provider_recovery.ProviderInterval.compare
+        for spoil in ({"held_compliance": {"kind": "refused"}}, {"held_compliance": None}, {"held": True}):
+            with self.subTest(spoil):
+                def compare(v, inventory, snapshot, spoil=spoil):
+                    return real(v, inventory, {**snapshot, "invoice": {**snapshot["invoice"], **spoil}})
+                self.doCleanups()
+                self.setUp()
+                self.lives({})
+                s = self.role()
+                with patch.object(provider_recovery.ProviderInterval, "compare", compare):
+                    self.order()
+                    self.soon(lambda s=s: not s.worker.is_alive(), 200)
+                self.assertEqual((s.state, s.why["word"]), ("LOCKED", "INVOICE_HOLD"))
+
     def test_a_second_invoice(self):
         """Nobody has paid it yet, so only the books know of it. That is a limit and no contradiction."""
         self.doCleanups()
@@ -310,7 +449,7 @@ class TheWalk(Books):
         right = r.scope()
         for field, value, state, word in (
             ("account", "acct_other", "WAIT", "THE_ACCOUNT_OF_THE_REQUEST_IS_NOT_THAT_OF_THE_STRIPE_KEY"), ("mode", "LIVE", "WAIT", "THE_MODE_OF_THE_REQUEST_IS_NOT_THAT_OF_ITS_SESSION"),
-            ("session", left, "WAIT", "THE_PAYMENT_INTENT_OF_THE_REQUEST_IS_NOT_THAT_OF_ITS_SESSION"), ("session", "cs_nobody", "WAIT", "THE_SESSION_OF_THE_REQUEST_IS_NOT_AT_STRIPE"),
+            ("session", left, "WAIT", "THE_CHECKOUT_OF_THE_REQUEST_WAS_NOT_PAID_AT_STRIPE"), ("session", "cs_nobody", "WAIT", "THE_SESSION_OF_THE_REQUEST_IS_NOT_AT_STRIPE"),
             ("payment_intent", "pi_nobody", "WAIT", "THE_PAYMENT_INTENT_OF_THE_REQUEST_IS_NOT_THAT_OF_ITS_SESSION"), ("invoice", "fin-inv-" + "0" * 26, "WAIT", "THE_INVOICE_AND_THE_SESSION_OF_THE_REQUEST_DO_NOT_BELONG_TOGETHER"),
             ("client", "acme-9", "LOCKED", "THE_CLIENT_OF_THE_REQUEST_IS_NOT_THAT_OF_THE_INVOICE"), ("acceptance", "lg-acc-" + "0" * 26, "WAIT", "THE_ACCEPTANCE_OF_THE_REQUEST_IS_NOT_IN_THE_RESTORED_STORE"),
             ("tenant", "nobody", "WAIT", "THE_TENANT_OR_THE_AUDIT_OF_THE_REQUEST_IS_NOT_IN_THE_RESTORED_STORE"), ("audit", "seo-aud-" + "0" * 40, "WAIT", "THE_TENANT_OR_THE_AUDIT_OF_THE_REQUEST_IS_NOT_IN_THE_RESTORED_STORE"),

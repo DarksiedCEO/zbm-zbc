@@ -17,7 +17,7 @@ from recovery_owner_boot import told
 
 SELECTION='recovery-selection.json';RESULT='recovery-service-result.json';TRIES='recovery-tries.json';BEFORE='try-before'
 STAYS={SELECTION,TRIES,BEFORE,'recovery-service.lock','leftovers'} # all else on the volume of this role is of one try
-OTHERS='THE_VOLUME_OF_ANOTHER_COORDINATOR'
+UNPAID='THE_CHECKOUT_OF_THE_REQUEST_WAS_NOT_PAID_AT_STRIPE';OTHERS='THE_VOLUME_OF_ANOTHER_COORDINATOR'
 EVENT=300 # Stripe sends again by itself, or a person in its dashboard
 def same_question(value):return hashlib.sha256(canonical({'locator':value['selection']['locator'],'scope':value['scope']})).hexdigest() # no check reads cutoff_utc: with another one it is no corrected request
 PASSED=('OPEN','REOPEN') # an ordinary coordinator stands here
@@ -28,11 +28,10 @@ def construct_coordinator(root,cfg):
  return Coordinator(root,cfg['token'],cfg['password'],transport_credentials=cfg['credentials'],serve_control=False)
 
 def request(value):
- from packaged_restore import selection
- import re
+ from packaged_restore import selection,scope_fits
  if type(value)is not dict or set(value)!={'kind','selection','scope'} or value['kind']!='recover':raise Refused('fixed recovery request')
- selection(value['selection']);scope=value['scope'];keys={'account','invoice','client','session','payment_intent','acceptance','tenant','audit','mode'}
- if type(scope)is not dict or set(scope)!=keys or scope.get('mode')not in ('TEST','LIVE') or any(type(v)is not str or not re.fullmatch('[A-Za-z0-9_-]{1,128}',v) for v in scope.values()) or len(canonical(value))>4096:raise Refused('fixed recovery scope')
+ selection(value['selection'])
+ if not scope_fits(value['scope']) or len(canonical(value))>4096:raise Refused('fixed recovery scope')
  return decode(canonical(value))
 
 def read(path):
@@ -180,6 +179,7 @@ class Service:
    if works or found:
     self.stopped=True;self.inbox.close();self.state='LOCKED' if found else 'WAIT';self.why={'word':told(exc),'member':getattr(exc,'member',None)or getattr(co,'about',None)}
     if getattr(exc,'events',None):self.why['events']=exc.events
+    if getattr(exc,'names',None):self.why['names']=exc.names
    if self.begun==turn:self.remember()
    if not(works or found):return
   self.tell();self.shut(co)
@@ -290,6 +290,8 @@ class Service:
   if why['word']==OTHERS:command='nothing was changed. this is the volume of a coordinator in use. give this service the start command of the coordinator back and deploy it again. a recovery needs a new empty volume here too'
   word='RECOVERY_'+state+('_'+why['word'] if why['word'] else '')
   if self.unwritten:command='nothing was opened. the volume of this role cannot be written. do not deploy it again before that, and see the runbook, recovery'
+  if why.get('names'):command=('nothing was opened. the restored store knows %s. give recover-trigger with that'%why['names'][0])[:200]
+  if why['word']==UNPAID:command='nothing was opened. name the checkout that was paid, and give recover-trigger again. if this client has paid none yet, contact the coordinator of this project'
   if why.get('events') and state=='WAIT':command=why['events'][0]+' did not come. give the same recover-trigger again, and send that event again in the Stripe dashboard while it works. tries so far %d'%tries
   if quiet is not None:who=quiet or None;word='NO_ANSWER_FOR_15_MINUTES_WHILE_RECOVERY_RUNNING';command=HEARD
   shut=state in ('LOCKED','REOPEN') or broke or quiet is not None

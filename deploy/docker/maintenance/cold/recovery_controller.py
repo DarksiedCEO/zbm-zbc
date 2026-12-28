@@ -62,26 +62,42 @@ def business_checks(invoice,acceptance,audit,reports,scope):
  if legal.get('acceptance_id')!=scope['acceptance']:raise Refused('the acceptance of the request is not that of the invoice')
  if acceptance.get('acceptance_id')!=scope['acceptance']:raise Refused('the acceptance of the request is not in the restored store')
  if acceptance.get('acceptance_id')!=scope['acceptance'] or legal.get('acceptance_id')!=scope['acceptance'] or any(legal.get(k)!=acceptance.get(k) for k in ('doc_id','version','doc_sha256')) or acceptance.get('evidence_sufficient')is not True or acceptance.get('basis_in_force')is not True:raise real(Refused('actual acceptance evidence'),'acceptance')
+ if scope['audit']is None:disposition=no_audit(audit,scope)
+ else:disposition=the_audit(audit,reports,scope)
+ return {'audit_disposition':disposition,'acceptance_sha256':hashlib.sha256(canonical(acceptance)).hexdigest(),'audit_sha256':hashlib.sha256(canonical(audit)).hexdigest(),'reports_sha256':hashlib.sha256(canonical(reports)).hexdigest()}
+def no_audit(store,scope):
+ """The request says that the client has none yet. Only the store can say so: no audit of this invoice under any tenant, and the tenant of the request is the one of this client."""
+ def known(exc,name):exc.names=[name];return exc # what the store knows instead: the answer names it
+ if type(store)is not dict or any(type(store.get(k))is not list for k in ('tenants','audits')):raise Refused('actual audit inventory required')
+ for a in store['audits']:
+  if a['invoice_id']==scope['invoice']:raise known(Refused('the restored store has an audit of this invoice'),'audit %s of tenant %s'%(a['audit_id'],a['tenant_id']))
+ mine=[t['tenant_id'] for t in store['tenants'] if t['finance_client_id']==scope['client']]
+ if scope['tenant']not in (mine or [None]):raise known(Refused('the tenant of the request is not that of the client'),'tenant '+mine[0] if mine else 'no tenant of this client')
+ return 'NO_AUDIT_YET'
+def the_audit(audit,reports,scope):
+ """The states that can stand in the store of SEO, as it shows them after a start (svc_audits.audit_view), and nothing else."""
  if audit.get('invoice_id')!=scope['invoice']:raise Refused('the audit of the request is not that of the invoice')
  if audit.get('audit_id')!=scope['audit'] or audit.get('tenant_id')!=scope['tenant'] or audit.get('invoice_id')!=scope['invoice']:raise Refused('actual audit identity')
  AUDIT=('tenant','audit')
  rows=reports.get('reports') if isinstance(reports,dict) else reports
  if not isinstance(rows,list) or len(rows)>1000:raise real(Refused('actual report inventory required'),*AUDIT)
- disposition='COMPLETED_HASH_BOUND_REPORT'
+ ended=(audit.get('completed_at'),audit.get('interrupted_reason'));word=lambda x:type(x)is str and x!='';nothing=not rows and audit.get('report')is None and audit.get('report_sha256')is None
  if audit.get('status')=='interrupted':
-  if rows or audit.get('report') is not None or audit.get('report_sha256') is not None or type(audit.get('completed_at'))is not str or not audit['completed_at'] or type(audit.get('interrupted_reason'))is not str or not audit['interrupted_reason']:raise real(Refused('terminal interrupted evidence'),*AUDIT)
-  disposition='TERMINAL_INTERRUPTED_NO_REEXECUTION'
- else:
-  if audit.get('status')!='completed' or not rows:raise real(Refused('audit incomplete or ambiguous'),*AUDIT)
-  sha=audit.get('report_sha256')
-  if type(sha)is not str or not re.fullmatch('[0-9a-f]{64}',sha):raise real(Refused('audit digest'),*AUDIT)
-  for row in rows:
-   if row.get('audit_id')!=scope['audit'] or row.get('tenant_id')!=scope['tenant'] or row.get('audit_report_sha256')!=sha or not re.fullmatch('[0-9a-f]{64}',str(row.get('document_sha256'))):raise real(Refused('report binding'),*AUDIT)
- return {'audit_disposition':disposition,'acceptance_sha256':hashlib.sha256(canonical(acceptance)).hexdigest(),'audit_sha256':hashlib.sha256(canonical(audit)).hexdigest(),'reports_sha256':hashlib.sha256(canonical(reports)).hexdigest()}
+  if not nothing or not all(map(word,ended)):raise real(Refused('terminal interrupted evidence'),*AUDIT)
+  return 'TERMINAL_INTERRUPTED_NO_REEXECUTION'
+ if audit.get('status')=='running_elsewhere_or_interrupted': # its process was stopped in the middle, by the backup or before it. SEO records it as interrupted with its next job, and gives the invoice back
+  if not nothing or ended!=(None,None):raise real(Refused('terminal interrupted evidence'),*AUDIT)
+  return 'STOPPED_IN_THE_MIDDLE_NO_REEXECUTION'
+ if audit.get('status')!='completed' or not word(ended[0]) or ended[1]is not None:raise real(Refused('audit incomplete or ambiguous'),*AUDIT)
+ sha=audit.get('report_sha256')
+ if type(sha)is not str or not re.fullmatch('[0-9a-f]{64}',sha):raise real(Refused('audit digest'),*AUDIT)
+ for row in rows:
+  if row.get('audit_id')!=scope['audit'] or row.get('tenant_id')!=scope['tenant'] or row.get('audit_report_sha256')!=sha or not re.fullmatch('[0-9a-f]{64}',str(row.get('document_sha256'))):raise real(Refused('report binding'),*AUDIT)
+ return 'COMPLETED_HASH_BOUND_REPORT' if rows else 'COMPLETED_NO_REPORT_RENDERED_YET'
 
 def business(co,scope,sample,invoice,confirmed=None):
- evidence=[observation(co,m,key,sample) for m,key in (('legal','acceptance'),('seo','audit'),('seo','reports'))]
- if confirmed:confirmed((*PAYMENT,*(('acceptance',) if invoice.get('legal_ref',{}).get('acceptance_id')==scope['acceptance'] else ()),*(('tenant','audit') if evidence[1].get('invoice_id')==scope['invoice'] else ())))
+ evidence=[observation(co,'legal','acceptance',sample),*((observation(co,'seo','audits',sample),None) if scope['audit']is None else (observation(co,'seo','audit',sample),observation(co,'seo','reports',sample)))]
+ if confirmed:confirmed((*PAYMENT,*(('acceptance',) if invoice.get('legal_ref',{}).get('acceptance_id')==scope['acceptance'] else ()),*(('tenant','audit') if scope['audit']is not None and evidence[1].get('invoice_id')==scope['invoice'] else ())))
  try:return business_checks(invoice,*evidence,scope)
  except Refused as exc:raise contradicts(exc,*((*PAYMENT,*exc.real) if getattr(exc,'real',()) else ())) # Stripe has said before that the payment of this invoice moved money (really_paid)
 def execute(value,*,restore,coordinator_factory,provider_factory,deliveries,clock=time.time,proved=None,confirmed=None):
@@ -90,8 +106,9 @@ def execute(value,*,restore,coordinator_factory,provider_factory,deliveries,cloc
  whoever keeps a record writes them down, so that an end which nobody sees leaves no way round a contradiction."""
  fields={'schema','restore','coordination_token','stripe_key','scope'}
  if type(value)is not dict or set(value)!=fields or value['schema']!='fixed-application-recovery-v1':raise Refused('fixed recovery command')
- scope=value['scope'];sf={'account','invoice','client','session','payment_intent','acceptance','tenant','audit','mode'}
- if type(scope)is not dict or set(scope)!=sf or any(type(v)is not str or not re.fullmatch('[A-Za-z0-9_-]{1,128}',v) for v in scope.values()):raise Refused('fixed recovery scope')
+ from packaged_restore import scope_fits
+ scope=value['scope']
+ if not scope_fits(scope):raise Refused('fixed recovery scope')
  if not re.fullmatch('[0-9a-f]{64}',str(value['coordination_token'])):raise Refused('coordination credential')
  if scope['mode'] not in ('TEST','LIVE') or type(value['stripe_key'])is not str or not value['stripe_key'].startswith('sk_test_' if scope['mode']=='TEST' else 'sk_live_'):raise Refused('the mode of the request is not that of the Stripe key')
  data=restore(value['restore']);loc=data['selected_catalog'];run=loc['set_id']
