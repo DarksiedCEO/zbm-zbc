@@ -1221,8 +1221,12 @@ class TheRecovery(Walk):
                     self.assertTrue(v["state"] == "OPEN" or v["why"]["word"], v)
                     if v["state"] == "WAIT":
                         self.assertFalse(any(o.front.opened for o in self.owners.values()))
-                        self.order()
-                        self.soon(lambda s=s: not s.worker.is_alive())
+                        for _ in range(100):  # on a slow computer the restore of the broken try still works: the word says so, and a person waits as it says
+                            self.order()
+                            self.soon(lambda s=s: not s.worker.is_alive())
+                            if (s.why or {}).get("word") != "THE_RESTORE_BEFORE_IS_STILL_AT_WORK_GIVE_IT_A_MINUTE":
+                                break
+                            time.sleep(.1)
                     if s.status()["state"] == "REOPEN":
                         repair_cli.operator_reopen(self.client)
                     self.assertEqual((s.status()["state"], self.gates(s.co), self.booked()), ("OPEN", [True] * 6, 1))
