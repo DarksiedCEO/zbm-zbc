@@ -198,6 +198,11 @@ class Walk(unittest.TestCase):
         self.assertEqual((len(self.w.b2), bool(c.doc["last_success"]), self.gates(c)), (copies, True, [True] * 6))
         self.assertEqual(self.observer.schedule.current()["phase"], "COMPLETE")
 
+    def told(self):
+        """How the observer has heard that it stands. Its database is used by its own threads at the same time: under its lock, as they do."""
+        with self.observer.lock:
+            return self.observer.schedule.meta("state")
+
     def gates(self, c):
         return [c.front.opened, *(o.front.opened for o in self.owners.values())]
 
@@ -257,7 +262,7 @@ class TheNormalRole(Walk):
                     look, words = self_open.SelfOpen(c), set()
                     while c.scheduled_worker.is_alive():
                         look.look()
-                        state = self.observer.schedule.meta("state")
+                        state = self.told()
                         if state["trouble"] and state["trouble"]["word"].startswith("NO_ANSWER"):
                             words.add((state["trouble"]["word"], state["trouble"]["member"], state["trouble"]["command"]))
                         time.sleep(.01)
@@ -269,34 +274,40 @@ class TheNormalRole(Walk):
                     self.assertIn("NO_ANSWER_FOR_15_MINUTES_WHILE_BACKUP_HAS_ALL_SHUT", sys.stdout.getvalue())
                 if ended:
                     self.soon(lambda look=look: look.look() == "FINE")
-                    self.assertEqual((bool(c.doc["last_success"]), self.gates(c), self.observer.schedule.meta("state")["trouble"]), (True, [True] * 6, None))
+                    self.assertEqual((bool(c.doc["last_success"]), self.gates(c), self.told()["trouble"]), (True, [True] * 6, None))
                 else:
                     self.assertLess(took, 2400 + 300 + 100)
                     self.assertGreater(took, 2300)
                     self.assertFalse(c.front.opened)
 
     def test_the_last_word_of_an_opening_cannot_be_written(self):
-        """R37-BLA-5, at the coordinator itself: all six are open, nobody is shut for it, and the look writes it."""
-        c = self.w.c = coordinator.Coordinator(self.base / "coordinator", TOKEN, "p" * 40, transport_credentials={"key_id": "k" * 25, "key": "s" * 31}, serve_control=False)
-        self.addCleanup(os.close, c.owner_fd)
-        self.paths(c)
-        self.serve("coordinator", c.catalog_status)
-        real, broken = c.update, [3]
+        """R37-BLA-5, at the coordinator itself: all six are open, nobody is shut for it, and the look writes it, in the file and in the log."""
+        for times in (1, 3):
+            with self.subTest(times):
+                self.doCleanups()
+                self.setUp()
+                c = self.w.c = coordinator.Coordinator(self.base / "coordinator", TOKEN, "p" * 40, transport_credentials={"key_id": "k" * 25, "key": "s" * 31}, serve_control=False)
+                self.addCleanup(os.close, c.owner_fd)
+                self.paths(c)
+                self.serve("coordinator", c.catalog_status)
+                real, broken = c.update, [times]
 
-        def update(**fields):
-            if fields == {"phase": "OPEN"} and broken[0]:
-                broken[0] -= 1
-                raise OSError(28, "No space left on device")
-            real(**fields)
-        c.update = update
-        self.assertTrue(c.begin(False))
-        self.assertEqual((c.doc["phase"], self.gates(c)), ("PUBLISHING", [True] * 6))
-        look = self_open.SelfOpen(c)
-        for _ in range(2):
-            self.assertIn("NO_BACKUP_CAN_BEGIN", look.look())
-            self.assertEqual(self.gates(c), [True] * 6)
-        self.assertEqual((look.look(), c.doc["phase"]), ("FINE", "OPEN"))
-        self.a_day(c)
+                def update(real=real, broken=broken, **fields):
+                    if fields == {"phase": "OPEN"} and broken[0]:
+                        broken[0] -= 1
+                        raise OSError(28, "No space left on device")
+                    real(**fields)
+                c.update = update
+                self.assertTrue(c.begin(False))
+                self.assertEqual((c.doc["phase"], self.gates(c)), ("PUBLISHING", [True] * 6))
+                look = self_open.SelfOpen(c)
+                for _ in range(times - 1):
+                    self.assertIn("NO_BACKUP_CAN_BEGIN", look.look())
+                    self.assertEqual(self.gates(c), [True] * 6)
+                self.assertEqual((look.look(), c.doc["phase"]), ("FINE", "OPEN"))
+                last = json.loads(sys.stdout.getvalue().splitlines()[-1].removeprefix("ZBM_BACKUP "))
+                self.assertEqual((last["reason"], last["phase"], last["open"]), ("FOUND_OPEN", "OPEN", True))
+                self.a_day(c)
 
     def setUp_again(self):
         how = self.how
@@ -370,7 +381,7 @@ class TheRecovery(Walk):
         stripe = threading.Thread(target=self.stripe, args=(over,), daemon=True)
         stripe.start()
         self.addCleanup(lambda: (over.set(), stripe.join()))
-        self.addCleanup(lambda: self.ends(self.s))
+        self.addCleanup(lambda: self.s and self.ends(self.s))
         return s
 
     def ends(self, s):
@@ -445,6 +456,7 @@ class TheRecovery(Walk):
         """A service with BACKUP_RECOVERY_MODE=1 is deployed on its volume, as launcher.py decides."""
         if m in self.boots and self.boots[m].owner is not None:
             self.gone(self.boots[m].owner)
+        self.gone(self.owners[m])
         if recovery_owner_boot.over(self.base / m, m):
             self.owners[m] = self.deploy(m)
             return
@@ -601,7 +613,7 @@ class TheRecovery(Walk):
         for _ in range(3):
             said = look.look()
         if said != "FINE":  # it was cut off after the last word
-            self.assertIn("repair reopen", self.observer.schedule.meta("state")["command"])
+            self.assertIn("repair reopen", self.told()["command"])
             repair_cli.operator_reopen(self.client)
         self.soon(lambda: look.look() == "FINE")
         self.assertEqual((self.gates(c), self.booked()), ([True] * 6, 1))
@@ -892,7 +904,7 @@ class TheRecovery(Walk):
         for what in self.asked:
             if not parts or parts[-1] != what:
                 parts.append(what)
-        self.assertEqual(parts[:10], ["the events at Stripe", "start", "verify", "the events at Stripe", "recovery-event", "the money", "the business", "verify", "recovery-bootstrap-retire", "publish"])
+        self.assertEqual(parts[:11], ["the events at Stripe", "start", "verify", "the events at Stripe", "the business", "recovery-event", "the money", "the business", "verify", "recovery-bootstrap-retire", "publish"])
         for what, no in (("the money", recovery_controller.contradicts(Refused("fee binding"))), ("the business", Refused("report binding"))):
             with self.subTest(what):
                 self.doCleanups()
@@ -1006,7 +1018,7 @@ class TheRecovery(Walk):
                 self.assertEqual((s.state, self.restored, [p.name for p in (self.base / "recover").iterdir() if p.suffix == ".json"]), ("WAIT", [], []))
                 stands = s.stands()
                 self.assertEqual((stands["word"], stands["member"]), ("RECOVERY_WAIT_" + word, member))
-                self.assertIn("then give the same recover-trigger again. tries so far 0", stands["command"])
+                self.assertIn("then give the same recover-trigger again, or a corrected one for the same copy. tries so far 0", stands["command"])
                 s.close()  # and the role may be deployed again: it waits
                 self.assertEqual((s.state, [p.name for p in (self.base / "recover").iterdir() if p.suffix == ".json"], self.observer.schedule.meta("notes")), ("WAIT", [], None))
                 s = self.deployed()
@@ -1033,7 +1045,7 @@ class TheRecovery(Walk):
                     return {}
                 self.provider.reconcile = checks
                 lines = self.refused(s)
-                command = "see the runbook, recovery" if state == "LOCKED" else "nothing was opened. put right what is named, then give the same recover-trigger again. tries so far 1"
+                command = "nothing was opened. the evidence contradicts this request. see the runbook, recovery" if state == "LOCKED" else "nothing was opened. put right what is named, then give the same recover-trigger again, or a corrected one for the same copy. tries so far 1"
                 self.assertEqual([(x["state"], x["why"]["word"], x["tries"], x["command"]) for x in lines if "request_sha256" in x], [(state, word, 1, command)])
                 said = [x for x in lines if x.get("reason") == "RECOVERY_%s_%s" % (state, word)]
                 self.assertEqual([(x["tries"], x["command"]) for x in said], [(1, command)])
@@ -1049,10 +1061,10 @@ class TheRecovery(Walk):
                 self.provider.reconcile = money if state == "WAIT" else checks
                 if state == "WAIT":
                     self.goes_well(s, 2)
-                else:  # the contradiction is found again
-                    self.order()
-                    self.soon(lambda s=s: not s.worker.is_alive())
-                    self.assertEqual((s.state, s.why["word"], s.tries), ("LOCKED", word, 2))
+                else:  # that request stays refused
+                    with self.assertRaisesRegex(Refused, "contradicts the evidence"):
+                        self.order()
+                    self.assertEqual((s.worker, s.tries), (None, 1))
 
     def test_its_time_is_over_or_it_is_stopped_at_the_line(self):
         """A moment before the line: nothing was opened, and it may be tried again. A moment after it, while the five are opened: they go on being opened."""
@@ -1094,16 +1106,408 @@ class TheRecovery(Walk):
         self.assertEqual((s.state, s.why, s.tries, self.booked(), self.gates(s.co)), ("OPEN", None, 2, 1, [True] * 6))
         self.a_day(s.co)
 
-    def test_another_selection_is_refused_after_a_try(self):
+    def gives(self, s, **scope):
+        """A trigger with these fields, and what a person hears. -> (state, word, member) of the answer, and the refusal."""
+        request = {**ORDER, "scope": {**SCOPE, **scope}}
+        with patch.object(recovery_operator.time, "sleep", lambda n, true=time.sleep: true(n / 50)):
+            try:
+                out = recovery_operator.wait_result(self.client, request)
+                return (out["state"], None, None), None
+            except Refused as exc:
+                self.soon(lambda: not s.worker or not s.worker.is_alive())
+                v = exc.status
+                return (v["state"], (v["why"] or {}).get("word"), (v["why"] or {}).get("member")), str(exc)
+
+    def test_a_typing_error_is_corrected(self):
+        """R38-BLA-4. Until the line a corrected request for the same copy begins from the start; also out of LOCKED, and also after the role was deployed again."""
+        for deployed in (False, True):
+            for how, state in (("does not fit", "LOCKED"), ("is not there", "WAIT")):
+                with self.subTest(how, deployed=deployed):
+                    self.doCleanups()
+                    self.setUp()
+                    s = self.role()
+                    word = "THE_ACCEPTANCE_OF_THE_REQUEST_IS_NOT_THAT_OF_THE_INVOICE" if state == "LOCKED" else "THE_ACCEPTANCE_OF_THE_REQUEST_IS_NOT_IN_THE_RESTORED_STORE"
+
+                    def compared(invoice, acceptance, audit, reports, scope, how=how):
+                        self.asked.append("the business")
+                        if scope["acceptance"] != SCOPE["acceptance"]:
+                            exc = Refused(recovery_controller.NAMED["acceptance"] if how == "is not there" else "the acceptance of the request is not that of the invoice")
+                            raise exc if how == "does not fit" else OSError() if False else exc
+                        return {}
+                    real = recovery_controller.contradicts
+                    with patch.object(recovery_controller, "business_checks", compared), patch.object(recovery_controller, "contradicts", lambda exc, real=real: exc if str(exc) == recovery_controller.NAMED["acceptance"] else real(exc)):
+                        self.assertEqual(self.gives(s, acceptance="typo")[0], (state, word, None))
+                        self.assertEqual((self.events, self.asked.count("the business")), ([], 1))  # known before anybody waited for Stripe
+                        s = self.deployed() if deployed else s
+                        if state == "LOCKED":
+                            tries = s.tries
+                            self.assertEqual((self.gives(s, acceptance="typo")[0][0], s.tries), ("LOCKED", tries))
+                        with self.assertRaisesRegex(Refused, "another copy"):
+                            other = {**ORDER["selection"], "locator": {**LOCATOR, "snapshot": "9" * 64}}
+                            self.client.call("/submit", {**ORDER, "selection": other})
+                        self.goes_well(s, 2)
+                        self.assertEqual(self.asked.count("the business"), 3)  # and it is all compared again in full
+                        self.assertEqual(json.loads((self.base / "recover/try-before/recovery-selection.json").read_text())["scope"]["acceptance"], "typo")
+                        self.assertEqual(self.gives(s, acceptance="typo")[1], "immutable recovery selection")
+
+    def test_no_correction_leads_round_a_contradiction(self):
+        """The payment that contradicts the books was confirmed by Stripe: another one is never taken instead of it, not even by a detour over another mistake."""
+        s = self.role()
+        self.says_no["the money"] = recovery_controller.contradicts(Refused("charge binding"))
+        self.assertEqual(self.gives(s)[0], ("LOCKED", "CHARGE_BINDING", None))
+        for deployed in (False, True):
+            s = self.deployed() if deployed else s
+            for field in ("account", "invoice", "session", "payment_intent"):
+                (state, word, _), no = self.gives(s, **{field: "acct_other"})
+                self.assertEqual((state, word, no), ("LOCKED", "CHARGE_BINDING", "the payment that contradicts the books cannot be left out"))
+        self.assertEqual(s.tries, 1)
+        self.says_no.clear()
+        self.says_no["the business"] = Refused("the audit of the request is not that of the invoice")
+        self.assertEqual(self.gives(s, audit="typo")[0], ("LOCKED", "THE_AUDIT_OF_THE_REQUEST_IS_NOT_THAT_OF_THE_INVOICE", None))  # a correction of something else
+        self.says_no.clear()
+        self.assertEqual(self.gives(s, invoice="other")[1], "the payment that contradicts the books cannot be left out")
+        self.assertEqual(self.gives(s)[1], "this request contradicts the evidence; only a corrected one may be given")
+        s = self.deployed()
+        self.assertEqual(self.gives(s)[1], "this request contradicts the evidence; only a corrected one may be given")
+        self.assertEqual((s.tries, [o.front.opened for o in self.owners.values()]), (2, [False] * 5))
+
+    def test_no_state_without_somebody_who_works(self):
+        """R38-BLA-1, as a class: each line of what a try does in the role fails once, wherever that is. Then it says WAIT, REOPEN or OPEN with a word, and a person gets on."""
+        code = {f.__code__ for f in (recovery_service.Service.work, recovery_service.Service.begin, recovery_service.Service.aside, recovery_service.Service.count, recovery_service.Service.line, recovery_service.Service.fail, recovery_service.Service.let_go, recovery_service.Service.checks,
+                                     recovery_service.Service.deliveries, recovery_service.Service.command_value, recovery_service.construct_coordinator, recovery_controller.execute, recovery_controller.business, recovery_controller.restore_group)}
+
+        def run(at, second):
+            """A try in which that line fails. second: a try that comes after a broken one (it has more to do)."""
+            self.doCleanups()
+            self.setUp()
+            s, seen = self.role(), []
+            if second:
+                self.says_no["the money"] = OSError()
+                self.order()
+                self.soon(lambda: not s.worker.is_alive())
+                self.says_no.clear()
+
+            def trace(frame, event, arg):
+                if frame.f_code not in code:
+                    return None
+                if event == "line" and self.tracing:
+                    here = (frame.f_code.co_name, frame.f_lineno)
+                    if here not in seen:
+                        seen.append(here)
+                    if here == at:
+                        self.tracing = False
+                        raise OSError(28, "No space left on device")
+                return trace
+            self.tracing = True
+            with patch.object(threading, "excepthook", lambda a: None):
+                threading.settrace(trace)
+                try:
+                    self.order()
+                finally:
+                    threading.settrace(None)
+                self.soon(lambda: not s.worker.is_alive())
+            self.tracing = False
+            return s, seen
+        done = set()
+        for second in (False, True):
+            _, lines = run(None, second)
+            self.assertGreater(len(lines), 70)
+            for at in [x for x in lines if x not in done]:
+                done.add(at)
+                with self.subTest(at, second=second):
+                    s, _ = run(at, second)
+                    v = s.status()
+                    self.assertIn(v["state"], ("WAIT", "REOPEN", "OPEN"))
+                    self.assertTrue(v["state"] == "OPEN" or v["why"]["word"], v)
+                    if v["state"] == "WAIT":
+                        self.assertFalse(any(o.front.opened for o in self.owners.values()))
+                        self.order()
+                        self.soon(lambda s=s: not s.worker.is_alive())
+                    if s.status()["state"] == "REOPEN":
+                        repair_cli.operator_reopen(self.client)
+                    self.assertEqual((s.status()["state"], self.gates(s.co), self.booked()), ("OPEN", [True] * 6, 1))
+
+    def test_the_volume_of_another_coordinator(self):
+        """R38-CF-3. The role recover on the volume of a business that was open: LOCKED, no trigger begins anything, and not one file of it is moved."""
+        root = self.base / "recover"
+        s = self.role()
+        self.ends(s)
+        self.s = None
+        doc = {"schema": 1, "run": OLD, "phase": "OPEN", "boots": {}, "receipts": {}, "barrier": None, "seals": {}}
+        for name, value in (("run.json", doc), ("run.json", {**doc, "phase": "INITIALIZING", "last_success": {"run": OLD}}), ("recovery-service-result.json", {"state": "PROVED"})):
+            with self.subTest(name, value=value):
+                (root / name).write_bytes(canonical(value))
+                s = self.deployed()
+                self.assertEqual((s.state, s.why["word"]), ("LOCKED", "THE_VOLUME_OF_ANOTHER_COORDINATOR"))
+                self.assertEqual(self.gives(s)[1], "recovery restart unresolved")
+                self.assertEqual((s.worker, (root / name).read_bytes(), (root / "try-before").exists()), (None, canonical(value), False))
+                (root / name).unlink()
+
+    def test_a_result_that_does_not_fit(self):
+        """R38-CF-3. over() refuses it: that is no broken try. Neither the same request nor a corrected one begins anything over it."""
+        s = self.opened()
+        self.ends(s)
+        path = self.base / "recover/recovery-service-result.json"
+        path.write_bytes(canonical({**json.loads(path.read_bytes()), "maintenance_run": OLD}))
+        self.assertFalse(recovery_service.over(self.base / "recover"))
+        self.s = None
+        s = self.deployed()
+        self.assertEqual((s.state, self.gives(s)[0][0]), ("LOCKED", "LOCKED"))
+        self.assertEqual(self.gives(s, acceptance="another")[1], "immutable recovery selection")
+        self.assertEqual((s.worker, s.tries), (None, 1))
+
+    def test_the_entrance_asks_once_more(self):
+        """R38-CF-3. The last word before the entrance opens: only after the line, and not when the program is to end."""
+        s = self.role()
+        real, seen = recovery_service.Service.line, []
+
+        def line(service, result):
+            co = service.co
+            for leaving, proved in ((False, False), (True, False), (True, True)):
+                service.leaving, before = leaving, service.proved
+                service.proved = proved
+                with self.assertRaisesRegex(Refused, "publication stopped"):
+                    co.front.open()
+                service.leaving, service.proved = False, before
+                seen.append(co.front.opened)
+            real(service, result)
+        with patch.object(recovery_service.Service, "line", line):
+            self.goes_well(s, 1)
+        self.assertEqual(seen, [False] * 3)
+
+    def test_the_program_is_to_end_before_anything_is_begun(self):
+        """R38-CF-3. The platform ends it while it asks: nothing is written. While its coordinator is made: that one gives no order."""
+        for at in ("checks", "construct"):
+            with self.subTest(at):
+                self.doCleanups()
+                self.setUp()
+                s, make = self.role(), recovery_service.construct_coordinator
+
+                def checks(service, real=recovery_service.Service.checks):
+                    real(service)
+                    service.leaving = True
+                    service.fail()
+
+                def construct(root, cfg, make=make, s=s):
+                    c = make(root, cfg)
+                    s.fail()
+                    return c
+                self.sent.clear()
+                with patch.object(*((recovery_service.Service, "checks", checks) if at == "checks" else (recovery_service, "construct_coordinator", construct))):
+                    self.order()
+                    self.soon(lambda s=s: not s.worker.is_alive())
+                files = {p.name for p in (self.base / "recover").iterdir()}
+                self.assertEqual((s.status()["state"], self.restored), ("WAIT", []))
+                self.assertEqual(files & {"recovery-selection.json", "recovery-tries.json", "run.json"}, set() if at == "checks" else {"recovery-selection.json", "recovery-tries.json", "run.json"})
+                self.assertEqual([x for x in self.sent if x[0] in MEMBERS and x[1] == "/submit"], [])
+
+    def test_the_timer_of_an_older_try(self):
+        """R38-CF-3. It comes late, while the next try works: that one goes on."""
         s = self.role()
         self.says_no["the money"] = OSError()
         self.order()
         self.soon(lambda: not s.worker.is_alive())
-        for deployed in (False, True):
-            s = self.deployed() if deployed else s
-            with self.assertRaisesRegex(Refused, "immutable recovery selection"):
-                self.client.call("/submit", {**ORDER, "scope": {**SCOPE, "invoice": "another"}})
-            self.assertEqual((s.state, s.tries), ("WAIT", 1))
+        self.says_no.clear()
+        old, real, seen = s.turn, self.provider.reconcile, []
+
+        def late(*a):
+            s.fail("THE_RECOVERY_TOOK_LONGER_THAN_ITS_LIMIT", running=old)
+            seen.append(s.state)
+            return real(*a)
+        self.provider.reconcile = late
+        self.goes_well(s, 2)
+        self.assertEqual(seen, ["RUNNING"])
+
+    def test_a_restore_that_still_works(self):
+        """R38-CF-3. A service whose restore goes on refuses another try, and says so; the same try only hears how far it is."""
+        self.role()
+        boot, go = self.boots["legal"], threading.Event()
+        boot.restore = lambda *a: go.wait(30) and {}
+        body = {"action": "recovery-restore", "member": "legal", "locator": LOCATOR}
+        order = {**body, "boot": boot.boot, "operation": "restore-" + hashlib.sha256(canonical({"member": "legal", "locator": LOCATOR})).hexdigest()}
+        self.assertEqual(boot.dispatch("/submit", {**order, "try": "1" * 32})["state"], "PENDING")
+        worker = boot.worker
+        for path, asked in (("/submit", {**order, "try": "2" * 32}), ("/status", {**body, "boot": "discover"})):
+            with self.assertRaisesRegex(Refused, "still at work"):
+                boot.dispatch(path, asked)
+        self.assertEqual((boot.dispatch("/submit", {**order, "try": "1" * 32})["state"], boot.worker is worker, boot.turns), ("PENDING", True, ["1" * 32]))
+        go.set()
+        worker.join()
+
+    def test_who_is_answered_while_it_works(self):
+        """An order-permit only while a try runs, and none of the ordinary commands before the recovery is over."""
+        s, seen = self.role(), []
+        permit = {"kind": "order-permit", "order": {}}
+
+        def ask():
+            for path, body in (("/status", permit), ("/repair-status", {"command": "reopen"}), ("/repair", {"command": "reopen", "after": 0}), ("/submit", {"kind": "scheduled_backup", "due": 1})):
+                try:
+                    s.dispatch(path, body)
+                    seen.append("answered")
+                except Refused as exc:
+                    seen.append(str(exc))
+        ask()
+        real = self.provider.reconcile
+        self.provider.reconcile = lambda *a: (ask(), real(*a))[1]
+        self.order()
+        self.soon(lambda: s.state not in ("CHECKS", "RUNNING"))
+        no = "fixed recovery control"
+        self.assertEqual(seen, [no] * 4 + ["nobody waits for this order"] + [no] * 3)
+
+    def test_an_order_that_is_under_way_when_the_try_ends(self):
+        """The service asks for leave a moment after the end of the try, while the worker of the role still waits for its answer: it gets none, and begins nothing."""
+        s, real, seen = self.role(), coordinator.Coordinator.send, []
+
+        def send(c, m, body):
+            if body["action"] == "verify" and m == "legal" and not seen:
+                s.fail("THE_RECOVERY_TOOK_LONGER_THAN_ITS_LIMIT", running=s.turn)
+                try:
+                    seen.append(s.dispatch("/status", {"kind": "order-permit", "order": dict(c.waits_for)}))
+                except Refused as exc:
+                    seen.append(str(exc))
+            return real(c, m, body)
+        with patch.object(coordinator.Coordinator, "send", send):
+            self.order()
+            self.soon(lambda: not s.worker.is_alive())
+        self.assertEqual((seen, s.state), (["fixed recovery control"], "WAIT"))
+        self.assertNotIn("verify", [v["action"] for v in self.owners["legal"].journal.doc["operations"].values()])
+        self.goes_well(s, 2)
+
+    def test_proved_for_the_rest_of_its_life(self):
+        """Once proved, a service never asks for a recovery again: after backups, ordinary deployments of both kinds, a kill, reopenings, a backup that failed and was ended.
+        The witness (last_recovery) is in every version of its control file from the line on."""
+        s = self.opened()
+        c, now, seen, real = s.co, int(time.time()), [], five.owner_state.Journal.persist
+
+        def persist(j, value):
+            real(j, value)
+            root = j.path.parent
+            seen.append((restore_again.unproved(root, value), type(value.get("last_recovery")) is dict, {p.name for p in root.iterdir()} >= {"member-restore-intent.json", "member-restore-complete.json"}))
+        copies = 0
+        with patch.object(five.owner_state.Journal, "persist", persist):
+            for day, (variable, clean) in enumerate((("1", True), ("0", True), ("1", False), ("0", False))):
+                self.restarted(MEMBERS, variable, clean)
+                look = self_open.SelfOpen(c, now=lambda day=day: now + 86400 * (day + 1))
+                if not clean:
+                    repair_cli.operator_reopen(self.client)
+                self.soon(lambda look=look: look.look() == "FINE")
+                copies += 5
+                self.a_day(c, copies)
+                self.shift += 86400
+            due = self.client.call("/status", {"kind": "scheduled_backup"})["observer"]["monitoring"]["expected_due"]
+            b2, self.w.b2 = self.w.b2, None  # B2 does not answer: the backup fails with copies begun
+            self.client.call("/submit", {"kind": "scheduled_backup", "due": due})
+            self.soon(lambda: not c.scheduled_worker.is_alive())
+            self.w.b2 = b2
+            self.assertEqual(repair_cli.operator_command(self.client, "end-backup", c.doc["run"]) is not None, True)
+            repair_cli.operator_reopen(self.client)
+            look = self_open.SelfOpen(c, now=lambda: now + 86400 * 6)
+            self.soon(lambda: look.look() == "FINE")
+            self.shift += 86400
+            self.a_day(c, copies + 5)
+        self.assertGreater(len(seen), 150)
+        self.assertEqual(set(map(str, seen)), {str((None, True, True))})
+        for m, o in self.owners.items():
+            self.assertFalse(o.view()["unproved"])
+            with self.assertRaisesRegex(Refused, "was opened"):  # and nobody ever empties it
+                restore_again.look(self.base / m, m, LOCATOR)
+
+    def test_no_thread_for_the_try(self):
+        s, real = self.role(), threading.Thread.start
+        with patch.object(threading.Thread, "start", lambda t: (_ for _ in ()).throw(RuntimeError("can't start new thread")) if t.name == "fixed-recovery-run" else real(t)):
+            self.assertEqual(self.gives(s)[1], "no try could begin; give the trigger again")
+        self.assertEqual((s.state, s.identity), ("WAIT", None))
+        with patch.object(recovery_service.Service, "count", lambda s: (_ for _ in ()).throw(OSError(28, "No space"))):  # R38-BLA-1: and what broke is said
+            self.assertEqual(self.gives(s)[0], ("WAIT", "OSERROR", None))
+        self.goes_well(s, 2)
+
+    def test_what_cannot_be_read_is_no_contradiction(self):
+        """R38-BLA-2. At the start of the role on a volume whose recovery is over, and on one whose try broke off."""
+        real = os.open
+        for over in (True, False):
+            self.doCleanups()
+            self.setUp()
+            s = self.role()
+            if not over:
+                self.says_no["the money"] = OSError()
+            self.order()
+            self.soon(lambda s=s: not s.worker.is_alive())
+            self.ends(s)
+            root = self.base / "recover"
+            for name in ("recovery-selection.json", "recovery-service-result.json", "recovery-bootstrap.json") if over else ("recovery-selection.json", "recovery-why.json", "recovery-tries.json"):
+                for times in (1, 99):
+                    with self.subTest(name, over=over, times=times):
+                        left = [times]
+
+                        def fails(path, *a, left=left, name=name, **k):
+                            if str(path).endswith("recover/" + name) and left[0]:
+                                left[0] -= 1
+                                raise OSError(5, "Input/output error")
+                            return real(path, *a, **k)
+
+                        def starts(over=over):
+                            if over:
+                                return recovery_service.over(root)
+                            t = recovery_service.Service(root, self.cfg)
+                            os.close(t.fd)
+                            return t.state
+                        with patch.object(os, "open", fails):
+                            if times == 1:
+                                self.assertEqual(starts(), True if over else "WAIT")
+                                continue
+                            with self.assertRaisesRegex(Refused, "cannot be read; deploy it again"):
+                                starts()
+            self.s = None
+
+    def test_a_second_disaster(self):
+        """R38-NEM-2. The five have new empty volumes, the role has its old one: no recovery begins there, and the trigger, the mail and the log say what is missing."""
+        word = "THIS_SERVICE_WAITS_FOR_A_RESTORE_ON_AN_EMPTY_VOLUME"
+        for restarted in (False, True):
+            with self.subTest(restarted=restarted):
+                self.doCleanups()
+                self.setUp()
+                s = self.opened()
+                c = s.co
+                self.a_day(c)
+                for m in MEMBERS:
+                    self.gone(self.owners[m])
+                    shutil.rmtree(self.base / m)
+                    for name in (m, "control", "backup"):
+                        (self.base / m / name).mkdir(mode=0o700, parents=True)
+                    self.waits(m)
+                if restarted:
+                    c = self.its_place(s, c, "recover")
+                look = self_open.SelfOpen(c)
+                self.assertEqual(look.look(), "STAYS_SHUT_" + word)
+                state = self.told()
+                self.assertEqual((state["trouble"]["word"], state["trouble"]["member"], state["trouble"]["command"]), (word, ",".join(MEMBERS), self_open.HELPS[word]))
+                for scope in ({}, {"invoice": "another"}):
+                    answer, no = self.gives(NS(worker=None), **scope)
+                    self.assertEqual((answer, no), (("NO_RECOVERY_HERE", word, ",".join(MEMBERS)), "no recovery can begin here"))
+                self.assertEqual(self.restored, list(MEMBERS))  # of the first one
+                with self.assertRaises(Refused) as why:
+                    repair_cli.operator_reopen(self.client)
+                self.assertIn(word, str(why.exception))
+                shutil.rmtree(self.base / "recover")  # as it says
+                self.w.b2.clear()
+                if s.fd is not None:
+                    self.ends(s)
+                self.s = None
+                self.shift += 86400
+                self.goes_well(self.deployed(), 1)
+
+    def test_an_outage_of_the_same_day_is_no_silence_of_the_next_work(self):
+        """R38-NEM-3."""
+        s = self.opened()
+        c = s.co
+        c.silences.total = 5000
+        look, words = self_open.SelfOpen(c), set()
+        done = threading.Event()
+        threading.Thread(target=lambda: (repair_cli.operator_reopen(self.client), done.set()), daemon=True).start()
+        while not done.is_set():
+            look.look()
+            words.add(((self.told() or {}).get("trouble") or {}).get("word"))
+        self.assertEqual(words, {None})
 
     def test_the_timer_comes_after_the_good_end(self):
         """R37-SPL-1."""
@@ -1116,7 +1520,7 @@ class TheRecovery(Walk):
         for name in ("recovery_controller", "recovery_bootstrap", "recovery_event", "recovery_service", "recovery_money", "recovery_owner", "recovery_owner_boot", "provider_recovery", "remote_restore", "packaged_restore", "restore_transport", "bounded_process", "restore_again", "member_restore"):
             for node in ast.walk(ast.parse((_runtime_path.RUNTIME / (name + ".py")).read_text())):
                 if isinstance(node, ast.Call) and getattr(node.func, "id", getattr(node.func, "attr", "")).endswith("Refused") and node.args:
-                    fixed = isinstance(node.args[0], ast.Constant) or ast.unparse(node.args[0]) in ("first", "code") or type({**vars(restore_again), **vars(importlib.import_module(name))}.get(ast.unparse(node.args[0]).removeprefix("restore_again."))) is str
+                    fixed = isinstance(node.args[0], ast.Constant) or ast.unparse(node.args[0]) in ("first", "code", "NAMED[key]") or type({**vars(restore_again), **vars(importlib.import_module(name))}.get(ast.unparse(node.args[0]).removeprefix("restore_again."))) is str
                     self.assertTrue(fixed, (name, ast.unparse(node)))
 
     def test_a_release_after_a_recovery(self):
@@ -1144,7 +1548,7 @@ class TheRecovery(Walk):
                     look = self_open.SelfOpen(c)
                     self.assertEqual((look.look(), self.gates(c)), ("NO_BACKUP_CAN_BEGIN_PROGRAMS_OF_DIFFERENT_VERSIONS", [True] * 6))
                     advice = "deploy ledger and finance and legal and compliance and seo again"
-                    self.assertIn(advice, self.observer.schedule.meta("state")["command"])
+                    self.assertIn(advice, self.told()["command"])
                     for m in MEMBERS:
                         vars(self.owners[m]).pop("dispatch")
                         recovery_owner.install(self.owners[m])
@@ -1154,7 +1558,7 @@ class TheRecovery(Walk):
                     other(MEMBERS, owner_wire.TALK + 1)
                     look = self_open.SelfOpen(c)
                     self.assertEqual({look.look() for _ in range(3)}, {"WAITS_PROGRAMS_OF_DIFFERENT_VERSIONS"})
-                    self.assertIn("deploy coordinator again", self.observer.schedule.meta("state")["command"])
+                    self.assertIn("deploy coordinator again", self.told()["command"])
                     for m in MEMBERS:
                         vars(self.owners[m]).pop("dispatch")
                         recovery_owner.install(self.owners[m])

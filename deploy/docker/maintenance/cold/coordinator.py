@@ -12,8 +12,16 @@ from supervisor_log import say,word
 from leftover import publish,mark,marked,settled,sweep
 from last_good import keep,find
 from contradiction import contradicts
+from restore_again import EMPTY
+EMPTY_WORD=word(Refused(EMPTY))
 START=('ledger','legal','compliance','finance','seo');STOP=('seo','finance','compliance','legal','ledger')
+NO_RECOVERY='no recovery can begin here. The role recover needs a new empty volume of its own too, beside those of the five. See the runbook, recovery'
+def ordinary(c):
+ """The answer to recover-trigger: nothing is restored from here. A coordinator, also the one of a recovery that is over, never takes another recovery on its volume."""
+ return {'state':'NO_RECOVERY_HERE','request_sha256':None,'why':{'word':EMPTY_WORD if c.restores else 'THIS_IS_AN_ORDINARY_COORDINATOR','member':','.join(c.restores) or None},'tries':0,'command':NO_RECOVERY}
 class Coordinator:
+ silences=Silences(time.monotonic);restores=() # the services that wait for a restore (self_open)
+ recovers=None # which copy: only the role recover sets it, for one try and until the line
  shut_until=None;unheard=None # the end of all silences while all are shut; since when no order of this step was answered
  def __init__(self,root,token,password,*,recover=False,transport_credentials=None,run_id=None,serve_control=True):
   if type(serve_control)is not bool:raise Refused('fixed control host mode')
@@ -100,7 +108,7 @@ class Coordinator:
  def permit(self,body):
   """An owner asks before it begins a step: only the one that is waited for at this moment. A late order of anything else, a run that is over or was ended, begins nothing."""
   if body!=self.waits_for:raise Refused('nobody waits for this order')
-  return {'waits':True}
+  return {'waits':True,**({'recovers':self.recovers} if self.recovers else {})}
  def command(self,m,action):
   """One step of one owner. The very same order is given again as long as the owner answers and does not know it: it takes an operation once (Journal.begin)."""
   from schedule_advance import require_no_pending
@@ -204,7 +212,7 @@ class Coordinator:
  @exclusive
  def start(self):
   from schedule_advance import require_no_pending
-  require_no_pending(self)
+  require_no_pending(self);self.silences.begin() # each work counts its own: here, at a backup that shuts (cycle), and at a reopening
   self.discover()
   self.bind_relays()
   for m in START:self.command(m,'start')
@@ -222,7 +230,7 @@ class Coordinator:
   except (OSError,Refused) as exc:self.tell('OPENED_BUT_NOT_YET_WRITTEN',cause=word(exc)) # it shuts nobody: the look writes it
  def last_word_of_it(self):
   """All six are open, and run.json does not say so yet."""
-  if self.front.opened and self.doc['phase']=='PUBLISHING':self.update(phase='OPEN')
+  if self.front.opened and self.doc['phase']=='PUBLISHING':self.update(phase='OPEN');self.last_word=None # the next look says it in the log, too
  def require_stopped(self):
   for m in MEMBERS:
    v=self.status(m,patience=SILENCE)
@@ -314,6 +322,7 @@ class Coordinator:
   return advance(self)
  def catalog_status(self,path,body):
   if path=='/status' and body=={'kind':'way-back'}:return {'talk':TALK}
+  if body.get('kind')in ('recover','recovery_status') and path in ('/submit','/status'):return ordinary(self)
   if path=='/status' and set(body)=={'kind','order'} and body['kind']=='order-permit':return self.permit(body['order'])
   if path=='/status' and body.get('kind')=='start-over-permit':
    from start_over import permit

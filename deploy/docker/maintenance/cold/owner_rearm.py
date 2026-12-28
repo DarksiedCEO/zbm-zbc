@@ -7,6 +7,7 @@ from supervisor_log import word
 from condition import WORKING,NOW
 from backup_room import start
 from leftover import aside
+from restore_again import require_proved
 from backend_quiescence import require_quiescent,require_fresh_namespace
 ACTIONS=('close','lock','bind','start','verify','publish')
 def load(o):return decode(read(o.root/'idle-rearm.json'))
@@ -18,7 +19,7 @@ def permission(o,identity):
 def first(o,permit,action):
  """Everything that has to be true before this owner is touched."""
  if action!='close' or o.fenced or o.relay.unknown :raise Refused('rearm first stage refusal')
- current_journal(o,permit)
+ require_proved(o);current_journal(o,permit)
  if permit['by']=='ITSELF' and (o.left_in_order()is None if o.journal.recovered else o.phase!='OPEN' or o.child is None):raise Refused('owner was not left in order')
  for record in o.repairs.records.values() if permit['by']!='PERSON' else ():
   r=record.read()

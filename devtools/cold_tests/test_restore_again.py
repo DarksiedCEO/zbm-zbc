@@ -18,11 +18,13 @@ import coordinator
 import five_owners as five
 import left_in_order
 import original_repair
+import owner_rearm
 import recovery_owner_boot
 import recovery_service
 import repair_cli
 import restore_again
 import self_open
+import start_over
 import test_a_whole_role as whole
 from owner_wire import MEMBERS, Refused, canonical
 from test_a_whole_role import LOCATOR, TOKEN
@@ -248,7 +250,13 @@ class TheVolumesOfARecovery(Volumes):
                  ("a link in the control folder", link("control/child-2.log"), U), ("the store is a link", lambda root: (shutil.rmtree(root / root.name.split("-")[0]), (root / root.name.split("-")[0]).symlink_to(self.base / "elsewhere")), U)]
         (self.base / "elsewhere").mkdir()
         (self.base / "elsewhere/of-somebody").write_bytes(b"x")
+        def both(**more):
+            return lambda root: (change("member-restore-intent.json", **more)(root), change("member-restore-complete.json", **more)(root))
+        away = lambda **more: lambda root: (root / "control/member-restore-away.json").write_bytes(canonical({"schema": "member-restore-away-v1", "member": root.name.split("-")[0], "locator": LOCATOR, **more}))  # noqa: E731
+        cases += [("a restore of another service", both(member="seo"), U), ("a restore with something more", both(more=1), U), ("a removal at another service", away(member="seo"), U), ("a removal with something more", away(more=1), U),
+                  ("the control folder is a link", lambda root: ((root / "control").rename(root / "x"), (root / "control").symlink_to(root / "x")), U), ("the store is a file", lambda root: (shutil.rmtree(root / root.name.split("-")[0]), (root / root.name.split("-")[0]).write_bytes(b"")), U)]
         cases += [("a link in the store", lambda root: (root / root.name.split("-")[0] / "x").symlink_to(self.base / "elsewhere"), U), ("a second name of a file", lambda root: os.link(self.base / "elsewhere/of-somebody", root / root.name.split("-")[0] / "x"), U)]
+        self.enterContext(patch.object(restore_again, "time", NS(sleep=lambda s: None)))
         for n, (what, spoil, word) in enumerate(cases):
             for m in ("ledger", "finance"):
                 with self.subTest(what, member=m):
@@ -262,6 +270,48 @@ class TheVolumesOfARecovery(Volumes):
                 p.unlink()
         (kept / "seo/control/leftovers").rmdir()
         self.assertEqual(self.said(kept / "seo", "seo"), U)
+
+    def test_an_application_replaces_a_file_while_it_is_looked_at(self):
+        """R38-SPL-3. Once is no reason for a new volume."""
+        root = self.broken() / "finance"
+        real, times = restore_again.plain, [1]
+
+        def plain(path, device):
+            if times[0]:
+                times[0] -= 1
+                raise FileNotFoundError(2, "it was just replaced")
+            return real(path, device)
+        with patch.object(restore_again, "plain", plain):
+            self.assertEqual(restore_again.look(root, "finance", LOCATOR), "AGAIN")
+            times[0] = 99
+            with self.assertRaisesRegex(Refused, "missing or unreadable"):
+                restore_again.look(root, "finance", LOCATOR)
+
+    def test_the_witnesses(self):
+        """R38-REV: the control file and the note that there was one are both gone. An application that ever ran has changed its store, and that is seen; a store as the restore left it may be put away."""
+        root = self.broken() / "finance"
+        for p in (root / "control").iterdir():
+            if p.name not in ("member-restore-intent.json", "member-restore-complete.json", "owner-state.lock"):
+                shutil.rmtree(p) if p.is_dir() else p.unlink()
+        self.assertEqual(self.said(root, "finance"), restore_again.UNCLEAR)  # it has booked an event
+        (root / "finance/fin_log.jsonl").write_bytes(whole.FILES["finance"]["fin_log.jsonl"])
+        self.assertEqual(restore_again.look(root, "finance", LOCATOR), "AGAIN")
+        (root / "finance/new").touch()
+        self.assertEqual(self.said(root, "finance"), restore_again.UNCLEAR)
+
+    def test_the_note_of_the_removal_fails_twice(self):
+        """R38-BLA-3."""
+        self.role()
+        root = self.base / "legal"
+        proof = {"schema": "member-restore-v1", "member": "legal", "set_id": LOCATOR["set_id"], "catalog_snapshot": LOCATOR["snapshot"], "catalog_sha256": LOCATOR["catalog_sha256"], "snapshot": "2" * 64, "manifest_sha256": "3" * 64, "application_start": "NOT_PERFORMED"}
+        (root / "control/member-restore-intent.json").write_bytes(canonical(proof))
+        (root / "legal/half").write_bytes(b"x")
+        real = os.replace
+        for _ in range(3):
+            with patch.object(os, "replace", lambda a, b: (_ for _ in ()).throw(OSError(28, "No space"))), self.assertRaises(OSError):
+                restore_again.put_away(root, "legal", LOCATOR, lambda: None)
+        self.assertIs(os.replace, real)
+        self.assertEqual((restore_again.put_away(root, "legal", LOCATOR, lambda: None), restore_again.look(root, "legal", LOCATOR)), ("AGAIN", "FRESH"))
 
     def test_putting_away(self):
         """Only what the restore has made, and all of it; the volume is then as fresh as before the first try."""
@@ -297,6 +347,60 @@ class TheVolumesOfARecovery(Volumes):
         self.assertEqual(sorted(str(p.relative_to(root)) for p in root.rglob("*")), ["backup", "control", "control/owner-state.lock", "legal"])
         self.assertEqual((stat.S_IMODE((root / "legal").stat().st_mode), restore_again.look(root, "legal", LOCATOR), away(root)), (0o700, "FRESH", "FRESH"))
         self.assertEqual({p: tree(kept / p) for p in beside}, beside)
+
+    def test_another_volume_is_mounted_below(self):
+        """R38-CF-2 a. A folder that lies on another device is not of this volume, wherever it is: refused, and nothing in it is touched."""
+        root = self.broken() / "finance"
+        (root / "finance/below").mkdir()
+        (root / "finance/below/of-somebody").write_bytes(b"x")
+        (root / "finance/below").joinpath("deeper").mkdir()
+        real = Path.lstat
+        for where in ("finance", "control", "finance/below", "finance/below/deeper", "finance/store", "control/leftovers", "control/member-restore-intent.json"):
+            with self.subTest(where):
+                self.assertEqual(restore_again.look(root, "finance", LOCATOR), "AGAIN")
+
+                def lstat(path, where=where):
+                    st = real(path)
+                    return os.stat_result((*st[:2], st.st_dev + 1, *st[3:])) if path == root / where else st
+                with patch.object(Path, "lstat", lstat):
+                    for ask in (lambda: restore_again.look(root, "finance", LOCATOR), lambda: restore_again.put_away(root, "finance", LOCATOR, lambda: None)):
+                        with self.assertRaisesRegex(Refused, "missing or unreadable"):
+                            ask()
+                self.assertTrue((root / "finance/below/of-somebody").exists())
+        shutil.rmtree(root / "finance/below")
+
+    def test_an_empty_store_beside_control_files(self):
+        """R38-CF-2 b. A store that is gone is no fresh volume: whatever its control files say, they stay."""
+        for n, name in enumerate(("owner-state.json", "idle-rearm.json", "child-1.log", "last-good.json", "member-restore-owner.json", "member-restore-complete.json")):
+            with self.subTest(name):
+                root = self.base / "gone" / str(n)
+                for folder in ("legal", "control", "backup"):
+                    (root / folder).mkdir(parents=True)
+                self.assertEqual(restore_again.look(root, "legal", LOCATOR), "FRESH")
+                (root / "control" / name).write_bytes(b"{}")
+                self.assertEqual(self.said(root, "legal"), restore_again.FOREIGN)
+        root = self.base / "gone/copies"
+        for folder in ("legal", "control", "backup/x"):
+            (root / folder).mkdir(parents=True)
+        self.assertEqual(self.said(root, "legal"), restore_again.FOREIGN)
+
+    def test_an_ordinary_start_needs_no_other_program_for_this_question(self):
+        """The launcher asks it before the programs of a supervisor are loaded."""
+        import ast
+        tree_ = ast.parse((_runtime_path.RUNTIME / "restore_files.py").read_text())
+        self.assertEqual([n for n in ast.walk(tree_) if isinstance(n, (ast.Import, ast.ImportFrom))], [])
+
+    def test_a_half_restored_store_is_no_store(self):
+        """R38-CF-2 c. Cut off in the middle of the restore itself."""
+        root = self.base / "half"
+        (root / "control").mkdir(parents=True)
+        for names, unfinished in (((), False), (("intent",), True), (("intent", "complete"), False), (("intent", "complete", "away"), True), (("away",), True)):
+            with self.subTest(names):
+                for name in names:
+                    (root / "control" / ("member-restore-%s.json" % name)).write_bytes(b"{}")
+                self.assertEqual(restore_again.unfinished(root), unfinished)
+                for p in (root / "control").iterdir():
+                    p.unlink()
 
     def test_cut_off_at_every_removal(self):
         """It goes on emptying; meanwhile it is taken for no store and for no empty volume."""
@@ -343,7 +447,169 @@ class TheVolumesOfARecovery(Volumes):
         self.goes_well(s, 3)
 
 
-@unittest.skipUnless(os.geteuid() == 0, "the supervisor of a service runs as root")
+class OnlyWithTheProof(Volumes):
+    """R38-REV-1. A restored store opens only with the proof, and each service knows that itself: whatever stands in the place of the coordinator, and whatever its volume holds."""
+
+    def state(self, name):
+        """A recovery that ended there; its services still run."""
+        s, real, call = self.role(), recovery_service.Service.line, whole.Client.call
+        if name == "before":
+            return s
+        at = {"two are restored": ("legal", "recovery-restore", "/submit"), "all are restored": ("finance", "recovery-source", "/status"), "two are started": ("compliance", "start", "/submit"), "all are checked": ("finance", "recovery-bind", "/submit"),
+              "two have the proof": ("legal", "recovery-bootstrap-retire", "/submit")}.get(name)
+
+        def cut(client, path, body):
+            if at and (client.member, body.get("action"), path) == at and body.get("boot") != "discover":
+                raise whole.Killed
+            return call(client, path, body)
+
+        def line(service, result):
+            if name == "at the line":
+                real(service, result)
+            raise whole.Killed
+        if name == "WAIT":
+            self.says_no["the money"] = OSError()
+        if name == "LOCKED":
+            self.says_no["the money"] = whole.recovery_controller.contradicts(Refused("charge binding"))
+        with patch.object(whole.Client, "call", cut), patch.object(recovery_service.Service, "line", line):
+            self.order()
+            self.soon(lambda: not s.worker.is_alive())
+        self.says_no.clear()
+        self.assertEqual(s.state, {"LOCKED": "LOCKED", "at the line": "REOPEN"}.get(name, "WAIT"))
+        return s
+
+    def services(self, how):
+        """still running, or deployed again with BACKUP_RECOVERY_MODE 0 or 1, as launcher.py decides."""
+        for m in MEMBERS if how != "running" else ():
+            if how == "1":
+                self.waits(m)
+                continue
+            if self.boots[m].owner is not None:
+                self.gone(self.boots[m].owner)
+            if restore_again.unfinished(self.base / m) or not any((self.base / m / m).iterdir()):
+                self.ports.pop(m)  # it does not start
+            else:
+                self.owners[m] = self.deploy(m)
+
+    def ordinary(self, volume):
+        """The place of the coordinator with the ordinary word on such a volume, and a person who then gives reopen. -> what was said."""
+        root = self.base / "recover"
+        if volume.startswith("before the disaster"):
+            root = self.base / "old"
+            root.mkdir()
+            (root / "run.json").write_bytes(canonical({"schema": 1, "run": five.RUN, "phase": "OPEN", "boots": dict.fromkeys(MEMBERS, "a" * 32), "receipts": {}, "barrier": None, "seals": {}, **({"number": 5} if "reopened" in volume else {})}))
+        if volume == "empty":
+            root = self.base / "empty"
+            root.mkdir()
+        if recovery_service.begun(root) and "older program" not in volume:  # Rollback brings back a program that does not look
+            return ["refuses to start"]  # admin_entrypoint, looked at below
+        c = self.w.c = coordinator.Coordinator(root, TOKEN, "p" * 40, recover=(root / "run.json").exists(), transport_credentials={"key_id": "k" * 25, "key": "s" * 31}, serve_control=False)
+        self.addCleanup(os.close, c.owner_fd)
+        self.paths(c)
+        self.serve("coordinator", c.catalog_status)
+        said = []
+        for do in (lambda: c.begin((root / "run.json").stat().st_size and volume != "empty"), lambda: repair_cli.operator_reopen(self.client)):
+            try:
+                said.append(str(do()))
+            except (Refused, TimeoutError) as exc:
+                said.append(str(exc))
+        return said
+
+    def walk(self, name):
+        for volume in ("of the recovery", "of the recovery, with an older program", "empty", "before the disaster", "before the disaster, once reopened"):
+            for how in ("running", "0", "1"):
+                with self.subTest(name, volume=volume, services=how):
+                    self.doCleanups()
+                    self.setUp()
+                    s, opened, real = self.state(name), [], five.Front.open
+                    self.ends(s)
+                    self.services(how)
+                    quick = whole.NS(time=whole.time.time, monotonic=lambda: whole.time.monotonic() * 200, sleep=lambda s: whole.time.sleep(s / 200))
+                    with patch.object(five.Front, "open", lambda front, opened=opened, real=real: opened.append(front) or real(front)), patch.object(coordinator, "time", quick), patch.object(whole.coordinator_rearm, "time", quick), patch.object(start_over, "time", quick), patch.object(repair_cli, "time", quick):
+                        said = self.ordinary(volume)
+                    self.assertEqual((opened, [o.front.opened for o in self.owners.values()]), ([], [False] * 5), said)
+                    self.assertFalse([v for o in self.owners.values() for v in o.journal.doc["operations"].values() if v["action"] == "publish"])
+                    for m in MEMBERS:  # the right programs again, and the same trigger
+                        self.waits(m)
+                    if name == "LOCKED":
+                        shutil.rmtree(self.base / "recover")
+                    self.s = None
+                    s = self.deployed()
+                    self.goes_well(s, s.tries + 1)
+
+    def test_begun_early(self):
+        for name in ("before", "two are restored", "all are restored"):
+            self.walk(name)
+
+    def test_begun(self):
+        for name in ("two are started", "all are checked", "two have the proof"):
+            self.walk(name)
+
+    def test_wait_and_locked(self):
+        for name in ("WAIT", "LOCKED"):
+            self.walk(name)
+
+    def test_with_the_proof(self):
+        """From the permit of the bootstrap on: a service that has it needs nothing more, and one that has it not yet refuses."""
+        for name, proved in (("two have the proof", ["ledger", "finance"]), ("all five have the proof", list(MEMBERS)), ("at the line", list(MEMBERS))):
+            with self.subTest(name):
+                self.doCleanups()
+                self.setUp()
+                self.ends(self.state(name))
+                self.assertEqual([m for m, o in self.owners.items() if restore_again.unproved(o.root, o.journal.doc) is None], proved)
+
+    def test_what_is_said(self):
+        """By the services to an ordinary first start and to a person's reopening, and by the coordinator on the volume of the recovery."""
+        import admin_entrypoint
+        word = restore_again.UNPROVED
+        self.ends(self.state("WAIT"))
+        self.services("0")
+        for m, o in self.owners.items():
+            body = {"member": m, "boot": o.boot, "run": five.RUN, "action": "start", "operation": five.RUN + ":" + m + ":start:1"}
+            before = tree(self.base / m)
+            for action in ("start", "verify", "publish", "seal"):
+                order = {**body, "action": action, "operation": five.RUN + ":" + m + ":" + action + ":1"}
+                o.journal.recovered = False
+                for answer in ({"waits": True}, {"waits": True, "recovers": {**restore_again.copy_of(json.loads((self.base / m / "control" / restore_again.INTENT).read_bytes())), "set_id": "cold-" + "9" * 32}}):
+                    with patch("owner.Client", lambda *a, answer=answer: NS(call=lambda path, body: answer)), self.assertRaisesRegex(Refused, "not proved"):
+                        o.dispatch("/submit", order)
+            right = {"waits": True, "recovers": restore_again.copy_of(json.loads((self.base / m / "control" / restore_again.INTENT).read_bytes()))}
+            for action in ("publish", "close", "seal", "retire"):  # not even a recovery of this copy, before there is the proof
+                with patch("owner.Client", lambda *a: NS(call=lambda path, body: right)), self.assertRaisesRegex(Refused, "not proved"):
+                    o.dispatch("/submit", {**body, "action": action, "operation": five.RUN + ":" + m + ":" + action + ":1"})
+            with self.assertRaisesRegex(Refused, "not proved"):
+                owner_rearm.first(o, {"by": "PERSON"}, "close")
+            with self.assertRaisesRegex(Refused, "not proved"):
+                o.dispatch("/submit", {k: body[k] for k in ("member", "boot", "run")} | {"action": "start-over"})
+            with self.assertRaisesRegex(Refused, "not proved"):
+                import owner
+                owner.Owner.effect(o, "publish", five.RUN)
+            with self.assertRaisesRegex(Refused, "BACKUP_RECOVERY_MODE=1"):
+                o.dispatch("/status", {"action": "recovery-restore", "member": m, "boot": "discover", "locator": LOCATOR})
+            self.assertEqual(tree(self.base / m), before)
+            o.journal.recovered = True
+        said = self.ordinary("before the disaster, once reopened")
+        self.assertIn(word, said[-1] + str(getattr(self.w.c, "why_shut", "")) + word * (recovery_owner_boot.told(Refused(word)) in str(getattr(self.w.c, "why_shut", ""))))
+        env = {"role": "coordinator", "token": TOKEN, "password": "p", "credentials": {}}
+        with patch.object(admin_entrypoint, "configuration", lambda e, argv: env), patch("capacity_policy.initialize"), patch.object(admin_entrypoint, "volume", lambda: self.base / "place"), patch.object(admin_entrypoint.os, "getuid", lambda: 0), patch.object(admin_entrypoint.signal, "signal"), \
+                patch.object(coordinator, "Coordinator", lambda *a, **k: self.fail("it must not be made")):
+            (self.base / "place").mkdir()
+            shutil.copytree(self.base / "recover", self.base / "place/control")
+            with self.assertRaisesRegex(Exception, "use the role recover"):
+                admin_entrypoint.main({}, ["coordinator"])
+
+    def test_the_volume_of_the_role(self):
+        root = self.base / "x"
+        self.assertFalse(recovery_service.begun(root))
+        root.mkdir()
+        (root / "recovery-service.lock").touch()  # it only waited
+        self.assertFalse(recovery_service.begun(root))
+        for name in ("recovery-selection.json", "recovery-why.json", "recovery-tries.json", "recovery-locked.json", "recovery-bootstrap.json", "recovery-service-result.json", "try-before"):
+            (root / name).write_bytes(b"{}")
+            self.assertTrue(recovery_service.begun(root), name)
+            (root / name).unlink()
+
+
 class TheRealSupervisor(unittest.TestCase):
     """Two tries in one container with the real owner.Owner: its ports, its locks and its folder are free again for the second one. Only the application is a stand-in."""
 
@@ -354,15 +620,20 @@ class TheRealSupervisor(unittest.TestCase):
         root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         for name in ("legal", "control"):
             (root / name).mkdir(mode=0o700)
-        proof = {"schema": "member-restore-v1", "member": "legal", "set_id": LOCATOR["set_id"], "catalog_snapshot": LOCATOR["snapshot"], "catalog_sha256": LOCATOR["catalog_sha256"], "snapshot": "2" * 64, "manifest_sha256": "3" * 64, "application_start": "NOT_PERFORMED"}
+        proof = {"schema": "member-restore-v1", "member": "legal", "set_id": LOCATOR["set_id"], "catalog_snapshot": LOCATOR["snapshot"], "catalog_sha256": LOCATOR["catalog_sha256"], "snapshot": "2" * 64, "manifest_sha256": whole.hashlib.sha256(canonical({"member": "legal", "set_id": LOCATOR["set_id"], "files": {"store": {"bytes": 1, "sha256": whole.hashlib.sha256(b"x").hexdigest()}}})).hexdigest(), "application_start": "NOT_PERFORMED"}
         for name in ("intent", "complete"):
             (root / "control" / ("member-restore-%s.json" % name)).write_bytes(canonical(proof))
         (root / "legal/store").write_bytes(b"x")
-        os.chown(root / "legal", 10001, 10001)
+        (root / "legal").chmod(0o777)  # as an application may leave it
+        if os.geteuid() == 0:
+            os.chown(root / "legal", 10001, 10001)
+        given, real = [], os.chown  # without root nobody can give a folder away: then only what is asked of the system is looked at, here and nowhere else
         with self.assertRaisesRegex(Exception, "OWNED_DIRECTORY"):
             member_restore._directory(root / "legal")
-        self.assertEqual(restore_again.put_away(root, "legal", LOCATOR, lambda: None), "AGAIN")
+        with patch.object(restore_again.os, "chown", lambda path, *who: (given.append((path, *who)), real(path, *who))):
+            self.assertEqual(restore_again.put_away(root, "legal", LOCATOR, lambda: None), "AGAIN")
         member_restore._directory(root / "legal")
+        self.assertEqual(given, [(root / "legal", os.geteuid(), os.getegid())])
         self.assertEqual((os.listdir(root / "legal"), os.listdir(root / "control")), ([], ["owner-state.lock"]))
 
     def test_a_second_try(self):
@@ -384,40 +655,41 @@ class TheRealSupervisor(unittest.TestCase):
             (root / "legal/store").write_bytes(b"x")
             return proof
         import dual_stack
-        if not Path("/run/cold").exists():
-            self.addCleanup(lambda: Path("/run/cold").exists() and Path("/run/cold").rmdir())
+        runtime = Path(self.enterContext(tempfile.TemporaryDirectory()))  # only root may make /run/cold
+        self.enterContext(patch.object(owner, "Path", lambda *p: runtime if p == ("/run/cold",) else Path(*p)))
         real = dual_stack.DualStackMixin.__init__
         plain = lambda server, address, *a, **k: real(server, ("127.0.0.1", address[1]), *a, **k)  # noqa: E731  (this machine may have no IPv6)
         for thing, name, value in ((os, "chown", lambda *a: None), (sys, "stdout", whole.io.StringIO()), (dual_stack.DualStackMixin, "__init__", plain)):
             self.enterContext(patch.object(thing, name, value))
-        try:
-            with patch("volume_layout.member_root", lambda *a: root):
-                front = Front({"legal": 27000}, bind="::", port=27001)
-                boot = recovery_owner_boot.RestoreBoot(cfg, root=root, restore=restore, construct=owner.Owner, prerequisites=lambda cfg: None, front=front)
-                seen = []
-                for n in range(3):
-                    body = {"action": "recovery-restore", "member": "legal", "locator": LOCATOR, "boot": boot.boot, "try": str(n) * 32, "operation": "restore-" + whole.hashlib.sha256(canonical({"member": "legal", "locator": LOCATOR})).hexdigest()}
-                    boot.dispatch("/submit", body)
-                    boot.worker.join()
-                    v = boot.dispatch("/status", body)
-                    self.assertEqual((v["state"], v.get("why")), ("DONE", None))
-                    o = boot.owner
-                    c = http.client.HTTPConnection("127.0.0.1", 27001, timeout=5)
-                    c.request("GET", "/health")
-                    self.assertEqual(c.getresponse().status, 200)
-                    c.close()
-                    self.assertEqual((o.phase, o.journal.recovered, boot.dispatch("/status", {"member": "legal", "boot": "discover"})["boot"]), ("CLOSED", False, o.boot))
-                    o.child = subprocess.Popen(["sleep", "900"], start_new_session=True)
-                    self.addCleanup(o.child.wait)
-                    self.addCleanup(o.child.kill)
-                    o.phase = "VERIFIED_CLOSED"
-                    seen.append(o)
-                self.assertEqual([x.child.poll() for x in seen], [-9, -9, None])
-                boot.end()
-        except OSError as exc:
-            if exc.errno == 98:
-                self.skipTest("another program has the ports of a service here")
-            raise
+        for _ in range(600):  # the fixed ports of a service: another test of this machine may have them for a moment
+            try:
+                Front({"legal": 27000}, bind="::", port=27001).stop()
+                break
+            except OSError:
+                whole.time.sleep(.1)
+        with patch("volume_layout.member_root", lambda *a: root):
+            front = Front({"legal": 27000}, bind="::", port=27001)
+            boot = recovery_owner_boot.RestoreBoot(cfg, root=root, restore=restore, construct=owner.Owner, prerequisites=lambda cfg: None, front=front)
+            seen = []
+            for n in range(3):
+                body = {"action": "recovery-restore", "member": "legal", "locator": LOCATOR, "boot": boot.boot, "try": str(n) * 32, "operation": "restore-" + whole.hashlib.sha256(canonical({"member": "legal", "locator": LOCATOR})).hexdigest()}
+                boot.dispatch("/submit", body)
+                boot.worker.join()
+                v = boot.dispatch("/status", body)
+                self.assertEqual((v["state"], v.get("why")), ("DONE", None))
+                o = boot.owner
+                c = http.client.HTTPConnection("127.0.0.1", 27001, timeout=5)
+                c.request("GET", "/health")
+                self.assertEqual(c.getresponse().status, 200)
+                c.close()
+                self.assertEqual((o.phase, o.journal.recovered, boot.dispatch("/status", {"member": "legal", "boot": "discover"})["boot"]), ("CLOSED", False, o.boot))
+                o.child = subprocess.Popen(["sleep", "900"], start_new_session=True)
+                self.addCleanup(o.child.wait)
+                self.addCleanup(o.child.kill)
+                o.phase = "VERIFIED_CLOSED"
+                seen.append(o)
+            self.assertEqual([x.child.poll() for x in seen], [-9, -9, None])
+            boot.end()
 
 
 for name in [n for n in dir(whole.TheRecovery) if n.startswith("test_")]:  # they have run in their own module

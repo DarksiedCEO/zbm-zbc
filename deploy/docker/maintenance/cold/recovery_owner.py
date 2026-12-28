@@ -7,7 +7,7 @@ import base64,hashlib,json,re,threading,http.client,socket,time
 from owner_wire import Refused,canonical
 from metadata_retirement import read
 from under_way import SILENCE
-CAP=4*1048576
+CAP=4*1048576;ABSENT='the application does not know it'
 
 def install(o):
  old=o.dispatch;lock=threading.RLock();binding=None;profile=None;results={}
@@ -32,6 +32,7 @@ def install(o):
     except OSError:pass
     sock.close()
    timer=threading.Timer(20,expire);timer.start();c.request('GET',path,headers=headers);r=c.getresponse();raw=r.read(CAP+1)
+   if r.status==404:raise Refused(ABSENT)
    if r.status!=200 or len(raw)>CAP:raise Refused('native read refused')
    return raw
   finally:
@@ -83,14 +84,15 @@ def install(o):
    if path=='/submit':
     if set(body)!={'member','boot','action','key','sample'}:raise Refused('read schema')
     if identity in results:return {'state':results[identity]['state']}
+    for earlier in [i for i,v in results.items() if i[0]==key and v['state']!='PENDING']:results.pop(earlier) # one reading of a kind is kept: the last one
     if any(v['state']=='PENDING' for v in results.values()) or sum(len(v.get('raw',b'')) for v in results.values())+CAP>8*1048576:raise Refused('read capacity')
     results[identity]={'state':'PENDING'}
     def work():
      try:
       closed();raw=native(key);closed()
       with lock:results[identity]={'state':'DONE','raw':raw,'sha256':hashlib.sha256(raw).hexdigest()}
-     except BaseException:
-      with lock:results[identity]={'state':'UNKNOWN'}
+     except BaseException as exc:
+      with lock:results[identity]={'state':'ABSENT' if str(exc)==ABSENT else 'UNKNOWN'}
     threading.Thread(target=work,name='fixed-recovery-read',daemon=False).start();return {'state':'PENDING'}
    if set(body)!={'member','boot','action','key','sample','offset'} or type(body['offset'])is not int or body['offset']<0 or body['offset']%12288:raise Refused('read status')
    v=results.get(identity)

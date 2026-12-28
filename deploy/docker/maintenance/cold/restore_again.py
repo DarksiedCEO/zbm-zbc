@@ -6,19 +6,21 @@ Of this restore: member-restore-intent.json is written when the volume was found
 publication (not even one that was only begun), no reopening and no backup, and nothing else lies there that only a business in use writes. member-restore-owner.json
 says that there was a control file: if that is gone, nobody knows any more. member-restore-away.json is written before the first removal: a cut there goes on
 emptying and is never taken for a store."""
-import fcntl,os,re,shutil,stat
+import fcntl,hashlib,os,re,shutil,stat,time
 from pathlib import Path
 from owner_wire import Refused,canonical,decode
 from leftover import publish,sync
 from metadata_retirement import read
 from original_repair import LOCK
+from restore_files import INTENT,COMPLETE,OWNER,AWAY,SCRATCH,unfinished
 JOURNAL='owner-state.json';HELD='owner-state.lock'
-INTENT='member-restore-intent.json';COMPLETE='member-restore-complete.json';OWNER='member-restore-owner.json';AWAY='member-restore-away.json';SCRATCH='member-restore-scratch'
 PROOF={'schema','member','set_id','catalog_snapshot','catalog_sha256','snapshot','manifest_sha256','application_start'}
 BEFORE={HELD,SCRATCH,INTENT+'.tmp'} # all that can lie there before the first byte
 OURS=re.compile(r'owner-state\.(json|lock|tmp)|member-restore-(intent|complete|owner|away)\.json(\.tmp)?|member-restore-scratch|leftovers|child-[1-9][0-9]{0,9}(\.old)?\.log')
 FOREIGN='this volume holds a store of no restore';ANOTHER='this volume holds the restore of another copy';OPENED='this service was opened after its restore'
 UNCLEAR='a control file of this volume is missing or unreadable';RUNS='its program does not end; deploy it again first'
+EMPTY='this service waits for a restore on an empty volume'
+UNPROVED='this restored store is not proved; the role recover and recover-trigger come first'
 def folder(path):
  st=path.lstat()
  if not stat.S_ISDIR(st.st_mode) or path.resolve()!=path:raise Refused(UNCLEAR)
@@ -35,6 +37,12 @@ def unopened(j,member):
  if type(j)is not dict or j.get('member')!=member or type(j.get('operations'))is not dict:raise Refused(UNCLEAR)
  if set(j)-{'schema','member','boot','run','operations','last_recovery'} or any(type(v)is not dict or v.get('action')not in ('start','verify') for v in j['operations'].values()):raise Refused(OPENED)
 def look(root,member,locator):
+ """once(), and once more before it says that something is unclear: an application that still runs may have replaced a file at that very moment."""
+ try:return once(root,member,locator)
+ except Refused as exc:
+  if str(exc)!=UNCLEAR:raise
+ time.sleep(.1);return once(root,member,locator)
+def once(root,member,locator):
  """Changes nothing. FRESH: an empty volume. AGAIN: what is there may be put away. AWAY: somebody was cut off while doing that. Everything else is refused."""
  root=Path(root);store=root/member;control=root/'control';backup=root/'backup'
  try:
@@ -57,12 +65,27 @@ def look(root,member,locator):
  if JOURNAL in names:
   unopened(record(control/JOURNAL),member)
   if COMPLETE not in names and not going:raise Refused(UNCLEAR)
- elif not going and (OWNER in names or any(n.startswith(('child-','leftovers')) for n in names)):raise Refused(UNCLEAR)
+ elif not going and (OWNER in names or any(n.startswith(('child-','leftovers')) for n in names) or COMPLETE in names and not untouched(store,member,v)):raise Refused(UNCLEAR)
  if COMPLETE in names and not going and record(control/COMPLETE)!=v:raise Refused(UNCLEAR)
  try:
   for p in (store,*(control/n for n in names)):plain(p,device)
  except OSError:raise Refused(UNCLEAR) from None
  return 'AWAY' if going else 'AGAIN'
+def untouched(store,member,proof):
+ """Without a control file no application was ever started here: then the store is still, byte for byte, what the restore wrote."""
+ from cold_capture import stored
+ try:return hashlib.sha256(canonical({'member':member,'set_id':proof['set_id'],'files':stored(store)})).hexdigest()==proof['manifest_sha256']
+ except (OSError,RuntimeError):return False
+def copy_of(v):return {k:v[k] for k in ('set_id','catalog_snapshot','catalog_sha256')}
+def unproved(root,journal):
+ """A restore has filled this volume, and no coordinator has proved it: last_recovery comes into the control file only with the permit of the one that has
+ reconciled everything (recovery_bootstrap). -> None, or which copy it is ({} if that cannot be read). It asks nobody: what the coordinator is, knows or has lost does not matter."""
+ control=Path(root);names={p.name for p in control.iterdir()}
+ if not names&{INTENT,COMPLETE,OWNER,AWAY} or type((journal.get('last_recovery')or{}).get('proof'))is dict and AWAY not in names:return None
+ try:v=record(control/INTENT);return copy_of(v) if AWAY not in names and COMPLETE in names and set(v)==PROOF else {}
+ except (Refused,TypeError):return {}
+def require_proved(o):
+ if unproved(o.root,o.journal.doc)is not None:raise Refused(UNPROVED)
 def remove(path):
  if path.is_dir() and not path.is_symlink():shutil.rmtree(path)
  else:path.unlink()
@@ -76,7 +99,7 @@ def put_away(root,member,locator,ended):
     except OSError:raise Refused(RUNS) from None
   ended();found=look(root,member,locator)
   if found!='FRESH':
-   if found=='AGAIN':publish(control/AWAY,canonical({'schema':'member-restore-away-v1','member':member,'locator':locator}))
+   if found=='AGAIN':publish(control/AWAY,canonical({'schema':'member-restore-away-v1','member':member,'locator':locator}),keep=False)
    for p in store.iterdir():remove(p)
    os.chown(store,os.geteuid(),os.getegid());store.chmod(0o700);sync(store)
   for p in list(control.iterdir()):
@@ -86,7 +109,3 @@ def put_away(root,member,locator,ended):
   return found
  finally:
   for fd in held:os.close(fd)
-def unfinished(root):
- """Not a store: a restore was cut off here, or is being put away. No ordinary service starts on it."""
- control=Path(root)/'control';there=lambda n:(control/n).exists() or (control/n).is_symlink()
- return there(AWAY) or there(INTENT) and not there(COMPLETE)

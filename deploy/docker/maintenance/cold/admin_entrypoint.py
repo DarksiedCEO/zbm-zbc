@@ -147,6 +147,8 @@ def main(env=None,argv=None):
  else:
   from coordinator import Coordinator
   from intake_gateway import server
+  from recovery_service import begun
+  if begun(root/'control'):raise Refused('this volume holds a recovery that is not over; use the role recover')
   retained=(root/'control/run.json').exists()
   co=Coordinator(root/'control',c['token'],c['password'],recover=retained,transport_credentials=c['credentials'])
   srv=server(co.front);thread=threading.Thread(target=srv.serve_forever,daemon=True);thread.start()

@@ -50,12 +50,13 @@ JUDGED = {
     ("owner_rearm.py", "why", "word(exc)"): (), ("start_over.py", "why", "'START_OVER'"): (), ("left_in_order.py", "why", "'STOP'"): (), ("left_in_order.py", "why", "'LEFT_IN_ORDER'"): (),
     ("owner.py", "say", "'INTERRUPTED_WRITE_PUT_ASIDE'"): (), ("owner.py", "say", "self.why"): (), ("coordinator.py", "say", "reason"): (), ("supervisor_log.py", "say", "word(exc)"): (),
     ("admin_entrypoint.py", "say", "'ARMED'"): (), ("admin_entrypoint.py", "say", "'ALERTS_REFUSED_' + trouble if trouble else 'ALERTS_GO_ON'"): ("ALERTS_GO_ON",), ("telling.py", "say", "'ALERT'"): ("ALERT",),
+    ("self_open.py", "judge", "'STAYS_SHUT_' + word(Refused(EMPTY if EMPTY in empty.values() else UNPROVED))"): (),  # round 10: a volume was replaced, or holds a restore that nobody proved
     ("coordinator.py", "tell", "'OPENED_BUT_NOT_YET_WRITTEN'"): (),  # round 9: open, and the file does not say so yet; during a backup the copy still goes on
     ("self_open.py", "tell", "reason"): (),  # NO_ANSWER_FOR_15_MINUTES_WHILE_<work>: all five are shut
     # The role recover and BACKUP_RECOVERY_MODE=1, in no sitting: their lines have keys that the runner refuses (test_a_recovery_is_no_sitting).
     ("recovery_service.py", "say", "v['word']"): (), ("recovery_owner_boot.py", "say", "'BROKEN_RESTORE_PUT_AWAY'"): (),
     **{("recovery_service.py", "why", x): () for x in (
-        "kept(self.root / WHY)", "{'word': told(exc), 'member': getattr(exc, 'member', None)}", "{'word': word, 'member': member}", "{'word': why, 'member': member}", "self.why or {'word': '', 'member': None}",
+        "certain(self.root / WHY)", "self.why or {'word': 'THE_TRY_BROKE_OFF', 'member': None}", "{'word': word, 'member': member}", "{'word': why, 'member': member}", "self.why or {'word': '', 'member': None}",
         "{'word': 'THE_VOLUME_OF_ANOTHER_COORDINATOR', 'member': None}", "None", "why['why'] if why and why.get('why') else {'word': 'THE_PROGRAM_ENDED_IN_THE_MIDDLE', 'member': None}")},
     ("repair_cli.py", "why", "v['why'] or {'reason': 'it stays shut', 'member': None}"): ()}  # for the person's screen, no log
 ACTIONS = {"start", "verify", "publish", "close", "stop", "seal", "restart", "upload", "verify_remote", "cleanup", "retire"}  # what owner.dispatch takes: each is a word of its log
@@ -173,7 +174,9 @@ class RoundNine(act.Base):
         silent = self.said("NO_ANSWER_FOR_15_MINUTES_WHILE_REOPENING", opened=False, member="legal")
         self.each(CONTROL, [
             ("not yet written", act.more_lines(ev, "coordinator", early), "COORDINATOR_NOT_OPEN"), ("written, and that word is the last", act.more_lines(ev, "coordinator", self.said("OPENED_BUT_NOT_YET_WRITTEN")), "COORDINATOR_NOT_OPEN"),
-            ("OPENED before the file says so", act.more_lines(ev, "coordinator", early, self.said("OPENED", "PUBLISHING")), "COORDINATOR_NOT_OPEN"), ("silent", act.more_lines(ev, "coordinator", silent), "COORDINATOR_NOT_OPEN")])
+            ("OPENED before the file says so", act.more_lines(ev, "coordinator", early, self.said("OPENED", "PUBLISHING")), "COORDINATOR_NOT_OPEN"), ("silent", act.more_lines(ev, "coordinator", silent), "COORDINATOR_NOT_OPEN"),
+            *((w, act.more_lines(ev, "coordinator", self.said("STAYS_SHUT_" + w, opened=False, member="legal")), "COORDINATOR_NOT_OPEN") for w in fixed_words() if w.startswith(("THIS_RESTORED_STORE_", "THIS_SERVICE_WAITS_FOR_A_RESTORE")))])
+        self.assertEqual(len([w for w in fixed_words() if w.startswith(("THIS_RESTORED_STORE_", "THIS_SERVICE_WAITS_FOR_A_RESTORE"))]), 2)
         self.assertIsNone(self.close(CONTROL, act.more_lines(ev, "coordinator", silent, early, self.said("FOUND_OPEN"))))
 
     def test_a_recovery_is_no_sitting(self):
@@ -433,6 +436,11 @@ def say():
                 elif how == "left in order":
                     w.deploy("legal", clean=True)
                     settle()
+                elif how == "the last write came late":  # the end of publish(), whose write of run.json has failed; then start() says OPENED
+                    w.c.save({**w.c.doc, "phase": "PUBLISHING"})
+                    w.c.tell("OPENED_BUT_NOT_YET_WRITTEN", cause="OSError")
+                    w.c.tell("OPENED")
+                    settle()
                 elif how == "too often":
                     for _ in range(self_open.MOST + 1):
                         w.deploy("seo", clean=True)
@@ -515,7 +523,7 @@ def say():
             self.a_refused_backup()
             self.a_backup()
             self.the_trigger()
-            for how in ("killed", "killed, then reopened by a person", "silent for a moment", "silent", "silent, then back", "the observer does not run", "the observer runs again", "reopened, and then the observer is gone", "no backup can begin, and a person reopens", "left in order", "too often", "coordinator deployed again", "coordinator deployed again over a lost owner"):
+            for how in ("killed", "killed, then reopened by a person", "silent for a moment", "silent", "silent, then back", "the observer does not run", "the observer runs again", "reopened, and then the observer is gone", "no backup can begin, and a person reopens", "left in order", "the last write came late", "too often", "coordinator deployed again", "coordinator deployed again over a lost owner"):
                 self.lost(how)
 
     class Observer(mails.Sitting):
@@ -626,7 +634,7 @@ def say():
 class TheRealLines(act.Base):
     SHUT = {"killed": "STAYS_SHUT_OWNER_WAS_NOT_LEFT_IN_ORDER", "silent for a moment": "WAITS_FOR_AN_OWNER", "silent": "STAYS_SHUT_OWNER_DOES_NOT_ANSWER", "too often": "STAYS_SHUT_TOO_OFTEN",
             "coordinator deployed again over a lost owner": None}
-    OPEN = {"silent, then back": "FOUND_OPEN", "a backup was refused": "FOUND_OPEN", "the observer runs again": "FOUND_OPEN", "a backup was refused, later all is well": "FOUND_OPEN", "killed, then reopened by a person": "OPENED", "left in order": "OPENED", "coordinator deployed again": "FOUND_OPEN"}
+    OPEN = {"silent, then back": "FOUND_OPEN", "a backup was refused": "FOUND_OPEN", "the observer runs again": "FOUND_OPEN", "a backup was refused, later all is well": "FOUND_OPEN", "killed, then reopened by a person": "OPENED", "left in order": "OPENED", "coordinator deployed again": "FOUND_OPEN", "the last write came late": "FOUND_OPEN"}
 
     def test_the_last_line_of_the_coordinator(self):
         told = real_lines()
@@ -657,8 +665,11 @@ class TheRealLines(act.Base):
             self.assertEqual((json.loads(told[how][1][-1].split(" ", 1)[1])["reason"], told[how][2]), (word, True), how)
             row = act.more_lines(ev, "coordinator", *told[how][1])["supervisor_logs"]["coordinator"]
             sr.coordinator_is_open(sr.supervisor_lines({"coordinator": row}, ("coordinator",))["coordinator"])  # read as a close reads them
+        late = told["the last write came late"][1]  # round 10 of the programs: the word comes once more when the file says OPEN
+        self.assertEqual([[x[k] for k in ("reason", "phase")] for x in (json.loads(y.split(" ", 1)[1]) for y in late)], [["OPENED_BUT_NOT_YET_WRITTEN", "PUBLISHING"], ["OPENED", "PUBLISHING"], ["FOUND_OPEN", "OPEN"]])
+        self.each(CONTROL, [("before it was written", act.more_lines(ev, "coordinator", *late[:-1]), "COORDINATOR_NOT_OPEN")])
         self.assertIn('"stage"', told["a backup was refused, later all is well"][1][0])
-        self.assertIsNone(self.close(CONTROL, act.more_lines(ev, "coordinator", *told["the observer runs again"][1], *told["left in order"][1], *told["a backup was refused, later all is well"][1])))
+        self.assertIsNone(self.close(CONTROL, act.more_lines(ev, "coordinator", *told["the observer runs again"][1], *told["left in order"][1], *told["a backup was refused, later all is well"][1], *late)))
 
     def test_the_last_line_of_the_observer(self):
         told = real_lines()
@@ -1012,7 +1023,7 @@ class TheLinesOfALog(unittest.TestCase):
             "'OWNER_' + m.upper() + '_' + word(exc)", "'OWNER_' + m.upper() + '_KNOWS_ANOTHER_LAST_BACKUP'", "'OWNER_' + m.upper() + '_NOT_OPEN_AND_IDLE'", "word(exc)"})
         floor = next(n for n in ast.walk(ast.parse((COLD / "idle_rearm.py").read_text())) if isinstance(n, ast.FunctionDef) and n.name == "floor")
         self.assertEqual({ast.unparse(n.args[0]) for n in ast.walk(floor) if isinstance(n, ast.Call) and getattr(n.func, "id", None) == "Refused"}, {"OLDER", "FIT", "COORDINATOR"})  # word(exc): one of these three
-        volumes = [w for w in fixed_words() if w.startswith("THE_VOLUME")]
+        volumes = [w for w in fixed_words() if w.startswith("THE_VOLUME") and w != "THE_VOLUME_OF_THIS_ROLE_CANNOT_BE_READ_DEPLOY_IT_AGAIN"]  # that one: only the role recover, of itself
         self.assertEqual(len(volumes), 3)
         first = ["STAYS_SHUT_" + x for x in ("PHASE_FAILED", "PHASE", "RUN_NOT_IDLE", "OPERATION_NOT_DONE", "INTERRUPTED_WRITE", "REARM_NOT_DONE", "ADVANCE_NOT_DONE", *("OWNER_" + o.upper() + y for o in OWNERS for y in ("_UNEXPECTED", "_KNOWS_ANOTHER_LAST_BACKUP", "_NOT_OPEN_AND_IDLE")))]
         for word in (*first, *("STAYS_SHUT_" + w for w in volumes), "FIRST_START", "START_OVER", "FOUND_OPEN", "INTERRUPTED_WRITE_PUT_ASIDE", "REOPEN_BY_PERSON", "BACKUP_ENDED_COMPLETE", "BACKUP_BEGINS", "BACKUP_REFUSED_COORDINATOR_NOT_READY"):

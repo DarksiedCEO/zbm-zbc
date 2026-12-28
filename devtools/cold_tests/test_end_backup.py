@@ -3,10 +3,12 @@ import errno
 import fcntl
 import os
 import signal
+import tempfile
 import threading
 import time
 import unittest
 import warnings
+from pathlib import Path
 from types import SimpleNamespace as NS
 from unittest.mock import patch
 
@@ -126,12 +128,13 @@ class TheEnd(Person):
     def test_an_owner_takes_the_next_step_while_the_thread_of_the_last_one_ends(self):
         """After the shutting such a refusal would have left all five shut."""
         import owner
+        w_root = Path(self.enterContext(tempfile.TemporaryDirectory()))  # a control folder without a restore
         for phase, taken in (("DONE", True), ("PENDING", False)):
             with self.subTest(phase):
                 asked = []
                 t = threading.Thread(target=time.sleep, args=(.4,))
                 t.start()
-                o = NS(mutex=threading.RLock(), member="seo", boot="b", leaving=False, fenced=False, worker=t, repairs=NS(worker=None, resolved=dict), view=lambda op=None: {}, visible_operations=dict, token="c" * 64,
+                o = NS(mutex=threading.RLock(), member="seo", boot="b", leaving=False, fenced=False, worker=t, repairs=NS(worker=None, resolved=dict), view=lambda op=None: {}, visible_operations=dict, token="c" * 64, root=w_root,
                        journal=NS(recovered=False, doc={"operations": {"x": {"phase": phase}}}, begin=lambda *a, **k: asked.append(a) and False))
                 body = {"member": "seo", "boot": "b", "run": RUN, "action": "stop", "operation": RUN + ":seo:stop:1"}
                 if taken:

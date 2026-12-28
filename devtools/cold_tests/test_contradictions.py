@@ -51,6 +51,10 @@ SCOPE = {"account": "acct_test", "invoice": "inv_test", "client": "client_test",
 
 
 class Contradictions(unittest.TestCase):
+    def setUp(self):
+        self.slept = []
+        self.clock = NS(sleep=self.slept.append, time=lambda: 0, monotonic=lambda: 0)
+
     def ends(self, stripe, spoil=lambda snapshot: None):
         """The reads and the comparison of a recovery. -> None, or what ended it."""
         v = test_provider_recovery.Tests().make(Patient(stripe, 0))
@@ -58,7 +62,8 @@ class Contradictions(unittest.TestCase):
         snapshot = test_money_recovery.fixture()
         spoil(snapshot)
         try:
-            v.reconcile(inventory, snapshot)
+            with patch.object(provider_recovery, "time", self.clock):
+                v.reconcile(inventory, snapshot)
         except ValueError as exc:
             return exc
 
@@ -104,9 +109,32 @@ class Contradictions(unittest.TestCase):
                 out["data"].insert(0, {**out["data"][0], "id": "evt_two", "created": 5000})
             return kind, status, out
         stripe._call = call
-        with self.assertRaisesRegex(provider_recovery.Refused, "inventory changed") as no:
+        with patch.object(provider_recovery, "time", NS(sleep=self.slept.append, time=lambda: 6000, monotonic=lambda: 0)), self.assertRaisesRegex(provider_recovery.Refused, "inventory changed") as no:
             v.reconcile(inventory, test_money_recovery.fixture())
         self.assertFalse(marked(no.exception))
+
+    def test_a_difference_has_to_stand(self):
+        """R38-SPL-1. Whatever moves at Stripe within the pause, also only the event list, is a delay. What stays the same is a contradiction, and only then."""
+        moves = {"the event comes": lambda s: setattr(s, "late", True), "the refund grows": lambda s: setattr(s, "changed", ("/v1/payment", ("latest_charge", "amount_refunded"), 70000)),
+                 "it fits again": lambda s: setattr(s, "changed", None), "another difference": lambda s: setattr(s, "changed", ("/v1/checkout", ("payment_status",), "unpaid")), "nothing": lambda s: None}
+        for what, move in moves.items():
+            with self.subTest(what):
+                stripe, slept = Stripe(), []
+                stripe.late, real = False, stripe._call
+                v = test_provider_recovery.Tests().make(Patient(stripe, 0))
+                inventory = v.inventory()
+                stripe.changed = ("/v1/payment", ("latest_charge", "amount_refunded"), 60000)
+
+                def call(method, path, query=None, stripe=stripe, real=real):
+                    kind, status, out = real(method, path, query)
+                    if path == "/v1/events" and stripe.late and dict(query)["created[lte]"] != "110":
+                        out["data"].insert(0, {**out["data"][0], "id": "evt_two", "created": 5000})
+                    return kind, status, out
+                stripe._call = call
+                clock = NS(sleep=lambda n, move=move, stripe=stripe, slept=slept: (slept.append(n), move(stripe)), time=lambda: 6000, monotonic=lambda: 0)
+                with patch.object(provider_recovery, "time", clock), self.assertRaises(ValueError) as no:
+                    v.reconcile(inventory, test_money_recovery.fixture())
+                self.assertEqual((slept, marked(no.exception)), ([60], what == "nothing"), no.exception)
 
     def test_the_session(self):
         for changed, wanted in ((None, None), (("/v1/checkout", ("client_reference_id",), "inv_other"), True), (("/v1/checkout", ("livemode",), True), True)):

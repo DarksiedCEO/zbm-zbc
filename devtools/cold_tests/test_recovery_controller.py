@@ -24,12 +24,17 @@ class SequenceTests(unittest.TestCase):
 
 class InterruptedTests(unittest.TestCase):
  def values(self):
-  scope={'acceptance':'a','audit':'b','tenant':'t','invoice':'i'};legal={'acceptance_id':'a','doc_id':'d','version':'1.0','doc_sha256':'a'*64}
-  return scope,{'invoice_id':'i','legal_ref':legal},dict(legal,evidence_sufficient=True,basis_in_force=True),{'audit_id':'b','tenant_id':'t','invoice_id':'i','status':'interrupted','completed_at':'2026-11-03T00:00:00Z','interrupted_reason':'RUN_FAILED','report':None,'report_sha256':None}
+  scope={'acceptance':'a','audit':'b','tenant':'t','invoice':'i','client':'c'};legal={'acceptance_id':'a','doc_id':'d','version':'1.0','doc_sha256':'a'*64}
+  return scope,{'invoice_id':'i','client_id':'c','legal_ref':legal},dict(legal,evidence_sufficient=True,basis_in_force=True),{'audit_id':'b','tenant_id':'t','invoice_id':'i','status':'interrupted','completed_at':'2026-11-03T00:00:00Z','interrupted_reason':'RUN_FAILED','report':None,'report_sha256':None}
  def test_terminal_interrupted_no_report_is_safe_refusal(self):
   from recovery_controller import business_checks
   s,i,l,a=self.values();v=business_checks(i,l,a,[],s)
   self.assertEqual(v['audit_disposition'],'TERMINAL_INTERRUPTED_NO_REEXECUTION')
+ def test_the_field_that_does_not_fit_is_named(self):
+  from recovery_controller import business_checks
+  for field,word in (('client','the client of the request'),('acceptance','the acceptance of the request'),('invoice','the audit of the request'),('audit','actual audit identity'),('tenant','actual audit identity')):
+   s,i,l,a=self.values()
+   with self.assertRaisesRegex(Exception,word):business_checks(i,l,a,[],dict(s,**{field:'typo'}))
  def test_ambiguous_or_report_bearing_interruption_refuses(self):
   from recovery_controller import business_checks
   for changes in ({'status':'running_elsewhere_or_interrupted'},{'status':'running'},{'report':{}},{'report_sha256':'b'*64},{'completed_at':None},{'invoice_id':'other'}):

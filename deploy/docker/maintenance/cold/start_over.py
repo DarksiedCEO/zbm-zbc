@@ -5,6 +5,7 @@ It is allowed only while no control file knows more than that: no run was ever o
 track (fenced) is deployed again first; a stop that is not clean fences it."""
 import copy,threading,time
 from owner_wire import Refused,Client,canonical
+from restore_again import UNPROVED
 NEVER_OPENED=('start','verify')
 OWNER_KEYS={'schema','member','boot','run','operations'};COORDINATOR_KEYS={'schema','run','phase','boots','receipts','barrier','seals'}
 def unopened(doc,run):
@@ -51,7 +52,7 @@ def coordinator(c):
      if not asked:
       try:c.clients[m].call('/submit',{'member':m,'boot':v['boot'],'run':old['run'],'action':'start-over'});asked=True;end=time.monotonic()+90
       except Refused as exc:
-       if str(exc)in ('owner fenced; deploy it again first','a run that was opened is not begun again'):raise
+       if str(exc)in ('owner fenced; deploy it again first','a run that was opened is not begun again',UNPROVED):raise
     if time.monotonic()>end:raise Refused('owner does not begin again')
     time.sleep(.1)
  finally:c.starting_over=False

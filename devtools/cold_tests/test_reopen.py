@@ -358,7 +358,7 @@ class TheCoordinator(Folder):
         self.enterContext(patch.object(rearm, "time", NS(time=lambda: 0, monotonic=time.monotonic, sleep=time.sleep)))  # plain numbers: one more each time
 
     def make(self, doc=None, **states):
-        c = NS(last_word=None, last_about=None, root=self.d, front=NS(opened=True), counts={"x": 1}, said=[], control_lock=threading.RLock(), normal_active=False, repair_worker=None)
+        c = NS(silences=NS(begin=lambda: None), last_word=None, last_about=None, root=self.d, front=NS(opened=True), counts={"x": 1}, said=[], control_lock=threading.RLock(), normal_active=False, repair_worker=None)
         c.front.open, c.front.close = lambda: setattr(c.front, "opened", True), lambda: setattr(c.front, "opened", False)
         c.doc = doc or WhoMayBeTaken().run_doc()
         c.update = lambda **kw: c.doc.update(kw)

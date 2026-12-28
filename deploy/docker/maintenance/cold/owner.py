@@ -13,6 +13,7 @@ from supervisor_log import say,word
 from child_log import ChildLog,prune
 from contradiction import contradicts,marked
 import gate3_restic as engine
+from restore_again import unproved,require_proved,UNPROVED
 PREFIX={'ledger':'LEDGER','finance':'FIN','legal':'LEGAL','compliance':'COMPLIANCE','seo':'SEO'}
 LOCK={'ledger':'ledger.jsonl.lock','finance':'fin.lock','legal':'legal.lock','compliance':'compliance.lock','seo':'seo.lock'}
 def absent(pid):
@@ -239,6 +240,7 @@ class Owner:
     now=[int(time.monotonic()-began+.99),of({'upload':UPLOAD,'verify_remote':VERIFY}.get(action,CLEANUP),self.sealed)];self.took['copy']=max(now,self.took.get('copy',[0,1]),key=lambda x:x[0]/x[1])
   if action=='start':return self.start(initial=True)
   if action=='publish':
+   require_proved(self)
    if self.phase!='VERIFIED_CLOSED':raise Refused('not verified')
    self.relay_mode='NORMAL'
    if self.scheduler_control is not None:self.scheduler_control.command('resume')
@@ -285,7 +287,7 @@ class Owner:
    with self.front.cv:self.front.opened=False
   if self.guard is not None:self.guard_identity()
   resources={n:(Path('/sys/fs/cgroup')/n).read_text() for n in ('memory.current','memory.peak','memory.events','memory.swap.current','pids.current','pids.events') if (Path('/sys/fs/cgroup')/n).exists()}
-  return {'talk':TALK,'capacity_policy_sha256':fingerprint(),'relay':{'mode':self.relay_mode,'active':self.relay.active,'unknown':self.relay.unknown,'counts':dict(self.relay.counts)},'backup_failure':getattr(self,'backup_failure',None),'last_success':self.journal.doc.get('last_success'),'failure':getattr(self,'failure',None),'resources':resources,'member':self.member,'boot':self.boot,'phase':self.phase,'run':self.journal.doc['run'],'child_pid':child.pid if child else None,'fenced':self.fenced or self.journal.recovered,'in_doubt':self.fenced,'number':self.journal.doc.get('number',0),'busy':bool(self.worker and self.worker.is_alive() or self.repairs.worker and self.repairs.worker.is_alive()),'left_in_order':self.left_in_order()is not None,'application':self.application.says(),'operations':{k:{kk:vv for kk,vv in v.items() if kk!='receipt' or k==operation} for k,v in self.visible_operations().items()}}
+  return {'talk':TALK,'unproved':unproved(self.root,self.journal.doc)is not None,'capacity_policy_sha256':fingerprint(),'relay':{'mode':self.relay_mode,'active':self.relay.active,'unknown':self.relay.unknown,'counts':dict(self.relay.counts)},'backup_failure':getattr(self,'backup_failure',None),'last_success':self.journal.doc.get('last_success'),'failure':getattr(self,'failure',None),'resources':resources,'member':self.member,'boot':self.boot,'phase':self.phase,'run':self.journal.doc['run'],'child_pid':child.pid if child else None,'fenced':self.fenced or self.journal.recovered,'in_doubt':self.fenced,'number':self.journal.doc.get('number',0),'busy':bool(self.worker and self.worker.is_alive() or self.repairs.worker and self.repairs.worker.is_alive()),'left_in_order':self.left_in_order()is not None,'application':self.application.says(),'operations':{k:{kk:vv for kk,vv in v.items() if kk!='receipt' or k==operation} for k,v in self.visible_operations().items()}}
  def visible_operations(self):
   ops=dict(self.journal.doc['operations']);old=self.journal.doc.get('last_retirement')
   if old:ops[old['operation']]=old['record']
@@ -308,7 +310,9 @@ class Owner:
    if path=='/submit' and body.get('action') in ('repaired-archive','repaired-ready'):
     from repaired_owner import dispatch
     return dispatch(self,body)
+   if body.get('action')=='recovery-restore':raise Refused('deploy it again with BACKUP_RECOVERY_MODE=1') # an ordinary supervisor restores nothing
    if path=='/submit' and body.get('action')=='start-over':
+    require_proved(self)
     from start_over import owner
     return owner(self,body)
    if path=='/submit' and body.get('action')=='metadata-retire':
@@ -367,7 +371,10 @@ class Owner:
    if body['action']not in ('start','verify','publish','close','stop','seal','restart','upload','verify_remote','cleanup','retire'):raise Refused('fixed action')
    if body['operation'] in self.visible_operations():return self.view(body['operation']) # it has it: the same order once more only hears how far it is
    if self.worker and self.worker.is_alive() or self.repairs.worker and self.repairs.worker.is_alive():raise Refused(ACTIVE)
-   Client('coordinator','coordinator.railway.internal',27002,self.token).call('/status',{'kind':'order-permit','order':body}) # it refuses what nobody waits for
+   copy=unproved(self.root,self.journal.doc)
+   if copy is not None and body['action']not in ('start','verify'):raise Refused(UNPROVED)
+   waits=Client('coordinator','coordinator.railway.internal',27002,self.token).call('/status',{'kind':'order-permit','order':body}) # it refuses what nobody waits for
+   if copy is not None and (not copy or waits.get('recovers')!=copy):raise Refused(UNPROVED) # only a recovery of exactly this copy starts and checks it
    if not self.journal.begin(body['run'],body['operation'],body['action'],resolved=self.repairs.resolved()):return self.view(body.get('operation'))
    def invoke():
     self.why=body['action'].upper()

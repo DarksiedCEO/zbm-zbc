@@ -1009,7 +1009,7 @@ jobs:
   hygiene-static:
     name: hygiene-static
     runs-on: ubuntu-24.04
-    timeout-minutes: 60  # the Gate 5 suite alone takes about 21 minutes here (raised from 10, Andre 2026-12-26)
+    timeout-minutes: 120  # both suites: about 36 + 28 minutes measured here on 2026-12-28 UTC (raised from 60, Andre 2026-12-27)
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:

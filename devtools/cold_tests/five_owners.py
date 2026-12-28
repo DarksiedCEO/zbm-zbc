@@ -30,6 +30,7 @@ import owner
 import owner_rearm
 import owner_state
 import owner_wire
+import restore_again
 from dependency_relay import Authority
 from observer_control import Control
 from owner_wire import MEMBERS, Refused, canonical
@@ -131,7 +132,7 @@ class Owner:
 
     def view(self, operation=None):
         d = self.journal.doc
-        return {"talk": owner_wire.TALK, "member": self.member, "boot": self.boot, "phase": self.phase, "run": d["run"], "child_pid": 7 if self.child else None, "fenced": self.fenced or self.journal.recovered, "in_doubt": self.fenced, "number": d.get("number", 0), "busy": False,
+        return {"talk": owner_wire.TALK, "unproved": restore_again.unproved(self.root, d) is not None, "member": self.member, "boot": self.boot, "phase": self.phase, "run": d["run"], "child_pid": 7 if self.child else None, "fenced": self.fenced or self.journal.recovered, "in_doubt": self.fenced, "number": d.get("number", 0), "busy": False,
                 "left_in_order": self.left_in_order() is not None, "application": self.application.says(), "last_success": d.get("last_success"), "failure": getattr(self, "failure", None), "operations": copy.deepcopy(owner.Owner.visible_operations(self))}
 
     def start(self, initial=False):

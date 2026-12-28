@@ -701,6 +701,7 @@ class WhatHappensIfThePersonObeys(Sitting):
         w = self.begin(due_in=5 * DAY)
         s = recovery_service.Service.__new__(recovery_service.Service)
         s.lock, s.co, s.state, s.why, s.tries = threading.RLock(), None, "WAIT", None, 0
+        s.worker, s.proved = NS(is_alive=lambda: True), False
         says = Standing(w.c.observer)
 
         def lasts(seconds):
@@ -983,6 +984,7 @@ class TheCopyInB2(unittest.TestCase):
         import capacity_policy
         import coordinator
         import coordinator_rearm
+        import recovery_controller
         import recovery_operator
         import repair_cli
         raw = capacity_policy.parse(json.dumps({"version": 1, "sources": dict.fromkeys(MEMBERS, 32 * 1048576 // 5)}))
@@ -1009,7 +1011,7 @@ class TheCopyInB2(unittest.TestCase):
                 self.assertLessEqual(seconds, schedule_state.LONGEST)
             self.assertEqual(set(seen), {"BACKUP_WAITS", "BACKUP_HAS_ALL_SHUT", "BACKUP_COPIES", "REOPENING", "REPAIR_OF_A_COPY", "END_BACKUP", "BUSY"})
             self.assertLess(seen["BACKUP_WAITS"] + seen["BACKUP_HAS_ALL_SHUT"] + seen["BACKUP_COPIES"], 20 * 3600)  # hanging is told on the same day
-        self.assertGreater(recovery_operator.WHOLE, 900 + sum(member_restore.seconds(m) + 30 for m in MEMBERS))
+        self.assertGreater(recovery_operator.WHOLE, 900 + sum(member_restore.seconds(m) + recovery_controller.ENDING for m in MEMBERS))
         for command, n in (("retry-upload", 9), ("finish-cleanup", b2.CLEANUP)):  # R36-NEM-4
             self.assertGreater(under_way.repair_step(command, large["ledger"]), b2.of(n, large["ledger"]))
         self.assertTrue(coordinator.step is under_way.step and coordinator_rearm.STAGE is under_way.STAGE)

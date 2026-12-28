@@ -19,6 +19,7 @@ class Patient:
    kind,status,value=self.port._call('GET',path,**more)
    if kind=='ok' or kind=='http' and status!=429 and status<500 or time.monotonic()>end:return kind,status,value
    time.sleep(2)
+PAUSE=60
 VERSION='2026-09-30.endive'
 TYPES={'checkout.session.completed','payment_intent.succeeded','charge.succeeded','charge.refunded'}
 def digest(v):return hashlib.sha256(json.dumps(v,sort_keys=True,separators=(',',':'),allow_nan=False).encode()).hexdigest()
@@ -31,11 +32,12 @@ class ProviderInterval:
    if type(value)is not str or not re.fullmatch('[A-Za-z0-9_-]{1,128}',value):raise Refused('fixed business identity')
   if not all(integer(x) for x in (cutoff,through,now)) or not 0<=cutoff<=through<=now or now-cutoff>29*86400:raise Refused('bounded retained interval required')
   if type(livemode)is not bool:raise Refused('configured mode required')
-  self.live=livemode
+  self.live=livemode;self.answers=[]
   self.port=port;self.account=account;self.invoice=invoice;self.client=client;self.session=session;self.pi=payment_intent;self.cutoff=cutoff;self.through=through
  def get(self,path,query=None):
   kind,status,value=self.port._call('GET',path,query=query)
   if kind!='ok' or status!=200 or type(value)is not dict or len(json.dumps(value).encode())>1048576:raise Refused('provider read refused')
+  if path.startswith(('/v1/checkout','/v1/payment')):self.answers.append(value)
   return value
  def account_check(self):
   a=self.get('/v1/account')
@@ -87,13 +89,21 @@ class ProviderInterval:
   if bt.get('currency')!='usd' or bt.get('amount')!=amount or not integer(bt.get('fee')) or not 0<=bt['fee']<amount or bt.get('net')!=amount-bt['fee']:raise contradicts(Refused('fee binding'))
   return {'amount_cents':amount,'fee_cents':bt['fee'],'refund_cents':ch['amount_refunded']}
  def reconcile(self,inventory,snapshot):
-  """A payment or a refund that came in while the recovery works makes the amounts differ: that contradicts nothing, and the next try has its event."""
-  try:return self.compare(inventory,snapshot)
-  except ValueError as exc:
-   if marked(exc):
+  """A payment or a refund that comes in while the recovery works makes the amounts differ before Stripe lists its event: a delay, no contradiction, and the next
+  try has the event. A difference is one only if it stands: all read again after a pause, the same answers, the same difference, and no new event at either time."""
+  def differs():
+   self.answers=[]
+   try:return None,self.compare(inventory,snapshot)
+   except ValueError as exc:
+    if not marked(exc):raise
     later=copy.copy(self);later.through=max(self.through,int(time.time()))
     if later.inventory()['events']!=inventory['events']:raise Refused('provider inventory changed') from None
-   raise
+    return (str(exc),digest(self.answers)),exc
+  found,result=differs()
+  if found is None:return result
+  time.sleep(PAUSE);again,_=differs()
+  if again!=found:raise Refused('provider answers changed')
+  raise result
  def compare(self,inventory,snapshot):
   if inventory!=self.inventory():raise Refused('provider inventory changed')
   if type(snapshot)is not dict or set(snapshot)!={'journal','ledger_events','finance_log','invoice'} or snapshot['journal'].get('next_cursor') is not None:raise Refused('complete closed evidence required')

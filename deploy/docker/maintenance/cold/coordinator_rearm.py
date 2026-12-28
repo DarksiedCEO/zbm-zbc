@@ -8,6 +8,7 @@ from leftover import aside,mark,marked,settled
 from given_up import successes,put_aside,to_end,FIRST,command as end_command
 from scheduled_trigger import alive,let_end
 from under_way import STAGE,APPLICATION,says
+from restore_again import UNPROVED
 from condition import SILENT,WORKING,TIMETABLE,working
 
 def load(c):return decode(read(c.root/'idle-rearm.json'))
@@ -108,6 +109,8 @@ def give_up(c):
 def ask_all(c,states,by):
  """What can be said from the six control files and the five answers alone: first which volume is older, then each service. c.about names the service."""
  c.about=None
+ new=[m for m in MEMBERS if states[m].get('unproved')]
+ if new:c.about=','.join(new);raise Refused(UNPROVED)
  try:floor(c.doc,before(c),{m:of(v) for m,v in states.items()},by)
  except Refused as exc:c.about=getattr(exc,'member',None);raise
  doubt=[m for m in MEMBERS if states[m].get('in_doubt',True)]
@@ -201,6 +204,7 @@ def control_reopen(c,path,b):
  return {'phase':'STARTING'}
 def begin(c,by):
  """Under c.control_lock, with nothing else active."""
+ c.silences.begin()
  c.normal_active=True
  def work():
   try:

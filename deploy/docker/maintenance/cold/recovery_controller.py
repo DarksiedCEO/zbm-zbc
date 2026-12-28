@@ -8,7 +8,7 @@ from owner_wire import MEMBERS,canonical,Refused,same,again as asked_again
 from under_way import SILENCE
 from coordinator import START
 from provider_recovery import ProviderInterval,Patient
-from contradiction import contradicts
+from contradiction import contradicts,marked
 
 def again(ask):return asked_again(ask,SILENCE)
 def provider_scope(port,scope,now,seconds=SILENCE):
@@ -27,6 +27,8 @@ def bind(client,member,boot,profile):
  for off in range(0,len(raw),1536):send(phase='chunk',offset=off,chunk=base64.b64encode(raw[off:off+1536]).decode())
  if send(phase='commit')!={'state':'BOUND'}:raise Refused('profile not bound')
 
+# What a typing error in the request looks like. The request may be corrected until the line (recovery_service).
+NAMED={'invoice':'the invoice of the request is not in the restored books','acceptance':'the acceptance of the request is not in the restored store','audit':'the tenant or the audit of the request is not in the restored store','reports':'the tenant or the audit of the request is not in the restored store'}
 def observation(co,member,key,sample):
  base={'member':member,'boot':co.doc['boots'][member],'action':'recovery-read','key':key,'sample':sample}
  again(lambda:co.clients[member].call('/submit',base)) # it reads once for a key and a sample, however often it is asked
@@ -34,6 +36,7 @@ def observation(co,member,key,sample):
  while time.monotonic()<end:
   v=again(lambda:co.clients[member].call('/status',dict(base,offset=len(raw))))
   if v.get('state')=='PENDING':time.sleep(.1);continue
+  if v.get('state')=='ABSENT' and key in NAMED:exc=Refused(NAMED[key]);exc.member=member;raise exc
   if v.get('state')!='DONE' or type(v.get('bytes'))is not int or not 0<=v['bytes']<=4*1048576 or v.get('offset')!=len(raw):raise Refused('closed read incomplete')
   current=(v['bytes'],v.get('sha256'))
   if identity is None:identity=current
@@ -49,7 +52,10 @@ def observation(co,member,key,sample):
 
 def business_checks(invoice,acceptance,audit,reports,scope):
  legal=invoice.get('legal_ref',{})
+ if invoice.get('client_id')!=scope['client']:raise Refused('the client of the request is not that of the invoice')
+ if legal.get('acceptance_id')!=scope['acceptance']:raise Refused('the acceptance of the request is not that of the invoice')
  if acceptance.get('acceptance_id')!=scope['acceptance'] or legal.get('acceptance_id')!=scope['acceptance'] or any(legal.get(k)!=acceptance.get(k) for k in ('doc_id','version','doc_sha256')) or acceptance.get('evidence_sufficient')is not True or acceptance.get('basis_in_force')is not True:raise Refused('actual acceptance evidence')
+ if audit.get('invoice_id')!=scope['invoice']:raise Refused('the audit of the request is not that of the invoice')
  if audit.get('audit_id')!=scope['audit'] or audit.get('tenant_id')!=scope['tenant'] or audit.get('invoice_id')!=scope['invoice']:raise Refused('actual audit identity')
  rows=reports.get('reports') if isinstance(reports,dict) else reports
  if not isinstance(rows,list) or len(rows)>1000:raise Refused('actual report inventory required')
@@ -65,6 +71,16 @@ def business_checks(invoice,acceptance,audit,reports,scope):
    if row.get('audit_id')!=scope['audit'] or row.get('tenant_id')!=scope['tenant'] or row.get('audit_report_sha256')!=sha or not re.fullmatch('[0-9a-f]{64}',str(row.get('document_sha256'))):raise Refused('report binding')
  return {'audit_disposition':disposition,'acceptance_sha256':hashlib.sha256(canonical(acceptance)).hexdigest(),'audit_sha256':hashlib.sha256(canonical(audit)).hexdigest(),'reports_sha256':hashlib.sha256(canonical(reports)).hexdigest()}
 
+def business(co,scope,sample,invoice):
+ evidence=[observation(co,m,key,sample) for m,key in (('legal','acceptance'),('seo','audit'),('seo','reports'))]
+ try:return business_checks(invoice,*evidence,scope)
+ except Refused as exc:raise contradicts(exc)
+def of_the_payment(ask):
+ """Stripe has confirmed by itself that account, session, invoice and payment belong together: what contradicts now is no typing error in one of them."""
+ try:return ask()
+ except Exception as exc:
+  if marked(exc):exc.payment=True
+  raise
 def execute(value,*,restore,coordinator_factory,provider_factory,deliveries,clock=time.time,proved=None):
  """proved: called once everything is proved and before the first of the five is opened. It is the line: until it has returned nothing was opened, and all of
  this may be done again from the start; after it an ordinary run is being opened."""
@@ -87,9 +103,10 @@ def execute(value,*,restore,coordinator_factory,provider_factory,deliveries,cloc
   for m in START:co.command(m,'start')
   for m in MEMBERS:co.command(m,'verify')
   co.about=None # what goes wrong now is of no single service
-  provider=provider_scope(provider_factory(value['stripe_key'],scope['mode']),scope,int(clock()));inventory=provider.inventory()
+  provider=provider_scope(provider_factory(value['stripe_key'],scope['mode']),scope,int(clock()));inventory=of_the_payment(provider.inventory)
   profile={k:scope[k] for k in ('account','invoice','client','acceptance','tenant','audit')};profile.update(set_id=run,inventory=inventory)
   for m in MEMBERS:bind(co.clients[m],m,co.doc['boots'][m],profile)
+  business(co,scope,1,observation(co,'finance','invoice',1)) # early, before anybody waits for Stripe: does the request fit? It is all compared once more at the end
   from recovery_event import submit_signed
   seen=set()
   for raw,signature in deliveries(inventory):
@@ -100,10 +117,8 @@ def execute(value,*,restore,coordinator_factory,provider_factory,deliveries,cloc
   snapshot={'journal':observation(co,'finance','journal',0),'finance_log':observation(co,'finance','finance-log',0),'invoice':observation(co,'finance','invoice',0),'ledger_events':observation(co,'ledger','ledger',0)}
   if type(snapshot['ledger_events'])is not list or any(type(x)is not dict for x in snapshot['ledger_events']):raise Refused('native Ledger shape')
   snapshot['ledger_events']=[x for x in snapshot['ledger_events'] if x.get('kind')=='event']
-  proof=provider.reconcile(inventory,snapshot)
-  evidence=[observation(co,m,key,0) for m,key in (('legal','acceptance'),('seo','audit'),('seo','reports'))]
-  try:app=business_checks(snapshot['invoice'],*evidence,scope)
-  except Refused as exc:raise contradicts(exc)
+  proof=of_the_payment(lambda:provider.reconcile(inventory,snapshot))
+  app=business(co,scope,0,snapshot['invoice'])
   for m in MEMBERS:co.command(m,'verify')
   co.about=None
   co.update(phase='RECOVERY_RECONCILED_CLOSED',recovery={'selected_catalog':loc,'provider':proof,'applications':app,'mode':scope['mode'],'operator_cutoff_used':False})
@@ -143,6 +158,7 @@ def waiting(member,client,locator,seconds=SILENCE):
  if set(v)!={'talk','member','boot','phase'} or v['member']!=member or v['phase']!='RESTORE_WAIT' or not re.fullmatch('[0-9a-f]{32}',str(v['boot'])):raise Refused('fresh recovery owner required')
  return v['boot']
 
+ENDING=120 # what a service may need beside its restore: the application and the supervisor of the broken try end first (30 s and 40 s)
 def restore_group(value,token,*,client_factory=None):
  """Each existing service restores only its own fresh volume; no shared mount."""
  from packaged_restore import selection
@@ -157,7 +173,7 @@ def restore_group(value,token,*,client_factory=None):
    op='restore-'+hashlib.sha256(canonical({'member':m,'locator':locator})).hexdigest();base={'action':'recovery-restore','member':m,'boot':boots[m],'operation':op,'try':turn,'locator':locator}
    again(lambda:c.call('/submit',base)) # one attempt there for this try, however often it is asked
    from member_restore import seconds
-   end=time.monotonic()+seconds(m)+30 # longer than the owner itself allows it
+   end=time.monotonic()+seconds(m)+ENDING # longer than the owner itself allows it
    while time.monotonic()<end:
     asked=time.monotonic();v=again(lambda:c.call('/status',base));end+=time.monotonic()-asked # a silence is not the restore's time
     if v.get('operation')!=op:raise Refused('restore status identity')

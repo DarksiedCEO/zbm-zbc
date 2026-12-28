@@ -65,7 +65,9 @@ class RestoreBoot:
    if self.owner is not None:return
    try:proved=type(decode(restore_again.read(self.root/'control'/restore_again.JOURNAL,524288)).get('last_recovery'))is dict and not restore_again.unfinished(self.root)
    except (OSError,Refused,AttributeError):proved=False
-   if not proved or self.worker and self.worker.is_alive():raise Refused('restore boot only')
+   if not proved or self.worker and self.worker.is_alive():
+    if (self.root/'control'/restore_again.INTENT).exists():raise Refused(restore_again.UNPROVED)
+    raise Refused(restore_again.EMPTY)
    self.begin()
  def end(self):
   """The application and the supervisor of the broken try. -> what proves that they have ended. Its store is thrown away: no clean stop is needed."""

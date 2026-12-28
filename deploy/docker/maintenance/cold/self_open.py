@@ -18,7 +18,10 @@ from coordinator_rearm import ask_all,before,begin,ended,finish,give_up,observer
 from condition import Condition,silent,working,unheard
 from scheduled_trigger import refusal
 from under_way import work
+from restore_again import EMPTY,UNPROVED
 HELPS={ # words that no command ends
+ 'THIS_SERVICE_WAITS_FOR_A_RESTORE_ON_AN_EMPTY_VOLUME':'a recovery is needed, see the runbook. The role recover needs a new empty volume of its own too, beside those of the five. Then recover-trigger',
+ 'THIS_RESTORED_STORE_IS_NOT_PROVED_THE_ROLE_RECOVER_AND_RECOVER_TRIGGER_COME_FIRST':'the recovery is not over. In the place of the coordinator the role recover on the volume that it had, then the same recover-trigger',
  'ORIGINAL_STORE_MISSING_RESTORE_REQUIRED':'contact the coordinator of this project first. The store of %(who)s is not on its volume, the right volume or the full recovery brings it back',
  'MEMBER_SERVICE_TOKEN_MISSING':'set the missing service token of %(who)s in Railway, deploy %(who)s again, then repair reopen',
  'OWNER_CAPACITY_POLICY_MISMATCH':'give %(who)s the same BACKUP_CAPACITY_POLICY as the coordinator and deploy it again',
@@ -129,10 +132,15 @@ class SelfOpen:
   except (Refused,OSError,ValueError,KeyError,TypeError):pass # asked again
   return None
  def judge(self):
-  c=self.c;self.about=None;self.cause={};self.states=states={};seen=c.doc
+  c=self.c;self.about=None;self.cause={};self.states=states={};seen=c.doc;empty={}
   for m in MEMBERS:
    try:states[m]=c.clients[m].call('/status',{'member':m,'boot':'discover'})
-   except Refused as exc:self.cause=cause(exc)
+   except Refused as exc:
+    self.cause=cause(exc)
+    if str(exc)in (EMPTY,UNPROVED):empty[m]=str(exc) # its volume was replaced
+  c.restores=tuple(empty)
+  if empty:
+   self.about=','.join(empty);self.cause={};self.seen=None;return 'STAYS_SHUT_'+word(Refused(EMPTY if EMPTY in empty.values() else UNPROVED))
   if len(states)<len(MEMBERS):
    self.about=','.join(m for m in MEMBERS if m not in states);self.seen=None;self.missing=self.now() if self.missing is None else self.missing
    return 'STAYS_SHUT_OWNER_DOES_NOT_ANSWER' if self.now()-self.missing>PATIENCE else 'WAITS_FOR_AN_OWNER'

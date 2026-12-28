@@ -1113,7 +1113,7 @@ class ARecoveryLosesAnAnswer(unittest.TestCase):
     def test_an_owner_may_ask_while_a_recovery_runs(self):
         import recovery_service
         s = recovery_service.Service.__new__(recovery_service.Service)
-        s.lock, s.state, s.co = threading.RLock(), "RUNNING", NS(catalog_status=lambda path, body: {"waits": True})
+        s.lock, s.worker, s.state, s.co = threading.RLock(), NS(is_alive=lambda: True), "RUNNING", NS(catalog_status=lambda path, body: {"waits": True})
         self.assertEqual(s.dispatch("/status", {"kind": "order-permit", "order": {}}), {"waits": True})
         s.state = "LOCKED"
         with self.assertRaises(Refused):
