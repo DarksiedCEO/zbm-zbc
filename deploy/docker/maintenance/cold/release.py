@@ -154,6 +154,7 @@ def works(c, asked):
     from supervisor_log import word
     what, name, shown = asked
     try:
+        after_recovery.door_asked(c)
         value = after_recovery.report(c.root)
         if value.get('one_copy'):
             raise Refused(advice.ONE_COPY)

@@ -37,7 +37,7 @@ import test_a_whole_role as whole
 import test_real_applications as real
 from cold_capture import SOURCE_FILES, sizes
 from member_limits import limits
-from owner_wire import MEMBERS, Refused
+from owner_wire import MEMBERS, NoAnswer, Refused
 
 
 def pays(t, r):
@@ -1102,6 +1102,67 @@ class EveryDay(real.Books):
         ask("check")
         self.assertEqual(self.answers_for(twice), [False] * 2)
         self.same_books()
+
+    def test_an_older_volume_of_the_coordinator_after_a_word_was_taken_back(self):
+        """Items 121 and 123. An invoice was released, and the release taken back; then the coordinator is deployed on its volume of between the two. Whoever sends a list to the door first, the look, the daily comparison or a person: the invoice stays held."""
+        for who, hours in (("look", 0), ("watch", 25), ("check", 0), ("settled-undo", 0)):
+            with self.subTest(who):
+                self.doCleanups()
+                self.setUp()
+                r, ask, (payment,), twice = self.two_lost("debits")
+                self.word(ask, "settled", payment)
+                self.word(ask, "release", twice)
+                self.assertNotIn(HELD, self.answers_for(twice))
+                recover, keep, s = self.base / "recover", self.base / "keep", self.s
+                shutil.copytree(recover, keep)
+                self.word(ask, "release-undo", twice)
+                self.assertEqual(self.answers_for(twice), [HELD] * 2)
+                close = s.close
+
+                def put_back():
+                    close()
+                    for p in (p for p in recover.iterdir() if p.suffix != ".lock"):
+                        shutil.rmtree(p) if p.is_dir() else p.unlink()
+                    for p in (p for p in keep.iterdir() if p.suffix != ".lock"):
+                        shutil.copytree(p, recover / p.name) if p.is_dir() else shutil.copy2(p, recover / p.name)
+                s.close = put_back
+                c = self.its_place(s, self.w.c, "recover")
+                c.stripe_key = "_".join(("sk", "test", "x"))
+                if who == "check":
+                    ask("check")
+                elif who == "settled-undo":
+                    with self.assertRaisesRegex(Refused, "one of the two copies"):
+                        ask("settled-undo", payment)
+                self.assertEqual(self.answers_for(twice), [HELD] * 2)
+                look = self_open.SelfOpen(c, now=lambda hours=hours: time.time() + hours * 3600)
+                for _ in range(12):
+                    look.look()
+                    self.assertEqual(self.answers_for(twice), [HELD] * 2)
+                    time.sleep(.2)
+                self.soon(lambda c=c: not after_recovery.under_way(c), 60)
+                got = ask("check")["report"]
+                self.assertEqual((got["released"], got["let_go"], [p["settled"] for p in got["pages"] if p["lost"]], self.answers_for(twice)), ([], {}, [None], [HELD] * 2))
+
+    def test_the_door_is_silent_once_after_a_restart(self):
+        """Item 124. Nothing was put back. Two lost payments are settled, one is refunded since; the coordinator is deployed again, its daily comparison is due, and Finance does not answer the first question. What the person said stands."""
+        r, ask, payments, _ = self.two_lost("pays", "pays")
+        for payment in payments:
+            self.word(ask, "settled", payment)
+        for event in r.ask("stripe", "refunds", payments[1], 120000):
+            r.deliver(event)
+        c = self.its_place(self.s, self.w.c, "recover")
+        c.stripe_key = "_".join(("sk", "test", "x"))
+        real, silent = c.clients["finance"].call, iter((True,))
+
+        def call(path, body):
+            if path == "/status" and not getattr(c, "door_known", False) and next(silent, False):
+                raise NoAnswer("TimeoutError")
+            return real(path, body)
+        c.clients["finance"].call = call
+        look = self_open.SelfOpen(c, now=lambda: time.time() + 25 * 3600)
+        self.soon(lambda: look.look() == "FINE" and getattr(c, "door_known", False) and not after_recovery.under_way(c) and getattr(c, "compared_with", None), 60)
+        got = after_recovery.report(c.root)
+        self.assertEqual((next(silent, None), got.get("made_anew"), all(p["settled"] for p in got["pages"] if p["lost"]), recovery_books.door(got)["all"]), (None, None, True, False))
 
     def test_the_volume_of_the_coordinator_alone_is_lost(self):
         """Item 81. A coordinator on an empty volume opens no business that is there already, and so it makes no backup: the volumes do not fit, and the mail says whom to call. What Finance's door holds stays as it is. The way on is the

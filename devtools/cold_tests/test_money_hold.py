@@ -29,7 +29,7 @@ import restore_again
 import schedule_state
 import twice
 from cold_front import Front
-from owner_wire import Refused, canonical
+from owner_wire import NoAnswer, Refused, canonical
 from recovery_operator import ask
 import recovery_owner
 from recovery_owner import install
@@ -477,7 +477,7 @@ class Yes(unittest.TestCase):
 
     def finance(self, path, body):
         if path == "/status":
-            return {"new_money_held": self.holds}
+            return {"new_money_held": self.holds, "held_invoices": {"sha256": recovery_books.digest(self.door)} if getattr(self, "door", None) else None}
         if body["action"] == "money-names":
             self.coming = (self.coming if body["part"] else "") + body["text"]  # in parts, as the wire takes it
             if body["part"] < body["parts"] - 1:
@@ -742,9 +742,13 @@ class Yes(unittest.TestCase):
         """Item 121. A word was taken back; then the coordinator is deployed on its volume of a minute before, whose report still has the word. The door has the later list: all is held until a new comparison, and the word is gone.
         If it is Finance that was put back to a volume without a list, the report is the later one, and its words stay."""
         name = "fin-inv-" + "A" * 26
-        for undone, wants in ((True, True), (False, False)):
+        look, others = (lambda me: ({"sha256": recovery_books.digest(me.door)},)), (lambda me: ())
+        for undone, wants, says in ((True, True, look), (True, True, others), (False, False, look), (False, False, others)):
+            self.c.door_known = True
             self.pages = [{"invoice": name, "why": "PAID_INVOICE_UNKNOWN", "page": "cs_A", "payment": "pi_A", "client": None, "cents": 1, "lost": True, "made": "d", "created": 1_000}]
             self.check()
+            if after_recovery.report(self.c.root)["pages"][0].get("settled"):  # of the one before
+                self.word("settled-undo", "pi_A", self.word("settled-undo", "pi_A")["sha256"])
             self.word("settled", "pi_A", self.word("settled", "pi_A")["sha256"])
             before = {n: (self.c.root / n).read_bytes() for n in recovery_controller.REPORTS}
             if undone:
@@ -754,12 +758,53 @@ class Yes(unittest.TestCase):
                 self.door = money_hold.NOTHING
             for n, raw in before.items():
                 (self.c.root / n).write_bytes(raw)
-            self.c.sender = None  # another program
+            self.c.door_known = False  # another program
             for _ in range(2):
-                after_recovery.names_stand(self.c, {"sha256": recovery_books.digest(self.door)})
+                after_recovery.names_stand(self.c, *says(self))
                 self.assertEqual((self.door["all"], after_recovery.whole(self.c.root), after_recovery.ONE_COPY in [n["word"] for n in after_recovery.notices(self.c)]), (wants, not wants, wants))
             self.check()
             self.assertEqual((self.door["all"], after_recovery.report(self.c.root)["pages"][0]["settled"] is None), (wants, wants))
+
+    def test_the_door_does_not_answer_the_first_question(self):
+        """Item 124. Nothing was put back; the coordinator has just begun, and Finance does not answer once. Neither a comparison nor a word changes the report, and with the answer the words of a person stand."""
+        self.pages = [{"invoice": "fin-inv-" + x * 26, "why": "PAID_INVOICE_UNKNOWN", "page": "cs_" + x, "payment": "pi_" + x, "client": None, "cents": 1, "lost": True, "made": "d", "created": 1_000} for x in "AB"]
+        self.check()
+        for x in "AB":
+            self.word("settled", "pi_" + x, self.word("settled", "pi_" + x)["sha256"])
+        kept = {n: (self.c.root / n).read_bytes() for n in recovery_controller.REPORTS}
+        real, self.c.door_known = self.c.clients["finance"].call, False
+        self.pages = self.pages[:1]  # what a comparison would find now: the door's list is another one than it would make
+
+        def deaf(path, body):
+            if path == "/status":
+                raise OSError("away")
+            return real(path, body)
+        self.c.clients["finance"].call = deaf
+        with patch.object(after_recovery, "again", lambda ask: ask()):
+            with self.assertRaisesRegex(Refused, after_recovery.DOOR_SILENT):
+                after_recovery.compare_now(self.c)
+            with self.assertRaisesRegex(Refused, after_recovery.DOOR_SILENT):
+                self.word("settled-undo", "pi_A")
+        self.assertEqual(({n: (self.c.root / n).read_bytes() for n in kept}, self.c.door_known), (kept, False))
+        lost = iter((NoAnswer("TimeoutError"),))
+
+        def once(path, body):
+            for exc in lost:
+                raise exc
+            return real(path, body)
+        self.c.clients["finance"].call = once  # asked again by itself
+        after_recovery.compare_now(self.c)
+        got = after_recovery.report(self.c.root)
+        self.assertEqual((bool(got["pages"][0]["settled"]), got.get("made_anew"), self.door["all"]), (True, None, False))
+        # Finance cannot read its own list: that says nothing against this volume
+        self.c.door_known, self.c.clients["finance"].call = False, lambda path, body: {"held_invoices": None} if path == "/status" else real(path, body)
+        after_recovery.names_stand(self.c)
+        self.assertTrue(after_recovery.whole(self.c.root))
+        # the door has another list, and only the second copy can be read: that one is never put aside
+        self.breaks(recovery_controller.REPORTS[0])
+        self.c.door_known, self.c.clients["finance"].call = False, real
+        after_recovery.names_stand(self.c)
+        self.assertEqual([p["page"] for p in after_recovery.report(self.c.root)["pages"]], ["cs_A"])
 
     def test_a_word_taken_back_takes_back_only_its_own(self):
         """`settled` is taken back for payment A: what was let go or held for its page is a new question, what was for the page of B stays as it was said."""

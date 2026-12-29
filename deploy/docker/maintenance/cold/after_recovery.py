@@ -108,6 +108,7 @@ def utc(at):
     return when(int(at)) if at else 'at no known time'
 
 
+DOOR_SILENT = 'Finance did not answer, so nothing was changed. Give it again'
 NO_ANSWER = 'Finance does not answer, so this is only what was known here. '
 NO_YES = 'FINANCE HOLDS NO NEW MONEY, ALTHOUGH NOBODY SAID YES HERE. ' + advice.NO_YES + '. '
 
@@ -242,15 +243,35 @@ def listed(c):
 
 def names_stand(c, says=None):
     """The door of Finance has the list of the last comparison. Sent after each one, and again whenever its status shows another list: an answer was lost, or a volume of Finance was put back."""
-    from recovery_controller import REPORTS, hold_names
+    from recovery_controller import hold_names
     with c.__dict__.setdefault('names_lock', threading.RLock()):  # the look and a person's command: the report is read under it, so the later one never sends what the other has replaced
+        ask = {'member': 'finance', 'boot': c.doc['boots']['finance']}
+        says = first_question(c) or says
         if says is not None and says.get('sha256') == digest(listed(c)):
             return
-        if says and getattr(c, 'sender', None) is None and says.get('sha256') not in (None, digest(NOTHING)) and whole(c.root):
-            # A program that has just begun, and the door holds another list than its report makes: this volume may be older than the door (item 121). So its report counts as one copy: all is held until a new comparison, and a person says his words again.
-            aside(c.root / REPORTS[1], c.root)
-        ask = {'member': 'finance', 'boot': c.doc['boots']['finance']}
         hold_names(c, lambda **more: again(lambda: c.clients['finance'].call('/submit', {**ask, **more})), report(c.root))
+
+
+def first_question(c):
+    """The first time after a start the door is asked for its list, whoever wants to send one (item 123). -> what it says, once."""
+    from recovery_controller import REPORTS
+    if getattr(c, 'door_known', False):
+        return None
+    says = again(lambda: c.clients['finance'].call('/status', {'member': 'finance', 'boot': 'discover'})).get('held_invoices') or {}
+    if says.get('sha256') not in (None, digest(NOTHING), digest(listed(c))) and whole(c.root):
+        # It holds another list than the report makes: this volume may be older than the door (item 121). So the report counts as one copy: all is held until a new comparison, and a person says his words again.
+        aside(c.root / REPORTS[1], c.root)
+    c.door_known = True
+    return says
+
+
+def door_asked(c):
+    """Before a comparison or a word changes the report: only the report of before tells whether this volume is older than the door. Without an answer nothing is changed (item 124)."""
+    with c.__dict__.setdefault('names_lock', threading.RLock()):
+        try:
+            first_question(c)
+        except (Refused, OSError):
+            raise Refused(DOOR_SILENT) from None
 
 
 def door_hears(c):
@@ -327,6 +348,7 @@ def compare_now(c):
     import provider_recovery
     from recovery_controller import business, judged, keep_report
     wanted, boot = scope(c.root), c.doc['boots']['finance']
+    door_asked(c)
     try:
         before = report(c.root)
         if before.get('one_copy'):
