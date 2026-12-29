@@ -7,12 +7,12 @@ from owner_wire import MEMBERS,canonical,Refused,same,again as asked_again
 from under_way import SILENCE
 from coordinator import START
 from provider_recovery import Patient
-from recovery_books import Books,Stripe,compare,yes_to,SHOW,Refused as Refused_books
+from recovery_books import Books,Stripe,compare,digest,door,yes_to,SHOW,Refused as Refused_books
 from contradiction import contradicts
-from leftover import publish
+from leftover import aside,publish
 
-PAUSE=60
-REPORT='recovery-report.json'
+PAUSE=60;NAMES=1500 # characters of the list in one order, which the wire bounds
+REPORTS=('recovery-report.json','recovery-report-second.json') # the first one is written first, so if it can be read it is the newest
 def again(ask):return asked_again(ask,SILENCE)
 def observation(co,member,key,sample):
  base={'member':member,'boot':co.doc['boots'][member],'action':'recovery-read','key':key,'sample':sample}
@@ -43,10 +43,10 @@ def books_of(co,sample,works=False):
  except Refused_books as exc:exc.copy=True;raise contradicts(exc)
  except (KeyError,TypeError,ValueError,AttributeError):exc=Refused('the log of Finance has another form');exc.copy=True;raise contradicts(exc) from None
 def account(port,scope,seconds=SILENCE):return Stripe(Patient(port,seconds)._call,scope['account'],scope['mode']=='LIVE')
-def judged(co,port,scope,sample,clock,accepted,until=None):
+def judged(co,port,scope,sample,clock,accepted,until=None,named=(),before=None):
  """-> (the books, the report). until: of the first comparison; the time that nobody knows begins there, whatever is booked later. A disagreement counts only if it stands: Stripe is read again after a pause."""
  books=books_of(co,sample,accepted==SHOW);books.until=until or books.until
- look=lambda:compare(books,account(port,scope),scope['account'],scope['mode']=='LIVE',int(clock()),accepted)
+ look=lambda:compare(books,account(port,scope),scope['account'],scope['mode']=='LIVE',int(clock()),accepted,named,accepted==SHOW,before)
  try:return books,look()
  except Refused_books as exc:
   if not hasattr(exc,'accept'):raise
@@ -60,9 +60,10 @@ def judged(co,port,scope,sample,clock,accepted,until=None):
 UNFINISHED=('interrupted','running_elsewhere_or_interrupted') # what SEO itself says after a start of an audit that broke off; its next job gives the invoice back
 def business(co,books):
  """Legal still holds the acceptance under every invoice that money came for. All else is told, and refuses nothing: these are the bytes of the backup, and each application has judged its own store when it started."""
- look=[]
- for invoice,ref in sorted(books.acceptances().items()):
-  got=observation(co,'legal','acceptance:'+ref['acceptance_id'],0)
+ look=[];refs=sorted(books.acceptances().items())
+ said={a:observation(co,'legal','acceptance:'+a,0) for a in sorted({ref['acceptance_id'] for _,ref in refs})} # each is asked once, however many invoices a client has paid
+ for invoice,ref in refs:
+  got=said[ref['acceptance_id']]
   if got is None or got.get('acceptance_id')!=ref['acceptance_id'] or any(ref.get(k)!=got.get(k) for k in ('doc_id','version','doc_sha256')):
    exc=Refused('Legal does not hold the acceptance of a paid invoice');exc.copy=True;exc.names=['invoice '+invoice];raise exc
   if got.get('evidence_sufficient')is not True or got.get('basis_in_force')is not True:look.append({'what':'the acceptance of a paid invoice does not count any more, by the word of Legal','invoice':invoice,'acceptance':ref['acceptance_id']})
@@ -74,9 +75,22 @@ def business(co,books):
   if set(a['reports_of'])-{a['report_sha256']}:look.append({'what':'a report of this audit was made of something else',**name})
   elif a['status']=='completed' and not a['reports_of']:look.append({'what':'this audit is done and has no report yet',**name})
  return {'acceptances':len(books.acceptances()),'audits':len(audits),'to_look_at':look[:400]}
+def hold_names(co,ask,report):
+ """Finance's door hears which invoices nobody is asked to pay (money_hold). The list is whole or it is not taken; the same list again is the same list. Each sending has a number that only rises, so an order that was on its way
+ for long never takes the place of a later one; sender: this program, for another one counts anew."""
+ co.sender=getattr(co,'sender',None) or secrets.token_hex(8);co.names_sent=max(int(time.time()*1000),getattr(co,'names_sent',0)+1);number=co.names_sent
+ listed=door(report);sha=digest(listed);text=canonical(listed).decode();parts=[text[n:n+NAMES] for n in range(0,len(text),NAMES)]
+ for n,part in enumerate(parts):said=ask(action='money-names',sender=co.sender,number=number,sha256=sha,part=n,parts=len(parts),text=part)
+ if said!={'named':sha}:raise Refused('the list of held invoices was not taken')
+ return sha
 def keep_report(root,report):
- """The whole report beside the coordinator's journal; the newest one is the one that a yes can name."""
- publish(root/REPORT,canonical(report));return report
+ """The whole report beside the coordinator's journal; the newest one is the one that a yes can name. It holds what a person has said (release, settled), so it is kept twice: cut off anywhere, one copy is whole."""
+ import after_recovery
+ raw=canonical(report)
+ for name,v in after_recovery.copies_of_the_report(root).items():
+  if v is False:aside(root/name,root)
+  publish(root/name,raw)
+ return report
 
 def execute(value,*,restore,coordinator_factory,provider_factory,clock=time.time,proved=None):
  """proved: called once everything is proved and before the first of the five is opened. It is the line: until it has returned nothing was opened, and all of
@@ -113,6 +127,7 @@ def execute(value,*,restore,coordinator_factory,provider_factory,clock=time.time
   keep_report(co.root,report);sha=yes_to(report)
   # Before anything opens: Finance's own door waits for Andre from its first request on.
   if finance(action='money-hold',report_sha256=sha)!={'held':True}:raise Refused('new money is not held')
+  hold_names(co,finance,report)
   money={'yes_to':sha,**{k:len(report[k]) for k in ('missing','states','on_its_way','by_hand','disagree')},**{k:report[k] for k in ('books_until','stripe_lines','stripe_balance_cents','booked_balance_cents')}}
   co.update(phase='RECOVERY_RECONCILED_CLOSED',recovery={'selected_catalog':loc,'provider':money,'applications':{k:report['business'][k] for k in ('acceptances','audits')},'mode':scope['mode'],'operator_cutoff_used':False})
   co.finish_recovery_bootstrap()

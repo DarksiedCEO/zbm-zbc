@@ -25,7 +25,8 @@ class Control:
    st=os.fstat(self.fd)
    if not stat.S_ISREG(st.st_mode):raise Refused('observer lock type')
    fcntl.flock(self.fd,fcntl.LOCK_EX|fcntl.LOCK_NB);self.lock_id=(st.st_dev,st.st_ino)
-   self.schedule=Schedule(self.path,check_same_thread=False);self.measured=None
+   self.schedule=Schedule(self.path,check_same_thread=False);self.measured=None;self.good=self.schedule.meta('measured')
+   if self.good is None:self.good=int(time.time());self.schedule.remember('measured',self.good) # it counts from its first start, not from its last one
    if self.schedule.configuration()is None and first_due>time.time()+AHEAD:raise Refused(FAR) # a new volume: typed wrong, no backup would ever come
    self.schedule.arm(first_due,cadence,grace=grace)
   except BaseException as exc:
@@ -51,9 +52,11 @@ class Control:
   now=int(time.time())
   if self.measured is None or not 0<=now-self.measured<3600:
    from backup_room import own,level
+   from condition import BLIND
    self.measured=now
-   try:n=level('observer',own(self.path.parent));self.schedule.own={n['word']+':observer':dict(n,since=self.schedule.own.get(n['word']+':observer',{}).get('since',now))} if n else {}
-   except OSError:pass # a file of the database came or went: in an hour again
+   try:n=level('observer',own(self.path.parent));self.schedule.own={n['word']+':observer':dict(n,since=self.schedule.own.get(n['word']+':observer',{}).get('since',now))} if n else {};self.good=now;self.schedule.remember('measured',now)
+   except OSError: # a file of the database came or went: in an hour again, but not for ever
+    if now-self.good>=BLIND:self.schedule.own={'STORAGE_NOT_MEASURED:observer':{'word':'STORAGE_NOT_MEASURED','member':'observer','what':None,'used':0,'limit':0,'since':self.good}}
   with self.store() as s:return s.observe(now)
  def delivery(self,number):
   with self.store() as s:asked=s.asked(number)
@@ -70,6 +73,12 @@ class Control:
    with self.store() as store:return store.begin_reports()
   if path=='/submit' and type(body)is dict and body.get('action')=='state':
    with self.store() as store:return store.hear(body,int(time.time()))
+  if path=='/submit' and type(body)is dict and body.get('action')=='last-good':
+   if set(body)!={'action','good'}:raise Refused('last good schema')
+   with self.store() as store:return store.good(body['good'],int(time.time()))
+  if path=='/submit' and type(body)is dict and body.get('action')=='recovery-begun':
+   if set(body)!={'action','run','made'}:raise Refused('recovery alert schema')
+   with self.store() as store:return store.begun(body['run'],body['made'],int(time.time()))
   if path=='/submit' and type(body)is dict and body.get('action')=='refused':
    if set(body)!={'action','refusal'}:raise Refused('refusal schema')
    with self.store() as store:return store.refused(body['refusal'])

@@ -12,13 +12,15 @@ import socket
 import threading
 
 import money_hold
+from advice import CHECK_AGAIN
 from metadata_retirement import read
 from owner_wire import Refused, canonical
+from recovery_books import still
 
 CAP = 4 * 1048576
 ABSENT = 'the application does not know it'
-ACTIONS = ('recovery-source', 'recovery-mode', 'recovery-read', 'money-hold', 'money-yes')
-LIVE = ('finance-log', 'ledger')
+ACTIONS = ('recovery-source', 'recovery-mode', 'recovery-read', 'money-hold', 'money-yes', 'money-names')
+LIVE = ('finance-log', 'ledger', 'held-asked')
 PIECE = 12288
 PREFIX = {'ledger': 'LEDGER', 'finance': 'FIN', 'legal': 'LEGAL', 'compliance': 'COMPLIANCE', 'seo': 'SEO'}
 ACCEPTANCE = r'acceptance:([A-Za-z0-9_-]{1,128})'
@@ -75,6 +77,8 @@ def native(o, key):
     if (o.member, key) == ('finance', 'finance-log'):
         raw = read(o.source / 'fin_log.jsonl', CAP)
         return raw[:raw.rfind(b'\n') + 1] if o.phase == 'OPEN' else raw  # while Finance works its last line may still be on its way
+    if (o.member, key) == ('finance', 'held-asked'):
+        return canonical(money_hold.asked(o.root))
     if (o.member, key) == ('ledger', 'ledger'):
         return ask(o, '/ledger/entries')
     if (o.member, key) == ('seo', 'audits'):
@@ -86,9 +90,9 @@ def native(o, key):
 
 
 def install(o):
-    before, lock, results, newest = o.dispatch, threading.RLock(), {}, {}  # newest: the last reading of a kind. An order for an earlier one comes late, and begins nothing
+    before, lock, results, newest, coming, sent = o.dispatch, threading.RLock(), {}, {}, {}, {}  # newest: the last reading of a kind. An order for an earlier one comes late, and begins nothing
     if o.member == 'finance':
-        o.front.refuses = money_hold.refuses(o.root)
+        o.front.refuses, o.front.reads = money_hold.refuses(o.root), money_hold.reads(o.root)
 
     def closed(started=True):
         if o.front.opened:
@@ -118,10 +122,13 @@ def install(o):
             return {'state': 'PAST'}
         if any(v['state'] == 'PENDING' for v in results.values()):
             raise Refused('read capacity')
-        for old in [k for k in results if k[0].split(':')[0] == key.split(':')[0]]:
-            del results[old]  # one reading of a kind is kept: the last one
-        if sum(len(v.get('raw', b'')) for v in results.values()) + CAP > 2 * CAP:
-            raise Refused('read capacity')
+        for old in [k for k in results if k[0] == key]:
+            del results[old]  # one reading of each question is kept: the last one. An answer about one client never drops that about another
+        kind = [k for k in results if k[0].split(':')[0] == key.split(':')[0]]  # in the order in which they were asked
+        while sum(len(v.get('raw', b'')) for v in results.values()) + CAP > 2 * CAP:
+            if not kind:
+                raise Refused('read capacity')
+            del results[kind.pop(0)]  # thousands of clients: whoever asks has read each to its end before he asks the next one
         results[key, sample] = {'state': 'PENDING'}
         newest[key] = sample
 
@@ -150,14 +157,41 @@ def install(o):
         return {'state': 'DONE', 'bytes': len(v['raw']), 'sha256': v['sha256'], 'offset': at, 'chunk': base64.b64encode(v['raw'][at:at + PIECE]).decode()}
 
     def money(body):
-        if o.member != 'finance' or set(body) != {'member', 'boot', 'action', 'report_sha256'} or not re.fullmatch('[0-9a-f]{64}', str(body['report_sha256'])):
+        yes = body['action'] == 'money-yes'
+        if o.member != 'finance' or set(body) != {'member', 'boot', 'action', 'report_sha256', *(('log_end', 'names_sha256') if yes else ())} or not re.fullmatch('[0-9a-f]{64}', str(body['report_sha256'])):
             raise Refused('money hold context')
-        if body['action'] == 'money-hold':
+        if not yes:
             closed()
             money_hold.begin(o.root, body['report_sha256'])
+        elif o.phase == 'OPEN' and money_hold.held(o.root) is not None and not still(native(o, 'finance-log'), body['log_end']):
+            raise Refused('the books of Finance have changed since that check' + CHECK_AGAIN)
+        elif o.phase == 'OPEN' and money_hold.held(o.root) is not None and (money_hold.says(o.root) or {}).get('sha256') != body['names_sha256']:
+            raise Refused('the list of held invoices is another one' + CHECK_AGAIN)
         elif o.phase != 'OPEN' or not money_hold.end(o.root, body['report_sha256']):
             raise Refused('no money hold')
         return {'held': money_hold.held(o.root) is not None}
+
+    def names(body):
+        """The whole list, in parts that the wire takes; it counts when the last one is here."""
+        n, parts, part = body.get('part'), body.get('parts'), body.get('text')
+        if o.member != 'finance' or set(body) != {'member', 'boot', 'action', 'sender', 'number', 'sha256', 'part', 'parts', 'text'} or type(body['sender']) is not str or type(body['number']) is not int or type(n) is not int or type(parts) is not int or not 0 <= n < parts <= 400 or type(part) is not str or not part:
+            raise Refused('money hold context')
+        if body['sender'] == sent.get('sender') and body['number'] < sent['number']:
+            raise Refused('a later list of held invoices is here')
+        sent.update(sender=body['sender'], number=body['number'])
+        if o.phase != 'OPEN':
+            closed()
+        if n == 0:
+            coming.clear()
+        coming[n] = part
+        if n < parts - 1:
+            return {'named': None}
+        raw = ''.join(coming[k] for k in sorted(coming)).encode()
+        if sorted(coming) != list(range(parts)) or hashlib.sha256(raw).hexdigest() != body['sha256'] or not money_hold.fits(whole := json.loads(raw)):
+            raise Refused('the list of held invoices is not whole')
+        if money_hold.named(o.root) != whole:
+            money_hold.name(o.root, whole)
+        return {'named': body['sha256']}
 
     def dispatch(path, body):
         action = body.get('action')
@@ -170,6 +204,8 @@ def install(o):
                 raise Refused('recovery path')
             if action == 'recovery-source':
                 return source(body)
+            if action == 'money-names':
+                return names(body)
             if action in ('money-hold', 'money-yes'):
                 return money(body)
             if action == 'recovery-mode':

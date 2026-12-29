@@ -36,6 +36,9 @@ The four rules:
 - The comparison goes by the thing and its state at Stripe (2026-12-28): what Finance books later by itself, above all a payout until it arrives, is on its way and never missing. An entry by hand counts with its reversals as one sum, and never for a
   younger movement. What is missing, on its way and in disagreement has to explain the whole difference of the balances.
 - For each missing movement one way is named, never two: its event as long as that can come, a correction only after that. The yes does not end the comparison: for 31 days it is made once a day, and a difference is told.
+- The recovery writes nothing at Stripe, also not a payment page (2026-12-28). It also reads the list of payment pages: an invoice whose payment or page Finance does not know, or cannot settle, is held by its name, and nobody is asked to pay it. While a payment, or a page that can still be paid, stands for an invoice that Finance does not know, no payment page is made for any invoice, except one that a person releases by name; it ends by a fact about the money, or by a person's word about that one payment (`recovery settled`). The names do not refuse
+  the yes; they are part of what it names, and only a fact that a comparison reads ends one. As long as one stands the daily comparison goes on.
+- A watch that cannot look says so, and only a comparison ends it. A yes is a word about one Finance and its log, and Finance's own supervisor checks both.
 - That Stripe keeps balance transactions listed for good: no such promise was found. If one were gone, the sum would not be the
   balance, and nothing opens. A run with Stripe TEST keys has to show the rest.
 

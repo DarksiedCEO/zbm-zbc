@@ -1,4 +1,5 @@
 """The five applications, the double of the Ledger and the simulator of Stripe (real_service.py), and one ordinary client: contract, activation, invoice, card, audit, report."""
+import contextlib
 import json
 import os
 import random
@@ -80,6 +81,7 @@ class Business:
         self.base, self.ports, self.tokens, self.on = Path(base), {n: free() for n in (*APPS, "stripe")}, {}, {}
         self.stores = {m: self.base / "stores" / m for m in APPS}
         self.sent, self.lock = [], threading.RLock()
+        self.doors, self.asked = {}, 0  # the port of the real gate before a service (cold_front), once somebody has put it there
 
     def start(self, name, **env):
         outside = self.base / "outside" / name
@@ -102,7 +104,7 @@ class Business:
 
     def route(self, name, method, path, headers=None, body=None):
         import http.client
-        c = http.client.HTTPConnection("127.0.0.1", self.ports[name], timeout=30)
+        c = http.client.HTTPConnection("127.0.0.1", self.doors.get(name) or self.ports[name], timeout=30)
         try:
             c.request(method, path, body, headers or {})
             r = c.getresponse()
@@ -137,8 +139,24 @@ class Business:
                     self.deliver(event)
             c.session = self.page(c)
 
+    def finance(self, path, caller=None, **body):
+        """What onboarding (caller) or Andre asks Finance, by the way on which everybody comes. -> the answer; a refusal is raised with its number."""
+        t, self.asked = self.tokens["finance"], self.asked + 1
+        who = {"X-FIN-Caller-Token": t["callers"][caller]} if caller else {"X-Andre-Approval-Token": t["andre"]}
+        status, raw = self.route("finance", "POST", path, {"Authorization": "Bearer " + t["service"], "Content-Type": "application/json", **who}, json.dumps({"request_id": "way-%d" % self.asked, **body}))
+        if status >= 300:
+            raise No("finance: %d %s" % (status, raw.decode()[:900]))
+        return json.loads(raw)
+
     def page(self, c):
-        return self.ask("finance", "checkout", c.invoice)["session_id"]
+        return self.finance(f"/fin/v1/invoices/{c.invoice}/stripe-checkout", "onboarding")["checkout"]["session_id"]
+
+    def ordered(self, order, c, price="1200.00"):
+        """The same order again is the same invoice, whether it is still known or not; another order is another one. -> its name; it is approved."""
+        inv = self.finance("/fin/v1/invoices", "onboarding", request_id=order, entity="zbm", client_id=c.client, kind="service", lines=[{"line_code": "seo_audit_services", "quantity": 1, "unit_price": price}], payment_methods=["ach", "card"], legal_ref=c.contract)["invoice"]
+        with contextlib.suppress(No):  # it was approved before
+            self.finance(f"/fin/v1/invoices/{inv['invoice_id']}/decision", content_sha256=inv["content_sha256"], decision="approve")
+        return inv["invoice_id"]
 
     def scope(self):
         return {"account": "acct_test", "mode": "TEST", "accepted": "none"}

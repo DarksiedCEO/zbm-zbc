@@ -7,6 +7,8 @@ REPAIRS={'inspect','retry-upload','finish-cleanup','recover-catalog','finish-rep
 ROOT={'coordinator','observer','recover'} # they own the volume's control folder
 OPENS={'inspect','reopen','end-backup'} # typed by a person, wherever that person is
 class Refused(ValueError):pass
+class NoStripeKey(Refused):
+ """Everything is there but the key of Stripe. rest: the configuration without it. It is needed for a recovery, and never to open what was recovered."""
 
 def give_up_root(argv):
  """The image starts as root; whatever is not one of the three, also a word that is no role, goes on as 10001 for good. Called by the launcher only: it changes the whole process."""
@@ -19,7 +21,7 @@ def configuration(env,argv):
  run=argv[2] if len(argv)==3 and argv[:2]==['repair','end-backup'] and re.fullmatch('cold-[0-9a-f]{32}',argv[2]) else None
  if run:argv=argv[:2]
  if argv[0]=='recovery':
-  if argv[1:]not in (['report'],['check']) and not (len(argv)==3 and argv[1]=='yes' and re.fullmatch('[0-9a-f]{64}',argv[2])):raise Refused('fixed role/command required')
+  if argv[1:]not in (['report'],['check']) and not (len(argv)==3 and argv[1]=='yes' and re.fullmatch('[0-9a-f]{64}',argv[2])) and not (len(argv)in (3,4) and re.fullmatch({'release':'fin-inv-[0-9A-Z]{26}','settled':'(pi|cs)_[A-Za-z0-9_]{1,250}'}.get(argv[1].removesuffix('-undo'),'(?!)'),argv[2]) and (len(argv)==3 or re.fullmatch('[0-9a-f]{64}|from-[1-9][0-9]{0,5}',argv[3]))):raise Refused('fixed role/command required')
  elif len(argv)!=(2 if argv[0]in ('repair','test-alert') else 1) or (argv[0]=='repair' and argv[1]not in REPAIRS) or (argv[0]=='test-alert' and re.fullmatch('[1-9][0-9]{0,3}',argv[1])is None):raise Refused('fixed role/command required')
  role=argv[0];token=env.get('BACKUP_COORD_TOKEN','')
  if not re.fullmatch('[0-9a-f]{64}',token):raise Refused('dedicated coordination credential required')
@@ -42,7 +44,7 @@ def configuration(env,argv):
   result.update(password=pw,credentials={'key_id':kid,'key':key})
   if role=='recover':
    stripe=env.get('BACKUP_RECOVERY_STRIPE_KEY','')
-   if not re.fullmatch(r'[sr]k_(test|live)_[A-Za-z0-9_]{1,256}',stripe) or stripe in (token,pw,kid,key):raise Refused('fixed distinct recovery inputs required')
+   if not re.fullmatch(r'[sr]k_(test|live)_[A-Za-z0-9_]{1,256}',stripe) or stripe in (token,pw,kid,key):exc=NoStripeKey('fixed distinct recovery inputs required');exc.rest=result;raise exc
    result['stripe_key']=stripe
  elif role=='observer':
   raw=env.get('BACKUP_FIRST_DUE_UTC_SECONDS','')
@@ -52,7 +54,7 @@ def configuration(env,argv):
   raise Refused('operator/trigger must not possess provider credentials')
  if role=='recover-trigger':
   from recovery_operator import request_from_text
-  result['request']=request_from_text(env.get('BACKUP_RECOVERY_REQUEST',''))
+  result['request'],result['about']=request_from_text(env.get('BACKUP_RECOVERY_REQUEST',''))
  return result
 
 def volume():
@@ -67,11 +69,16 @@ def volume():
 def say_refused(exc):
  from supervisor_log import refused
  role=sys.argv[1] if len(sys.argv)>1 and sys.argv[1]in ROLES else None
+ if getattr(exc,'says',None):print(exc.says,flush=True)
  refused({'recover':'coordinator'}.get(role,role),exc,member=getattr(exc,'member',None))
 
 def main(env=None,argv=None):
  env=dict(os.environ if env is None else env);argv=sys.argv[1:] if argv is None else argv
- c=configuration(env,argv)
+ try:c=configuration(env,argv)
+ except NoStripeKey as exc:
+  from recovery_service import over
+  if os.getuid()!=0 or not over(volume()/'control'):raise
+  c=exc.rest # the recovery of this volume is over: it opens as the coordinator would, compares nothing, and that is told every day
  if c['role'] in ('coordinator','recover'):
   from capacity_policy import initialize
   initialize(env,required=True)
@@ -84,6 +91,7 @@ def main(env=None,argv=None):
   from recovery_operator import wait_result
   from owner_wire import canonical
   client=Client('coordinator','coordinator.railway.internal',27002,c['token'])
+  print(c['about'],flush=True)
   try:print(canonical(wait_result(client,c['request'])).decode(),flush=True)
   except Exception as exc:
    if hasattr(exc,'status'):print(canonical(exc.status).decode(),flush=True) # state and why

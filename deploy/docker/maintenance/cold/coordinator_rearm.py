@@ -10,6 +10,9 @@ from scheduled_trigger import alive,let_end
 from under_way import STAGE,APPLICATION,says
 from restore_again import UNPROVED
 from condition import SILENT,WORKING,TIMETABLE,working
+import older_volumes
+from log_reconcile import OLDER,AGAIN,BEHIND
+WOULD_NOT=word(Refused(AGAIN))
 
 def load(c):return decode(read(c.root/'idle-rearm.json'))
 def permit(c,b):
@@ -106,6 +109,13 @@ def give_up(c):
  current=c.observer.call('/status',{'kind':'monitor_status'})['current']
  if current is not None and current.get('phase')in UNRESOLVED:c.observer.call('/submit',{'action':'given-up','due':current['due'],'run':current['run']})
 
+def broken(last,states):
+ """Why the last reopening broke off, as long as that can still be so: what a service said is over when it was deployed again. One that would not start again was open when it said so; it still would not, unless a list is named now, and a try would shut the other four."""
+ broke=(last or {}).get('broke');m=(broke or {}).get('member')
+ return broke if broke and stands(m,broke['reason'],last['boots'].get(m),states) else None
+def stands(m,reason,boot,states):
+ state=states.get(m)
+ return state is None or state.get('boot')==boot or reason==WOULD_NOT and not state.get('names_a_list')
 def ask_all(c,states,by):
  """What can be said from the six control files and the five answers alone: first which volume is older, then each service. c.about names the service."""
  c.about=None
@@ -113,6 +123,15 @@ def ask_all(c,states,by):
  if new:c.about=','.join(new);raise Refused(UNPROVED)
  try:floor(c.doc,before(c),{m:of(v) for m,v in states.items()},by)
  except Refused as exc:c.about=getattr(exc,'member',None);raise
+ old,silent,lost=older_volumes.lacking(c,states);c.older=old or None # whoever gives the command, and whether the others are open: nothing is started, and nobody is shut for it
+ for who,no in (([v['member'] for v in old],OLDER),(lost,older_volumes.UNREADABLE),(silent,older_volumes.SILENT)):
+  if who:c.about=','.join(who);raise Refused(no)
+ if any(v.get('phase')!='OPEN' for v in states.values()):
+  now=older_volumes.agree(c,states)
+  if now['silent']:c.about=','.join(now['silent']);raise Refused(older_volumes.SILENT)
+  if now['ahead']:c.about='ledger';c.older=[{'member':'ledger','missing_at_least':'unknown','held_by':now['ahead']}];raise Refused(OLDER)
+  if now['older']:c.about=','.join(m for m,_ in now['older']);c.older=[{'member':m,'missing_at_least':n,'held_by':['ledger']} for m,n in now['older']];raise Refused(OLDER)
+  if now['behind']:c.about=now['behind'][0];raise Refused(BEHIND)
  doubt=[m for m in MEMBERS if states[m].get('in_doubt',True)]
  if doubt:c.about=','.join(doubt);raise Refused('owner fenced; deploy it again first') # all of them at once
  if others(states):c.about=','.join(others(states));raise Refused(DIFFERENT)
@@ -134,7 +153,7 @@ def run(c,by):
   c.about=working(states)[0] # a person waits for its end; by itself it is not even begun (self_open.py)
   if by!='PERSON' or time.monotonic()>end:raise Refused(WORKING)
   time.sleep(2)
- ask_all(c,states,by);v=intent(c.doc,last,states,by,time.time());boots=v['boots'];v['observer']=observer_binding(c,by);control_capacity(c.root)
+ c.asked={m:v['boot'] for m,v in states.items()};c.asked_at=time.time();ask_all(c,states,by);v=intent(c.doc,last,states,by,time.time());boots=v['boots'];v['observer']=observer_binding(c,by);control_capacity(c.root)
  v['phase']='PREPARED'
  # Whatever can be known before is asked before: a reopening that is refused shuts nobody and is as if it had not been.
  try:
@@ -194,7 +213,7 @@ def control_reopen(c,path,b):
   if b!={'command':'reopen'}:raise Refused('fixed rearm command')
   active=bool(c.repair_worker and c.repair_worker.is_alive()) # asked first: what is read after it is not older
   last=before(c) # one look: a reopening that goes on writes it meanwhile
-  return {'under_way':says(c),'number':last.get('number',0) if last else 0,'active':active,'end_backup_first':end_command(c.doc) if to_end(c.doc) else None,'why':getattr(c,'why_shut',None),'last':{k:last[k] for k in ('number','phase','by','boots','next_run','broke') if k in last} if last else None}
+  return {'under_way':says(c),'number':last.get('number',0) if last else 0,'active':active,'end_backup_first':end_command(c.doc) if to_end(c.doc) else None,'why':getattr(c,'why_shut',None),'older':older_volumes.shown(c),'last':{k:last[k] for k in ('number','phase','by','boots','next_run','broke') if k in last} if last else None}
  if path!='/repair' or set(b)!={'command','after'} or type(b['after'])is not int:raise Refused('fixed rearm command')
  let_end(c)
  with c.control_lock:
@@ -208,7 +227,7 @@ def begin(c,by):
  c.normal_active=True
  def work():
   try:
-   c.why_shut=c.about=None;c.tell('REOPEN_BY_'+by);run(c,by);c.tell('OPENED')
+   c.why_shut=c.about=None;c.asked={};c.tell('REOPEN_BY_'+by);run(c,by);c.tell('OPENED')
   except BaseException as exc:
    c.why_shut={'reason':getattr(exc,'owner_says',None)or word(exc),'member':c.about};c.tell(c.why_shut['reason'] if str(exc)==SILENCE else 'STAYS_SHUT_'+c.why_shut['reason'],c.about,**cause(exc),**({'command':end_command(c.doc)} if str(exc)==FIRST else {}))
   finally:

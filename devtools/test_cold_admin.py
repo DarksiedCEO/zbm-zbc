@@ -106,14 +106,16 @@ class Config(unittest.TestCase):
   run='cold-'+'a'*32
   locator={'schema':'b2-catalog-locator-v1','set_id':run,'repository':CATBASE+run,**dict.fromkeys(('snapshot','catalog_sha256','members_sha256','seals_sha256'),'b'*64)}
   scope={'account':'acct_fixture','mode':'TEST','accepted':'none'}
+  from last_good import entry
   request={'kind':'recover','selection':{'locator':locator,'cutoff_utc':'2026-11-03T00:00:00Z'},'scope':scope}
-  env={'BACKUP_LAUNCH_ENABLED':'1','BACKUP_COORD_TOKEN':'a'*64,'BACKUP_RECOVERY_REQUEST':json.dumps(request)}
+  given=dict(request,selection=entry(1793664000,locator),older=run)
+  env={'BACKUP_LAUNCH_ENABLED':'1','BACKUP_COORD_TOKEN':'a'*64,'BACKUP_RECOVERY_REQUEST':json.dumps(given)}
   client=Mock();out=io.StringIO();result={'state':'OPEN','request_sha256':'b'*64}
   with patch('owner_wire.Client',return_value=client) as factory,patch('recovery_operator.wait_result',return_value=result) as operation,redirect_stdout(out):
    self.assertEqual(main(env,['recover-trigger']),0)
   factory.assert_called_once_with('coordinator','coordinator.railway.internal',27002,'a'*64)
   operation.assert_called_once_with(client,request)
-  self.assertEqual(json.loads(out.getvalue()),result)
+  first,answer=out.getvalue().splitlines();self.assertRegex(first,'^This is the backup of 2026-11-03 00:00 UTC, ');self.assertEqual(json.loads(answer),result)
   self.assertNotIn(env['BACKUP_COORD_TOKEN'],out.getvalue())
  def test_recovery_trigger_rejects_provider_credentials(self):
   env={'BACKUP_LAUNCH_ENABLED':'1','BACKUP_COORD_TOKEN':'a'*64}

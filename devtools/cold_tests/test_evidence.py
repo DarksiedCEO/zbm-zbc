@@ -30,7 +30,7 @@ class TwoLooks(unittest.TestCase):
         read = {"finance-log": b"".join(line + b"\n" for line in x.lines), "ledger": ledger}
         self.slept = []
         with patch.object(recovery_controller, "observation", lambda co, m, key, sample: read[key]), patch.object(recovery_controller.time, "sleep", lambda s: (self.slept.append(s), meanwhile())):
-            return recovery_controller.judged(None, NS(_call=x.call), SCOPE, 0, lambda: x.at, accepted, until)
+            return recovery_controller.judged(NS(root=Path(self.enterContext(tempfile.TemporaryDirectory()))), NS(_call=x.call), SCOPE, 0, lambda: x.at, accepted, until)
 
     def test_sound_books_are_looked_at_once(self):
         x = test_recovery_books.Company(2)

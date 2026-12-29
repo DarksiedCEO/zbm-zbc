@@ -28,6 +28,7 @@ from types import SimpleNamespace as NS
 from unittest.mock import patch
 
 import _runtime_path
+import advice
 import after_recovery
 import b2_adapter
 import b2_catalog
@@ -36,6 +37,7 @@ import coordinator_rearm
 import could_book
 import five_owners as five
 import left_in_order
+import log_reconcile
 import member_restore
 import money_hold
 import original_repair
@@ -45,6 +47,7 @@ import owner_wire
 import observer_control
 import recovery_books
 import recovery_controller
+import last_good
 import recovery_operator
 import recovery_owner
 import recovery_owner_boot
@@ -70,6 +73,8 @@ def a_copy():
     """What B2 holds of the five: the files, the manifests, the catalog and its locator."""
     files = {m: {"store": b"", original_repair.LOCK[m]: b""} for m in MEMBERS}
     files["finance"]["fin_log.jsonl"] = b'{"data":{}}\n' * 9000
+    line = hashlib.sha256(b'{"data":{}}').hexdigest()  # as the real Finance does it, the Ledger has vouched for its last line: without that no reopening goes on (item 55)
+    files["ledger"]["ledger.jsonl"] = canonical({"department": "finance", "event_type": "local_log_appended", "event_id": f"fin-log-{line[:16]}-9000-{line[:40]}"}) + b"\n"
     manifests = {m: {"member": m, "set_id": OLD, "files": {n: {"bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest()} for n, raw in files[m].items()}} for m in MEMBERS}
     members = {m: {"schema": "b2-restic-member-v1", "set_id": OLD, "member": m, "repository": b2_adapter.BASE + OLD + "/" + m, "source_snapshot": "1" * 64, "snapshot": "2" * 64, "manifest_sha256": b2_adapter.digest(manifests[m]), "seal_sha256": "3" * 64,
                    "verification": "full-read-data-and-exact-file-dumps"} for m in MEMBERS}
@@ -327,7 +332,8 @@ def disagree(accept=DIGEST):
     return recovery_controller.contradicts(exc)
 
 
-REPORT = {"account": SCOPE["account"], "mode": "TEST", "books_until": "2026-12-01T00:00:00Z", "stripe_lines": 0, "stripe_balance_cents": 0, "booked_balance_cents": 0, **{k: [] for k in ("missing", "states", "on_its_way", "by_hand", "disagree")}}
+REPORT = {"account": SCOPE["account"], "mode": "TEST", "books_until": "2026-12-01T00:00:00Z", "stripe_lines": 0, "stripe_balance_cents": 0, "booked_balance_cents": 0, **{k: [] for k in ("missing", "states", "on_its_way", "by_hand", "disagree")},
+          "pages": [{"why": "PAID_INVOICE_UNKNOWN", "invoice": "fin-inv-" + "7" * 26, "lost": True, "client": "client-lost", "cents": 120000, "made": "2026-11-30 10:00 UTC", "page": "cs_test_lost", "payment": "pi_lost", "page_ends": None, "do": "it is held"}]}  # the step money-names has something to send
 
 
 class Restored(five.Owner):
@@ -537,7 +543,7 @@ class TheRecovery(Walk):
                         self.shift += 86400
                     self.assertFalse((self.base / "recover/recovery-locked.json").exists())
                     self.assertTrue(self.held())  # no restart, no backup and no command but the yes ends it
-                    self.assertEqual([n["word"] for n in after_recovery.notices(c)], ["NEW_MONEY_IS_HELD"])
+                    self.assertEqual([n["word"] for n in after_recovery.notices(c)], ["NEW_MONEY_IS_HELD", "INVOICES_ARE_HELD"])
 
     def test_killed_after_a_recovery(self):
         """Without a clean stop a person opens, as ever."""
@@ -761,6 +767,44 @@ class TheRecovery(Walk):
                     launcher.main()
             self.assertEqual(began, ["ordinary" if over else "recovery"])
 
+    def test_a_missing_key_never_shuts_what_was_recovered(self):
+        """R42-BLA-2: the key taken away first, or the start command first; and back again, in both orders. The program itself, with its own environment, on the volume of a recovery that is over."""
+        import admin_entrypoint
+        self.opened()
+        root = self.base / "recover"
+        (root / after_recovery.YES).write_bytes(canonical({"yes_to": "a" * 64, "at": int(time.time())}))
+        sources = {m: 2097152 if m in ("ledger", "compliance") else 524288 for m in owner_wire.MEMBERS}
+        env = {"BACKUP_CAPACITY_POLICY": json.dumps({"version": 1, "sources": sources}), "BACKUP_LAUNCH_ENABLED": "1", "BACKUP_COORD_TOKEN": TOKEN, "BACKUP_RESTIC_PASSWORD": "p", "BACKUP_B2_KEY_ID": "k", "BACKUP_B2_APPLICATION_KEY": "a"}
+        good = "_".join(("rk", "test", "x"))
+        over = recovery_service.over
+
+        def start(role, key, uid=0, over=lambda _: over(root)):
+            """-> what is told every day after this start, or why there is none."""
+            stands = []
+
+            class Co:
+                def __init__(self, *_, **__):
+                    stands.append(self)
+
+                @property
+                def front(self):
+                    raise Refused("enough")  # it goes on as every coordinator
+            with patch("capacity_policy.initialize"), patch.object(admin_entrypoint, "volume", lambda: self.base), patch.object(admin_entrypoint.os, "getuid", lambda: uid), patch.object(admin_entrypoint.signal, "signal"), \
+                    patch.object(recovery_service, "over", over), patch.object(recovery_service, "begun", lambda _: False), patch.object(recovery_service, "run", lambda c: "recovers"), patch.object(coordinator, "Coordinator", Co):
+                try:
+                    return admin_entrypoint.main({**env, **({"BACKUP_RECOVERY_STRIPE_KEY": key} if key is not None else {})}, [role])
+                except Refused:
+                    return [n["word"] for n in after_recovery.notices(NS(root=root, stripe_key=stands[0].stripe_key))]
+                except admin_entrypoint.Refused as exc:
+                    return str(exc)
+        nobody, needs = ["NOBODY_COMPARES_BOOKS_AND_STRIPE", "INVOICES_ARE_HELD"], "fixed distinct recovery inputs required"
+        for steps in ((("recover", good), ("recover", None), ("coordinator", None), ("recover", None), ("recover", good)), (("recover", good), ("coordinator", good), ("coordinator", None), ("coordinator", good), ("recover", good))):
+            self.assertEqual([start(*x) for x in steps], [["INVOICES_ARE_HELD"] if x == ("recover", good) else nobody for x in steps])
+        self.assertEqual([start("recover", bad) for bad in ("", "typed wrong", "a")], [nobody] * 3)
+        # a recovery that is not over needs it, and whoever is not root is told so as ever
+        self.assertEqual([start("recover", key, over=lambda _: False) for key in (None, "", "a", good)], [needs] * 3 + ["recovers"])
+        self.assertEqual(start("recover", None, uid=10001), needs)
+
     def test_every_order_is_lost_once(self):
         self.recovers("the order")
 
@@ -947,11 +991,13 @@ class TheRecovery(Walk):
     def refused(self, s):
         """The trigger as a person gives it. -> its output and its answer."""
         out = io.StringIO()
-        with contextlib.redirect_stdout(out), patch("admin_entrypoint.configuration", lambda env, argv: {"role": "recover-trigger", "token": TOKEN, "request": ORDER}), patch.object(recovery_operator.time, "sleep", lambda n, true=time.sleep: true(n / 20)):
+        with contextlib.redirect_stdout(out), patch.object(recovery_operator.time, "sleep", lambda n, true=time.sleep: true(n / 20)):
             import admin_entrypoint
             with self.assertRaises(Refused):
-                admin_entrypoint.main({}, ["recover-trigger"])
+                given = {**ORDER, "selection": last_good.entry(recovery_operator.made(ORDER["selection"]["cutoff_utc"]), LOCATOR), "older": LOCATOR["set_id"]}  # as it stands in the mail, and named, for it may be old by now
+                admin_entrypoint.main({"BACKUP_LAUNCH_ENABLED": "1", "BACKUP_COORD_TOKEN": TOKEN, "BACKUP_RECOVERY_REQUEST": json.dumps(given)}, ["recover-trigger"])
         self.soon(lambda: not s.worker.is_alive())
+        self.assertEqual([x for x in out.getvalue().splitlines() if x.startswith("This is the backup of 2026-12-01 00:00 UTC, ")][1:2], [x for x in out.getvalue().splitlines() if x.startswith("This is")][:1])  # the trigger says it, and so does the role
         return [json.loads(x.removeprefix("ZBM_BACKUP ")) for x in out.getvalue().splitlines() if x.startswith(("{", "ZBM_BACKUP {"))]
 
     def test_a_no_before_anything_was_begun(self):
@@ -1016,7 +1062,7 @@ class TheRecovery(Walk):
                     return money()
                 self.compare = checks
                 lines = self.refused(s)
-                command = "nothing was opened. this copy proves nothing. take the catalog entry before it, and six new empty volumes. see the runbook, recovery" if state == "LOCKED" else "nothing was opened. put right what is named, then give the same recover-trigger again, or a corrected one for the same copy. tries so far 1"
+                command = "nothing was opened. " + advice.OTHER_COPY + ". see the runbook, fresh-volume recovery" if state == "LOCKED" else "nothing was opened. put right what is named, then give the same recover-trigger again, or a corrected one for the same copy. tries so far 1"
                 self.assertEqual([(x["state"], x["why"]["word"], x["tries"], x["command"]) for x in lines if "request_sha256" in x], [(state, word, 1, command)])
                 said = [x for x in lines if x.get("reason") == "RECOVERY_%s_%s" % (state, word)]
                 self.assertEqual([(x["tries"], x["command"]) for x in said], [(1, command)])
@@ -1126,6 +1172,60 @@ class TheRecovery(Walk):
                     self.goes_well(s, 1)
                     self.assertEqual(self.gives(s, account="acct_typo")[1], "immutable recovery selection")
 
+    def test_a_list_that_waits_in_a_recovery(self):
+        """Item 31. There the volume WAS put back, so the mail asks another question first; then the list is named, and the same trigger opens."""
+        s, real, named = self.role(), Restored.start, []
+
+        def start(o, initial=False):
+            if o.member == "legal" and not named:
+                raise Refused(log_reconcile.WAITS)
+            return real(o, initial)
+        with patch.object(Restored, "start", start):
+            said = self.gives(s)[0]
+            self.assertEqual((said[0], s.stands()["command"]), ("WAIT", advice.IN_RECOVERY % {"who": "legal"}))
+            self.assertRegex(s.stands()["command"], "^[A-Za-z0-9 ,._-]{1,200}$")
+            named.append("a" * 16)  # its variable
+            self.waits("legal")
+            self.assertEqual(self.gives(s)[0][0], "OPEN")
+
+    def test_the_look_sends_the_list_again(self):
+        """Item 37. An older volume of Finance comes back, without the list or with another one: the next look brings it."""
+        s = self.role()
+        self.assertEqual(self.gives(s)[0][0], "OPEN")
+        control = self.owners["finance"].root
+        good = money_hold.says(control)
+        self.assertEqual(good["count"], 1)
+        (control / money_hold.NAMED).unlink()
+        look = self_open.SelfOpen(s.co)
+        for _ in range(3):
+            self.assertEqual(look.look(), "FINE")
+        self.assertEqual(money_hold.says(control), good)
+        with patch.object(after_recovery, "somebody_asked") as asked:  # and it hears who was told that we contact him (item 40)
+            look.look()
+        self.assertEqual(asked.call_args.args, (s.co, good))
+
+    def test_a_copy_that_proves_nothing_and_six_new_volumes(self):
+        """The mail LOCKED to its end: another copy, and six new empty volumes."""
+        s = self.role()
+        with patch.object(recovery_controller, "judged", side_effect=recovery_controller.contradicts(recovery_books.Refused("the chain of the log of Finance is broken"))):
+            self.assertEqual(self.gives(s)[0][0], "LOCKED")
+        self.assertEqual(s.status()["command"], advice.LOCKED)
+        self.ends(s)
+        shutil.rmtree(self.base / "recover")
+        s = self.role()
+        self.assertEqual(self.gives(s)[0][0], "OPEN")
+
+    def test_a_held_invoice_is_known_before_anything_opens(self):
+        """Item 37. The list is at Finance's door while all are still shut; a disaster right after it finds it there."""
+        s, seen, real = self.role(), [], five.coordinator.Coordinator.publish
+
+        def publish(c):
+            seen.append((self.gates(c), money_hold.says(self.owners["finance"].root)))
+            return real(c)
+        with patch.object(five.coordinator.Coordinator, "publish", publish):
+            self.assertEqual(self.gives(s)[0][0], "OPEN")
+        self.assertEqual([(g, n["count"]) for g, n in seen], [([False] * 6, 1)])
+
     def test_books_and_stripe_disagree(self):
         """ADR 0062, rule 3. LOCKED, and the command names the digest of exactly what was found. Only a request with this digest opens; what another try says or does not say changes nothing of it (R40-SPL-1)."""
         s = self.role()
@@ -1140,7 +1240,7 @@ class TheRecovery(Walk):
             self.assertEqual(self.gives(s)[0], ("LOCKED", "BOOKS_AND_STRIPE_DISAGREE", None))
             self.assertTrue(s.status()["command"].endswith("give recover-trigger with accepted " + DIGEST))
             report = recovery_operator.ask(self.client, ["report"])
-            self.assertEqual((report["report"]["accepted"], report["held"], report["next"]), (DIGEST, False, "nothing was opened. to open on exactly these disagreements give recover-trigger with accepted " + DIGEST))
+            self.assertEqual((report["report"]["accepted"], report["held"], report["next"]), (DIGEST, False, advice.ACCEPT + DIGEST))
             s = self.deployed()
         with self.assertRaisesRegex(Refused, "contradicts the evidence"):  # R39-CF-3: no check reads this field
             self.client.call("/submit", {**ORDER, "selection": {**ORDER["selection"], "cutoff_utc": "2026-12-01T00:00:01Z"}})
@@ -1767,11 +1867,18 @@ class TheRecovery(Walk):
         self.assertEqual((s.state, s.stopped, self.gates(s.co)), ("OPEN", False, [True] * 6))
 
     def test_the_refusals_of_a_recovery_are_fixed_texts(self):
-        """They are told as they are: none of them may carry a value."""
+        """They are told as they are: none of them may carry a value. The advice in them stands in advice.py."""
+        def of_constants(n):
+            if isinstance(n, ast.BinOp) and isinstance(n.op, ast.Add):
+                return of_constants(n.left) and of_constants(n.right)
+            if isinstance(n, ast.Constant):
+                return True
+            name = n.attr if isinstance(n, ast.Attribute) and ast.unparse(n.value) == "advice" else getattr(n, "id", "")
+            return type(vars(advice).get(name)) is str
         for name in ("recovery_controller", "recovery_bootstrap", "recovery_service", "recovery_books", "after_recovery", "recovery_owner", "recovery_owner_boot", "provider_recovery", "remote_restore", "packaged_restore", "restore_transport", "bounded_process", "restore_again", "member_restore"):
             for node in ast.walk(ast.parse((_runtime_path.RUNTIME / (name + ".py")).read_text())):
                 if isinstance(node, ast.Call) and getattr(node.func, "id", getattr(node.func, "attr", "")).endswith("Refused") and node.args:
-                    fixed = isinstance(node.args[0], ast.Constant) or ast.unparse(node.args[0]) in ("first", "code", "NAMED[key]") or type({**vars(restore_again), **vars(importlib.import_module(name))}.get(ast.unparse(node.args[0]).removeprefix("restore_again."))) is str
+                    fixed = of_constants(node.args[0]) or ast.unparse(node.args[0]) in ("first", "code", "NAMED[key]") or type({**vars(restore_again), **vars(importlib.import_module(name))}.get(ast.unparse(node.args[0]).removeprefix("restore_again."))) is str
                     self.assertTrue(fixed, (name, ast.unparse(node)))
 
     def test_a_release_after_a_recovery(self):

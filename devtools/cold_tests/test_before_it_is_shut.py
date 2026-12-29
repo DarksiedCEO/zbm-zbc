@@ -112,7 +112,7 @@ class Refusals(told.Sitting):
                     self.assertEqual((len(w.b2), w.all_open()), (0, True))
                     m = self.taken("BACKUP_FAILED", "why: STORE_OVER_ITS_BACKUP_LIMIT, at finance")
                     self.assertEqual(len(m), 2)
-                    self.assertIn("no more clients until the storage release is in; call the coordinator", m[0].text)
+                    self.assertIn("the larger storage has to go in now, each paid invoice fills it, whoever it belongs to; ", m[0].text)
                     urgent = self.taken("URGENT STORAGE", "finance has used 10", "No backup of any service is possible now")
                     self.assertGreaterEqual(len(urgent), 2)
                     w.deploy("legal", clean=by == "ITSELF")
@@ -532,7 +532,7 @@ class TheTrigger(told.TheSecondVoice):
         self.assertIn("self.application.start()", inspect.getsource(owner.Owner.launch))
         ways = [n for n, f in vars(owner.Owner).items() if inspect.isfunction(f) and "subprocess.Popen(cmd" in inspect.getsource(f)]
         self.assertEqual(ways, ["launch"])  # no other way starts one, and the ordinary start goes through it
-        self.assertIn("return self.launch(initial)", inspect.getsource(owner.Owner.start))
+        self.assertIn("return self.launch(initial)", inspect.getsource(owner.Owner.start))  # the ordinary start
         w = application_watch.Watch(NS(phase="CLOSED", child=None))
         w.start()
         first = w.thread

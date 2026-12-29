@@ -24,6 +24,7 @@ import five_owners
 import given_up
 import incident_archive
 import leftover
+import money_hold
 import owner
 import owner_state
 import owner_wire
@@ -1018,7 +1019,9 @@ class ARecoveryLosesAnAnswer(unittest.TestCase):
             order = {"member": "finance", "boot": "b", "action": "money-hold", "report_sha256": "a" * 64}
             for action, phase, held in (("money-hold", "VERIFIED_CLOSED", True), ("money-yes", "OPEN", False)):
                 o.phase, o.front.opened = phase, phase == "OPEN"
-                self.assertEqual(owner_wire.again(lambda action=action: client.call("/submit", {**order, "action": action})), {"held": held})
+                (Path(d) / "fin_log.jsonl").write_bytes(b"{}\n")
+                more = {} if held else {"log_end": "1-" + hashlib.sha256(b"{}").hexdigest(), "names_sha256": money_hold.digest(money_hold.NOTHING)}
+                self.assertEqual(owner_wire.again(lambda action=action, more=more: client.call("/submit", {**order, **more, "action": action})), {"held": held})
 
     def test_an_outage_in_the_middle_of_the_restore(self):
         import recovery_controller

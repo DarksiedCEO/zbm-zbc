@@ -25,6 +25,7 @@ import coordinator
 import coordinator_rearm as rearm
 import distributed_transfer
 import left_in_order as note
+import log_reconcile
 import money_hold
 import original_repair
 import owner
@@ -110,6 +111,7 @@ class Owner:
         self.journal = owner_state.Journal(self.root / "owner-state.json", member, self.boot)
         self.phase = "RECOVERY_REQUIRED" if self.journal.recovered else "CLOSED"
         self.env, self.application = {"SEO_CALLER_TOKENS": '{"dashboard":"d"}', **{p + "_SERVICE_TOKEN": "t" for p in owner.PREFIX.values()}}, application_watch.Watch(self)
+        self.reconcile = ""  # its variable
         self.relay, self.relay_mode = Authority(TOKEN, member, self.boot, lambda: True, None), "CLOSED"
         self.front = Front()
 
@@ -124,6 +126,7 @@ class Owner:
     headers = owner.Owner.headers
     pause = owner.Owner.pause
     audits = owner.Owner.audits
+    ask_coordinator = owner.Owner.ask_coordinator
 
     def ledger_answers(self, seconds):
         return True
@@ -137,8 +140,8 @@ class Owner:
 
     def view(self, operation=None):
         d = self.journal.doc
-        return {"talk": owner_wire.TALK, "new_money_held": self.member == "finance" and money_hold.waits(self.root), "unproved": restore_again.unproved(self.root, d) is not None, "member": self.member, "boot": self.boot, "phase": self.phase, "run": d["run"], "child_pid": 7 if self.child else None, "fenced": self.fenced or self.journal.recovered, "in_doubt": self.fenced, "number": d.get("number", 0), "busy": False,
-                "left_in_order": self.left_in_order() is not None, "application": self.application.says(), "last_success": d.get("last_success"), "failure": getattr(self, "failure", None), "operations": copy.deepcopy(owner.Owner.visible_operations(self))}
+        return {"talk": owner_wire.TALK, "log_end": log_reconcile.log_end(self), "new_money_held": self.member == "finance" and money_hold.waits(self.root), "held_invoices": money_hold.says(self.root) if self.member == "finance" else None, "unproved": restore_again.unproved(self.root, d) is not None, "member": self.member, "boot": self.boot, "phase": self.phase, "run": d["run"], "child_pid": 7 if self.child else None, "fenced": self.fenced or self.journal.recovered, "in_doubt": self.fenced, "number": d.get("number", 0), "busy": False,
+                "left_in_order": self.left_in_order() is not None, "names_a_list": log_reconcile.names(self), "application": self.application.says(), "last_success": d.get("last_success"), "failure": getattr(self, "failure", None), "operations": copy.deepcopy(owner.Owner.visible_operations(self))}
 
     def start(self, initial=False):
         note.used(self)
@@ -195,13 +198,17 @@ class Owner:
         summary = {k: proof[k] for k in ("catalog_sha256", "catalog_snapshot")}
         if action == "retire":
             return {"run": run, **summary}
-        distributed_transfer.require_proof(proof, self.sealed, self.uploaded)
-        (root / "cleanup-intent.json").write_text("{}")
-        shutil.rmtree(root / "sealed")
-        shutil.rmtree(root / "stage")
-        result = {"schema": "b2-cleanup-v1", "deleted": True, "run": run, "member": self.member, "locator_sha256": digest(proof["locator"]), **summary}
-        (root / "cleanup-result.json").write_bytes(canonical({"phase": "DONE", "receipt": result}))
-        return result
+
+        def cleanup(uploaded, proof):
+            distributed_transfer.require_proof(proof, self.sealed, uploaded)
+            (root / "cleanup-intent.json").write_text("{}")
+            shutil.rmtree(root / "sealed")
+            shutil.rmtree(root / "stage")
+            result = {"schema": "b2-cleanup-v1", "deleted": True, "run": run, "member": self.member, "locator_sha256": digest(proof["locator"]), **summary}
+            (root / "cleanup-result.json").write_bytes(canonical({"phase": "DONE", "receipt": result}))
+            return result
+        with patch.object(owner, "Client", lambda *a: NS(call=w.c.catalog_status)):
+            return owner.Owner.cleaned(self, NS(cleanup=cleanup), self.uploaded, run)  # the real one: it keeps the place of the backup (item 101)
 
     lost = owner.Owner.lost
     visible_operations = owner.Owner.visible_operations

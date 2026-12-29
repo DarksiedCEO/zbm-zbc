@@ -291,7 +291,7 @@ class AReopeningThatBreaks(Person):
         self.assertEqual(sum(o.front.opened for o in w.owners.values()), 0)  # declared: all five are shut until the cause is repaired
         self_open.SelfOpen(w.c).look()
         with w.observer.store() as s:
-            self.assertIn("SHUT:NATIVE_CHILD_NOT_READY:legal", [x["key"] for x in s.troubles(int(time.time()))])
+            self.assertIn("SHUT:DEPLOYED_AGAIN_SINCE_THE_LAST_REOPENING_BROKE_OFF:legal", [x["key"] for x in s.troubles(int(time.time()))])
         self.assertEqual(self.command(w), "OPENED")
         self.assertTrue(w.all_open())
 

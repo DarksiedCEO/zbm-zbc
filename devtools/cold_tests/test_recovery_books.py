@@ -27,6 +27,9 @@ class Company:
         self.lines, self.events, self.previous, self.epoch, self.heads, self.n = [], [], '0' * 64, None, {}, 0
         self.txns, self.charges, self.refunds, self.disputes, self.payouts, self.at = {}, {}, {}, {}, {}, START
         self.other_money = 0
+        self.sessions = {}  # the pages that clients pay on
+        self.intents = {}  # the state of a payment, where its charge does not say it
+        self.left_out = {}  # refunds that Stripe has and its list does not
         for n in range(clients):
             self.pay(f'c{n}')
             self.at += days_apart * DAY
@@ -103,10 +106,14 @@ class Company:
         if book:
             self.book('F13p|' + name, -cents, '1010')
 
-    def hears(self, kind, thing):
-        """Finance has handled an event of this thing."""
+    def hears(self, kind, thing, status='x'):
+        """Finance has handled an event of this thing. status: what it wrote down of it."""
         self.n += 1
-        self.put('stripe_events', f'evt_{self.n}', type=kind, object_id=thing, status='x', at=iso(self.at))
+        self.put('stripe_events', f'evt_{self.n}', type=kind, object_id=thing, status=status, at=iso(self.at))
+
+    def payment_intents(self):
+        of = {c['payment_intent']: 'processing' if c['status'] == 'pending' else 'requires_payment_method' if c['status'] == 'failed' and not c['failure_balance_transaction'] else 'succeeded' for c in self.charges.values() if c.get('payment_intent')}
+        return {pi: {'id': pi, 'status': state, 'created': self.at, 'livemode': False} for pi, state in {**of, **self.intents}.items()}
 
     def answer(self, path, q):
         if path == '/v1/account':
@@ -116,7 +123,9 @@ class Company:
             return {'livemode': False, 'available': [{'amount': 0, 'currency': 'usd'}], 'pending': [{'amount': net, 'currency': 'usd'}, {'amount': self.other_money, 'currency': 'eur'}]}
         if path.startswith('/v1/disputes/'):
             return self.disputes.get(path[13:])
-        rows = list(reversed({'/v1/payouts': self.payouts, '/v1/balance_transactions': self.txns, '/v1/charges': self.charges, '/v1/refunds': self.refunds, '/v1/disputes': self.disputes}[path].values()))
+        if path.startswith('/v1/refunds/'):
+            return self.refunds.get(path[12:]) or self.left_out.get(path[12:])
+        rows = list(reversed({'/v1/payouts': self.payouts, '/v1/balance_transactions': self.txns, '/v1/charges': self.charges, '/v1/refunds': self.refunds, '/v1/disputes': self.disputes, '/v1/checkout/sessions': self.sessions, '/v1/payment_intents': self.payment_intents()}[path].values()))
         at = next((n + 1 for n, x in enumerate(rows) if x['id'] == q.get('starting_after')), 0)
         return {'object': 'list', 'data': rows[at:at + int(q['limit'])], 'has_more': at + int(q['limit']) < len(rows)}
 
@@ -424,10 +433,11 @@ class AnEarlierBusiness(Any):
         left = sum(t['net'] for t in x.txns.values() if t['created'] < START)
         self.assertEqual([(m['type'], m['cents']) for m in got['missing']], [('older than Finance', left)])
         self.assertIn(f'one entry by hand for all of them: a correction, debit 1060 {left // 100}.{left % 100:02d}', got['missing'][0]['do'])
+        self.assertIn('Finance books this too', got['missing'][0]['do'])
         self.assertEqual((got['older_than_finance']['lines'], got['older_than_finance']['what'], got['disagree']), (30 * 2 + 1 + 2 + 2, 'these lines are older than the first line of the log of Finance', []))
         x.book('corr|1', left, '3000', memo='correction')
         got = x.report()
-        self.assertEqual((got['missing'], got['disagree'], [h['cents'] for h in got['by_hand']]), ([], [], [left]))
+        self.assertEqual((got['missing'], got['disagree'], [(h['cents'], h['may_come_later']) for h in got['by_hand']]), ([], [], [(left, True)]))
         x.pay('later', book=False)  # and life goes on
         self.assertEqual([m['payment'] for m in x.report()['missing']], ['pi_later', 'pi_later'])
 
@@ -479,7 +489,7 @@ class WhatToDo(Any):
     def test_young_and_old(self):
         x = Company(1)
         x.pay('late', book=False)
-        for days, begins in ((0, 'have Stripe send payment_intent.succeeded of pi_late again'), (30, 'no event brings it any more: book it by a correction, debit 1060 1500.00')):
+        for days, begins in ((0, 'have Stripe send payment_intent.succeeded of pi_late again'), (30, 'no event brings it any more: book it by one correction, debit 1060 1500.00 and credit 1100 client:')):
             x.at += days * DAY
             self.assertTrue(x.report()['missing'][0]['do'].startswith(begins))
 
@@ -926,8 +936,7 @@ class EveryCondition(Any):
     def test_what_finance_has_heard(self):
         """Of this very thing, after its line came."""
         x = Company(2)
-        x.hears('payment_intent.succeeded', 'pi_late')
-        x.at += 3600
+        x.hears('payment_intent.payment_failed', 'pi_late', 'payment_requires_payment_method')
         x.pay('late', book=False)
         x.refund('c0', 100, book=False)
         x.hears('payment_intent.succeeded', 'pi_c0')
@@ -949,6 +958,502 @@ class EveryCondition(Any):
         x.hears('payout.paid', 'po_1')
         self.assertIn('no event brings it any more', x.report()['missing'][0]['do'])
 
+    def test_only_an_event_that_could_have_booked_the_line_counts(self):
+        """R42-SPL-1: a card is declined, another one is taken within the minute, and the backup lies between. The event of the payment can still come."""
+        def way(line, *heard, later=0):
+            """What the report says of the last line of Stripe if Finance has handled these events."""
+            x = Company(1)
+            x.pay('p', book=line in ('refund', 'back', 'failed', 'dispute', 'won'))
+            if line in ('refund', 'back'):
+                x.refund('p', 100, book=line == 'back')
+            if line == 'back':
+                x.refunds['re_1'].update(status='failed', failure_balance_transaction=x.txn(100, 0, 're_1', 'refund_failure'))
+            if line == 'failed':
+                x.charges['ch_p'].update(status='failed', failure_balance_transaction=x.txn(-150000, 400, 'ch_p', 'payment_failure_refund'))
+            if line in ('dispute', 'won'):
+                x.dispute('p', 100, book=line == 'won')
+            if line == 'won':
+                x.disputes['du_p']['balance_transactions'].append(x.txn(100, -1500, 'du_p', 'adjustment'))
+            if line == 'payout':
+                x.pay('q')
+                x.payout(10, book=False)
+            x.at += later
+            for kind, thing, *status in heard:
+                x.hears(kind, thing, *status)
+            last = {'payment': 'pi_p', 'payout': 'po_1', 'dispute': 'du_p', 'won': 'du_p'}.get(line, 'pi_p')
+            return {m['by'] for m in x.report()['missing'] if m['whose'] == last}
+        declined = [('payment_intent.payment_failed', 'pi_p', 'payment_requires_payment_method'), ('charge.failed', 'ch_before', 'payment_requires_payment_method'), ('payment_intent.created', 'pi_p', 'payment_requires_payment_method')]
+        for later in (0, 59, 100000):  # no time changes what an event is about
+            for line, no, yes in (('payment', [*declined, ('payment_intent.processing', 'pi_p', 'payment_processing'), ('payment_intent.succeeded', 'pi_p', 'unknown_payment'), ('payment_intent.succeeded', 'pi_c0', 'matched')],
+                                   [('payment_intent.succeeded', 'pi_p', 'currency_mismatch_break'), ('charge.succeeded', 'ch_p', 'payment_already_booked')]),
+                                  ('failed', [*declined, ('payment_intent.succeeded', 'pi_p', 'matched')], [('charge.failed', 'ch_p', 'payment_failure_already_booked')]),
+                                  ('back', [('charge.refunded', 'ch_p', 'refund_booked'), ('refund.updated', 're_1', 'payment_already_booked'), ('refund.failed', 're_2', 'x')], [('refund.failed', 're_1', 'refund_reversal_break')]),
+                                  ('payout', [('payout.created', 'po_1', 'payout_in_transit'), ('payout.paid', 'po_2', 'payout_paid')], [('payout.paid', 'po_1', 'payout_paid')])):
+                for event in no:
+                    self.assertEqual(way(line, event, later=later), {'event'}, (line, event, later))
+                self.assertEqual(way(line, *no, later=later), {'event'})
+                for event in yes:
+                    self.assertEqual(way(line, *no, event, later=later), {'hand'}, (line, event, later))
+        self.assertEqual([way('dispute', ('charge.dispute.' + k, 'du_p')) for k in ('created', 'funds_reinstated', 'funds_withdrawn')], [{'event'}, {'event'}, {'hand'}])
+        self.assertEqual([way('won', ('charge.dispute.' + k, 'du_p')) for k in ('funds_withdrawn', 'funds_reinstated')], [{'event'}, {'hand'}])
+        self.assertEqual([way('dispute', ('charge.dispute.updated', 'du_p'), later=n) for n in (r.CLOCKS - 1, r.CLOCKS)], [{'event'}, {'hand'}])
+        self.assertEqual([way('refund', e) for e in (('refund.created', 're_1'), ('refund.created', 're_0'), ('charge.refunded', 'ch_p'), ('charge.refunded', 'ch_c0'))], [{'hand'}, {'event'}, {'hand'}, {'event'}])
+
+    def test_the_event_of_one_refund_is_not_that_of_the_next(self):
+        """Two of one payment in one second: charge.refunded names only the charge."""
+        x = Company(1)
+        x.refund('c0', 100)
+        x.refund('c0', 200, book=False)
+        x.hears('charge.refunded', 'ch_c0', 'refund_booked')
+        self.assertEqual([m['by'] for m in x.report()['missing']], ['event'])
+        x.hears('charge.refunded', 'ch_c0', 'payment_already_booked')
+        self.assertEqual([m['by'] for m in x.report()['missing']], ['hand'])
+
+    def test_what_finance_writes_down_of_an_event(self):
+        """Read in its own code: each outcome that NOT_YET takes for one that could book nothing, and each other one."""
+        code = (_runtime_path.REPOSITORY / 'services/finance-py/src/svc_stripe.py').read_text()
+        said = set(re.findall(r'return (?:self\._stripe_refund\([^)]*\) or )?f?"([a-z_{}.]+)"', code)) | set(re.findall(r'status = f?"([a-z_{}.]+)"', code))
+        not_yet = {t for t in said if re.fullmatch(r.NOT_YET, t)}
+        self.assertEqual(not_yet, {'payment_{p.status}', 'unknown_payment', 'unknown_session', 'unknown_session_break', 'unknown_dispute', 'unknown_payout', 'ignored_other_mode', 'ignored_type'})
+        self.assertLessEqual({'payment_already_booked', 'payment_failed_after_success', 'payment_failure_already_booked', 'currency_mismatch_break', 'dispute_anomaly_break', 'matched', 'unapplied', 'payout_{po.status}'}, said - not_yet)
+
+    def test_a_charge_without_a_payment_intent(self):
+        """The checker's fault 3: Finance ignores its events for good, so none is asked for, at any age."""
+        for days in (0, 40):
+            x = Company(1)
+            x.pay('n', book=False)
+            x.charges['ch_n']['payment_intent'] = None
+            x.at += days * DAY
+            self.assertEqual([(m['whose'], m['by']) for m in x.report()['missing']], [('ch_n', 'hand')] * 2)
+            x.hears('charge.succeeded', 'ch_n', 'ignored_no_payment')
+            self.assertEqual([m['by'] for m in x.report()['missing']], ['hand'] * 2)
+
+    def test_what_is_older_than_finance_whatever_its_state(self):
+        """R42-REV-1: an older payout that was still on its way fell out of the one sum, and the one entry for it fitted nothing."""
+        x = Company()
+        x.at -= 40 * DAY
+        x.txn(5000, 0, None, 'other')
+        x.payout(3000, book=False, status='in_transit')
+        x.at = START
+        x.write('lease', [])
+        got = x.report()
+        self.assertEqual(([(m['type'], m['cents'], m['by']) for m in got['missing']], got['on_its_way']), ([('older than Finance', 2000, 'hand')], []))
+        x.book('corr|1', 2000, '5020', memo='correction')
+        for state in ('in_transit', 'paid'):
+            x.payouts['po_1']['status'] = state
+            got = x.report()
+            self.assertEqual((got['missing'], got['on_its_way'], got['disagree'], len(got['by_hand'])), ([], [], [], 1))
+        x.payout(1000, book=False, status='in_transit', name='po_2')  # a young one is on its way as ever
+        self.assertEqual([w['id'] for w in x.report()['on_its_way']], ['txn_3'])
+
+    def test_a_dispute_that_finance_has_decided(self):
+        """R42-REV-2: it is larger than its payment, Finance opened a break and keeps no record of it. No event brings anything more, so none is asked for, and the yes is not refused for it."""
+        x = Company(1)
+        x.disputes['du_big'] = {'id': 'du_big', 'payment_intent': 'pi_c0', 'status': 'needs_response', 'balance_transactions': [], 'created': x.at}
+        self.assertEqual([m['by'] for m in x.report()['missing']], ['event'])
+        x.hears('charge.dispute.created', 'du_big', 'dispute_needs_response')
+        self.assertEqual([m['by'] for m in x.report()['missing']], ['event'])
+        x.hears('charge.dispute.created', 'du_other', 'dispute_anomaly_break')
+        self.assertEqual([m['by'] for m in x.report()['missing']], ['event'])
+        x.hears('charge.dispute.created', 'du_big', 'dispute_anomaly_break')
+        got = x.report()
+        self.assertEqual((got['missing'], [s['id'] for s in got['states']]), ([], ['du_big']))
+        line = x.txn(-200000, 1500, 'du_big', 'adjustment')
+        x.disputes['du_big']['balance_transactions'].append(x.txns[line])
+        self.assertEqual([m['by'] for m in x.report()['missing']], ['hand', 'hand'])  # its money is to be booked, at once
+
+    def test_a_payout_that_comes_back_after_somebody_booked_its_going(self):
+        """R42-REV-5: below zero, or cancelled. Books and Stripe do not disagree: its coming back is missing."""
+        for cents, state in ((-500, 'failed'), (700, 'canceled')):
+            x = Company(1)
+            x.payout(cents, book=False)
+            x.payouts['po_1']['status'] = 'paid' if cents < 0 else 'in_transit'
+            x.at += 700
+            x.book('corr|1', -cents, '1010', memo='correction')
+            x.at += 700
+            x.txn(cents, 0, 'po_1', 'payout_failure')
+            x.payouts['po_1']['status'] = state
+            got = x.report()
+            self.assertEqual(([(m['cents'], m['by']) for m in got['missing']], got['disagree']), ([(cents, 'hand')], []))
+            self.assertNotIn('have Stripe send', got['missing'][0]['do'])
+            x.book('corr|2', cents, '1010', memo='correction')
+            got = x.report()
+            self.assertEqual((got['missing'], got['disagree']), ([], []))
+        for cents, early in ((699, False), (700, True)):  # another sum, or an entry that is older than the payout: it is not for this payout
+            x = Company(1)
+            if early:
+                x.book('corr|1', -cents, '1010', memo='correction')
+                x.at += 2 * r.CLOCKS
+            x.payout(700, book=False, status='canceled')
+            x.at += 700
+            if not early:
+                x.book('corr|1', -cents, '1010', memo='correction')
+            x.txn(700, 0, 'po_1', 'payout_failure')
+            got = x.report(r.SHOW)
+            self.assertEqual((got['missing'], [(d['why'], d['booked_cents']) for d in got['disagree']]), ([], [('NOT_AT_STRIPE', -cents)]))
+        x = Company(1)  # nobody has booked anything: nothing is left of it, and nothing is missing
+        x.payout(700, book=False, status='canceled')
+        x.txn(700, 0, 'po_1', 'payout_failure')
+        self.assertEqual((x.report()['missing'], x.report()['disagree']), ([], []))
+
+    def test_a_dispute_in_a_state_that_nobody_knows(self):
+        """R42-BLA-3: it was on its way for ever. Like every state that this program does not know: no word about the books."""
+        for days in (0, 40):
+            x = Company(1)
+            x.dispute('c0', 100, status='charge_refunded', book=False)
+            x.at += days * DAY
+            self.refuses('names a state', x.report)
+        for state in r.STATES['disputes']:
+            x.disputes['du_c0']['status'] = state
+            x.report(r.SHOW)
+
+    def test_a_refund_that_its_list_leaves_out(self):
+        """R42-BLA-4: a refund that is not paid yet has no line. The books have it, the list does not: ask Stripe, before anybody says that the books are wrong."""
+        def books_have(amount_refunded=None, heard=None, there=False):
+            x = Company(1)
+            x.book('F7r|pi_c0|100', -100)
+            if amount_refunded is not None:
+                x.charges['ch_c0']['amount_refunded'] = amount_refunded
+            if heard:
+                x.hears('refund.created', heard)
+            if there:
+                x.left_out[heard] = {'id': heard, 'status': 'pending'}
+            return x
+        self.refuses('is short; ask again', books_have(amount_refunded=100).report)
+        self.refuses('is short; ask again', books_have(heard='re_9', there=True).report)
+        self.refuses('is short; ask again', books_have(heard='pyr_9', there=True).report)
+        for x in (books_have(), books_have(amount_refunded=0, heard='re_9'), books_have(heard='ch_9')):
+            self.refuses('books and Stripe disagree', x.report)
+        x = books_have(heard='re_9')
+        real = x.call
+        x.call = lambda method, path, query=None: ('http', 403, None) if path == '/v1/refunds/re_9' else real(method, path, query)
+        self.assertEqual(self.refuses('does not let this key read', x.report).status, 403)
+        x = Company(1)  # what is listed is no reason: failed ones do not count, pending ones do
+        x.refunds['re_1'] = {'id': 're_1', 'payment_intent': 'pi_c0', 'status': 'pending', 'amount': 100, 'created': x.at, 'balance_transaction': None}
+        x.charges['ch_c0']['amount_refunded'] = 100
+        x.book('F7r|pi_c0|70', -70)
+        self.refuses('books and Stripe disagree', x.report)
+        x.refunds['re_1']['status'] = 'failed'
+        self.refuses('is short', x.report)
+
+    def test_one_way_for_one_payment(self):
+        """R42-NEM-4: the payment by hand, for it is old, and its young refund by its event, which books the payment too: in the books twice."""
+        def ways(*things, booked=False):
+            x = Company(1)
+            x.pay('old', book=booked)
+            if 'first' in things:
+                x.refund('old', 30, book=False)
+            x.at += 40 * DAY
+            if 'refund' in things:
+                x.refund('old', 100, book=False)
+            if 'dispute' in things:
+                x.dispute('old', 100, book=False)
+            if 'other' in things:
+                x.refund('c0', 100, book=False)
+            got = [m for m in x.report()['missing'] if m['payment'] == 'pi_old']
+            for m in got:
+                self.assertEqual(m['by'] == 'hand', 'a correction' in m['do'])
+            return [m['by'] for m in got]
+        self.assertEqual(ways(), ['hand'] * 2)
+        self.assertEqual(ways('other'), ['hand'] * 2)
+        self.assertEqual(ways('refund'), ['event'] * 3)
+        self.assertEqual(ways('first', 'refund'), ['event'] * 4)
+        self.assertEqual(ways('first', 'refund', booked=True), ['event'] * 2)
+        self.assertEqual(ways('dispute'), ['event'] * 4)
+        self.assertEqual(ways('first', 'dispute', booked=True), ['hand', 'event', 'event'])  # that event does not look at the refunds of a payment that is booked
+
+    def test_the_log_that_a_check_has_read(self):
+        """R42-SPL-2: put back, gone on without money, gone on with money."""
+        x = Company(2)
+        log, end = (lambda: b''.join(line + b'\n' for line in x.lines)), x.books().end
+        self.assertTrue(r.still(log(), end))
+        x.hears('payment_intent.created', 'pi_x')
+        self.assertTrue(r.still(log(), end))
+        for wrong in ('', None, '0-' + end.partition('-')[2], '-1-x', end[:-1], '9' * 9 + end[end.index('-'):]):
+            self.assertFalse(r.still(log(), wrong))
+        self.assertFalse(r.still(log() + b'{"data', end))
+        x.pay('later')
+        self.assertFalse(r.still(log(), end))
+        x.lines = x.lines[:int(end.partition('-')[0]) - 1]
+        self.assertFalse(r.still(log(), end))
+        x.hears('payment_intent.created', 'pi_other')  # as long again, but another one
+        self.assertFalse(r.still(log(), end))
+
+    def test_the_invoices_that_nobody_is_asked_to_pay(self):
+        """R42-NEM-1, item 10: what is paid, or can be paid, in a way that Finance does not know. Every state of the invoice, of the page, of the payment and of the books."""
+        one = 'fin-inv-' + 'A' * 26
+
+        def held(invoice='issued', page='complete', known=False, charge='succeeded', booked=None, back=0, by_hand=False, works=False, age=2 * r.READING, old=0, named=(), listed=True, intent=None, dispute=None, no_payment=False, refund='succeeded'):
+            x = Company(1)
+            x.pay('p', book=False)
+            x.charges['ch_p']['status'] = charge
+            if charge == 'pending':
+                x.charges['ch_p']['balance_transaction'] = None
+                x.txns.pop('txn_2')
+            if charge is None:
+                x.charges.pop('ch_p')
+                x.txns.pop('txn_2')
+            if charge == 'failed':
+                x.charges['ch_p']['failure_balance_transaction'] = x.txn(-150000, 0, 'ch_p', 'payment_failure_refund')
+            x.at += old
+            if back:
+                x.refunds[x.refund('p', back, book=False)]['status'] = refund
+            if intent:
+                x.intents['pi_p'] = intent
+            if dispute:
+                x.dispute('p', 150000, status=dispute, book=False)
+                if dispute == 'won':
+                    x.disputes['du_p']['balance_transactions'].append(x.txns[x.txn(150000, -1500, 'du_p', 'adjustment')])
+            if invoice:
+                x.put('invoices', one, status=invoice, client_id='acme')
+            if known:
+                x.put('stripe_sessions', 'cs_1', invoice_id=one, status='open')
+            if booked:
+                x.put('receipts', 'rct_p', status=booked, stripe={'payment_intent': 'pi_p'})
+                x.book('F13u|pi_p', 150000)
+                x.book('F13f|pi_p', -500, '5020')
+            if by_hand:
+                x.book('corr|1', 150000, '1100')
+                x.book('corr|2', -500, '5020')
+            x.at += age
+            if listed:
+                x.sessions['cs_1'] = {'id': 'cs_1', 'client_reference_id': one, 'status': page, 'payment_intent': 'pi_p' if (charge or intent) and not no_payment else None, 'amount_total': 150000, 'created': x.at - age, 'expires_at': x.at}
+            self.x = x
+            books, stripe = x.books(), x.stripe()
+            got = r.compare(books, stripe, 'acct_x', False, x.at, r.SHOW, named, works)
+            for p in got['pages']:
+                self.assertEqual((p['invoice'], p['client'], p['page']), (one, 'acme' if invoice else None, 'cs_1'))
+                self.assertIn('nobody is asked for this money again', p['do'])
+                self.assertEqual((p['lost'], 'no payment page is made for any invoice' in p['do']), (invoice is None, invoice is None))
+                self.assertEqual('with its old request_id' in p['do'], invoice is None and bool(charge or intent) and not no_payment and (charge == 'pending' or intent not in (None, 'succeeded')) and not booked)
+            return [p['why'] for p in got['pages']]
+        for state in ('issued', 'draft'):
+            self.assertEqual(held(state), ['PAID_PAGE_UNKNOWN'])
+            self.assertEqual(held(state, charge='pending'), ['PAID_PAGE_UNKNOWN'])
+            self.assertEqual(held(state, booked='unapplied'), ['PAID_AND_UNAPPLIED'])
+            self.assertEqual(held(state, booked='unapplied', known=True), ['PAID_AND_UNAPPLIED'])
+            self.assertEqual(held(state, known=True, by_hand=True), ['PAID_BY_HAND'])
+            self.assertEqual(held(state, page='open', charge=None), ['OPEN_PAGE_UNKNOWN'])
+        self.assertEqual(held(None), ['PAID_INVOICE_UNKNOWN'])
+        self.assertEqual(held(None, page='open', charge=None), ['OPEN_PAGE_UNKNOWN'])
+        self.assertEqual(held(back=100), ['PAID_PAGE_UNKNOWN'])  # only in part
+        # nothing is held
+        for state in ('paid',):
+            for more in ({}, {'booked': 'unapplied'}, {'known': True, 'by_hand': True}, {'page': 'open', 'charge': None}):
+                self.assertEqual(held(state, **more), [], (state, more))
+        for more in ({'known': True}, {'known': True, 'charge': 'pending'}, {'known': True, 'page': 'open', 'charge': None}, {'page': 'expired', 'charge': None}, {'charge': 'failed'}, {'back': 150000}, {'booked': 'unapplied', 'back': 150000}, {'booked': 'charged_back'}):
+            self.assertEqual(held(**more), [], more)
+        # whether money can still come is the state of the payment, whatever the page says (item 25)
+        for state in ('processing', 'requires_action', 'requires_capture', 'requires_confirmation', 'something_new'):
+            self.assertEqual([held(charge=None, intent=state, page=p) for p in ('complete', 'expired', 'open')], [['PAID_PAGE_UNKNOWN']] * 3, state)
+            self.assertEqual(held(charge=None, intent=state, known=True), [])  # Finance knows the page, and judges it itself
+        for state in ('canceled', 'requires_payment_method'):
+            self.assertEqual([held(charge=None, intent=state, page=p) for p in ('complete', 'expired', 'open')], [[], [], ['OPEN_PAGE_UNKNOWN']], state)
+        self.assertEqual([held(charge=None, page=p) for p in ('complete', 'expired')], [['PAID_PAGE_UNKNOWN'], []])  # done, and it names no payment
+        # all of it is back with him, by a refund, by a dispute that we have lost, or by both (item 26)
+        self.assertEqual([held(dispute=state) for state in ('needs_response', 'under_review', 'won', 'lost')], [['PAID_PAGE_UNKNOWN']] * 3 + [[]])
+        self.assertEqual(held(back=150000, refund='pending'), ['PAID_PAGE_UNKNOWN'])  # not back yet
+        self.assertEqual([held(back=n, dispute='lost') for n in (0, 50000)], [[], []])
+        # a page that was made while the log was read is no news; one that is named already is
+        name = {'invoice': one, 'client': 'acme', 'lost': False, 'settled': None, 'cents': 150000, 'page': 'cs_1', 'payment': 'pi_p', 'why': 'PAID_PAGE_UNKNOWN', 'do': 'nobody is asked for this money again'}
+        self.assertEqual([held(works=w, age=a, named=n) for w, a, n in ((True, 5, ()), (False, 5, ()), (True, 5, [name]), (True, r.READING, ()))], [[], ['PAID_PAGE_UNKNOWN'], ['PAID_PAGE_UNKNOWN'], ['PAID_PAGE_UNKNOWN']])
+        # Stripe does not list it any more: that ends nothing. Only a fact does
+        self.assertEqual(held(listed=False), [])
+        self.assertEqual(held(listed=False, named=[name]), ['PAID_PAGE_UNKNOWN'])
+        self.assertEqual([held(listed=False, named=[name], **more) for more in ({'invoice': 'paid'}, {'back': 150000})], [[], []])
+        self.x.sessions['cs_1'] = {'id': 'cs_1', 'client_reference_id': 'something of another business', 'status': 'open', 'created': 1}
+        self.assertEqual(self.x.report()['pages'], [])
+        self.x.sessions['cs_1']['status'] = 'a new one'
+        self.refuses('names a state', self.x.report)
+
+    def test_made_since_the_loss(self):
+        """Item 106. By the place in Finance's log, whatever the clocks say; or, after another loss, by the time, with ten minutes to the safe side."""
+        self.assertEqual([r.since(line, 0, 10, 10 ** 9) for line in (9, 10, 11)], [False, False, True])
+        self.assertEqual([r.since(5, born, lines, 5000) for lines in (10, None) for born in (4399, 4400, 4401, 9000)], [False, False, True, True] * 2)
+        x = Company(1)
+        first = x.report()
+        self.assertEqual(first['backup_lines'], len(x.lines))
+        x.write('later', [])
+        self.assertEqual([r.compare(x.books(), x.stripe(), 'acct_x', False, x.at, r.SHOW, before=b, works=True)['backup_lines'] for b in (first, {}, None)], [first['backup_lines'], None, None])
+
+    def test_the_number_of_a_lost_invoice_is_gone_for_good(self):
+        """Item 106. Stripe names it and the books do not have it: that is all. Paid, given back, never paid, settled, not listed any more: it stays. One that Finance knows is none, void or not; nor is one of a page that was made while the log was read."""
+        one, two, known = ('fin-inv-' + x * 26 for x in 'ABK')
+        x = Company(1)
+        x.pay('p', book=False)
+        x.put('invoices', known, status='void', client_id='acme')
+        for n, (name, state) in enumerate(((one, 'complete'), (two, 'expired'), (known, 'expired'), ('something of another business', 'open'))):
+            x.sessions['cs_%d' % n] = {'id': 'cs_%d' % n, 'client_reference_id': name, 'status': state, 'payment_intent': 'pi_p' if name == one else None, 'amount_total': 150000, 'created': x.at - 10, 'expires_at': START}
+
+        def look(before=None, works=False):
+            return r.compare(x.books(), x.stripe(), 'acct_x', False, x.at, r.SHOW, (before or {}).get('pages', ()), works=works, before=before)
+        got = look()
+        self.assertEqual((got['numbers'], r.door(got)['numbers']), ([one, two], [one, two]))
+        x.refund('p', 150000, book=False)
+        got = look(got, works=True)
+        self.assertEqual((got['pages'], got['numbers']), ([], [one, two]))
+        x.sessions.clear()
+        self.assertEqual((look(got, works=True)['numbers'], look()['numbers']), ([one, two], []))
+        x.sessions['cs_9'] = {'id': 'cs_9', 'client_reference_id': one, 'status': 'open', 'payment_intent': None, 'amount_total': 150000, 'created': x.at - 10, 'expires_at': START}
+        self.assertEqual([look(b, works=True)['numbers'] for b in ({}, {'anew': True})], [[], [one]])
+        x.at += r.READING
+        self.assertEqual(look({}, works=True)['numbers'], [one])
+
+    def test_what_may_be_the_same_work_stands_by_itself(self):
+        """Items 66, 74 and 92. An entry that a person's `settled` has made hangs on no payment. It leaves by a release that was given after it, a void, or when it is paid; it rests only while all is back with the client and no lost payment stands."""
+        name = {x: 'fin-inv-' + x * 26 for x in 'ABN'}
+        x = Company(1)
+        for n, inv in (('1', 'A'), ('2', 'B')):
+            x.pay(n, book=False)
+            x.sessions['cs_' + n] = {'id': 'cs_' + n, 'client_reference_id': name[inv], 'status': 'complete', 'payment_intent': 'pi_' + n, 'amount_total': 150000, 'created': START, 'expires_at': START}
+        x.put('invoices', name['N'], status='issued', client_id='acme', total='1500.00')
+
+        def look(before):
+            got = r.compare(x.books(), x.stripe(), 'acct_x', False, x.at, r.SHOW, before.get('pages', ()), before=before)
+            return got, name['N'] in r.held_by_name(got)
+
+        def fails(refund):
+            x.refunds[refund]['status'] = 'failed'
+            x.refunds[refund]['failure_balance_transaction'] = x.txn(150000, 0, refund, 'refund_failure')
+        entry = {'for': ['cs_1'], 'client': 'acme', 'cents': 150000, 'rests': False}
+        got, held = look({'stay_held': {name['N']: entry}})
+        self.assertEqual((held, got['stay_held']), (True, {name['N']: entry}))
+        x.refund('1', 150000, book=False)  # all of the first is back, but the second is lost: nothing changes. Then that one is back too, and nothing is held. One refund fails: held again
+        got, held = look(got)
+        self.assertTrue(held)
+        x.refund('2', 150000, book=False)
+        got, held = look(got)
+        self.assertEqual((held, got['pages'], got['stay_held'][name['N']]['rests']), (False, [], True))
+        first, second = x.refunds
+        fails(first)
+        got, held = look(got)
+        self.assertTrue(held)
+        # a person lets it go, for this payment. It goes back, and comes once more: his word is spent
+        got['let_go'][name['N']] = got['stay_held'].pop(name['N'])['for']
+        got, held = look(got)
+        self.assertEqual((held, got['let_go']), (False, {name['N']: ['cs_1']}))
+        x.refund('1', 150000, book=False)
+        self.assertEqual(look(got)[0]['let_go'], {})
+        for status in ('void', 'paid'):
+            x.put('invoices', name['N'], status=status, client_id='acme', total='1500.00')
+            self.assertEqual([look({k: {name['N']: v}})[0][k] for k, v in (('stay_held', entry), ('let_go', ['cs_2']))], [{}, {}])
+
+    def test_what_the_door_is_told(self):
+        """Item 38: as long as money stands at Stripe for an invoice that Finance does not know, no page is made for any invoice. That its name is back ends nothing."""
+        one, other = 'fin-inv-' + 'A' * 26, 'fin-inv-' + 'B' * 26
+
+        def begin(**more):
+            x = Company(1)
+            x.pay('p', book=False, **more)
+            x.sessions['cs_1'] = {'id': 'cs_1', 'client_reference_id': one, 'status': 'complete', 'payment_intent': 'pi_p', 'amount_total': 150000, 'created': START, 'expires_at': START}
+            return x
+
+        def again(x, before):
+            return r.compare(x.books(), x.stripe(), 'acct_x', False, x.at, r.SHOW, before['pages'])
+        x = begin()
+        got = x.report()
+        row = got['pages'][0]
+        self.assertEqual((row['why'], row['lost'], row['client'], row['cents'], row['made'], row['payment'], row['page'], row['settled']), ('PAID_INVOICE_UNKNOWN', True, None, 150000, r.time.strftime('%Y-%m-%d %H:%M UTC', r.time.gmtime(START)), 'pi_p', 'cs_1', None))
+        for text in ('no payment page is made for any invoice', 'recovery settled pi_p', 'the number of this invoice is never used again'):
+            self.assertIn(text, row['do'])
+        shut = {'no_void': [one], 'buys': [], 'names': [one], 'all': True, 'free': [], 'numbers': [one]}
+        self.assertEqual(r.door(got), shut)
+        self.assertEqual(r.door({**got, 'released': [other]}), {**shut, 'free': [other]})
+        self.assertEqual(r.door({**got, 'released': [other, one]}), {**shut, 'free': [other]})
+        self.assertNotEqual(r.yes_to({**got, 'released': [other]}), r.yes_to(got))
+        # a person has said that it is settled: its own name stays, and that is in the yes; undone, it stands again
+        for settled, everything in (({'at': 1}, False), (None, True)):
+            row['settled'] = settled
+            later = again(x, got)
+            self.assertEqual((later['pages'][0]['settled'], r.door({**later, 'released': [other]})), (settled, {**shut, 'no_void': [one] if everything else [], 'all': everything, 'free': [other] if everything else []}))
+            self.assertEqual(r.yes_to(later) == r.yes_to(x.report()), everything)
+        # the invoice is void: nothing can be booked to it either
+        x.put('invoices', one, status='void', client_id='acme')
+        later = again(x, got)
+        self.assertEqual(([(p['why'], p['lost'], p['client']) for p in later['pages']], r.door(later)['all'], later['numbers']), ([('PAID_PAGE_UNKNOWN', True, 'acme')], True, []))
+        x.put('receipts', 'rct_p', status='unapplied', invoice_id=None, stripe={'payment_intent': 'pi_p'})
+        self.assertEqual([(p['why'], p['lost']) for p in again(x, got)['pages']], [('PAID_AND_UNAPPLIED', True)])
+        # an invoice that was there before its page is not lost: it is in doubt, and held by its name
+        x = Company(1)
+        x.put('invoices', one, status='issued', client_id='acme')
+        x.at += 1
+        x.pay('p', book=False)
+        x.sessions['cs_1'] = {'id': 'cs_1', 'client_reference_id': one, 'status': 'complete', 'payment_intent': 'pi_p', 'amount_total': 150000, 'created': x.at, 'expires_at': x.at}
+        self.assertEqual([(p['why'], p['lost']) for p in x.report()['pages']], [('PAID_PAGE_UNKNOWN', False)])
+        # a void invoice takes no payment, whenever it was made: another one may stand in its place. The money booked to that one has a home, but not as long as the first can be asked for too
+        for booked, invoice, status, wants in ((None, None, 'void', [('PAID_PAGE_UNKNOWN', True)]), ('unapplied', None, 'void', [('PAID_AND_UNAPPLIED', True)]), ('matched', other, 'void', []),
+                                               ('matched', other, None, []), ('unapplied', other, None, [('PAID_INVOICE_UNKNOWN', True)]), ('matched', 'fin-inv-' + 'C' * 26, None, [('PAID_INVOICE_UNKNOWN', True)])):
+            x = begin()
+            x.at += 1000
+            x.put('invoices', other, status='paid', client_id='acme')
+            if status:
+                x.put('invoices', one, status=status, client_id='acme')
+            if booked:
+                x.put('receipts', 'rct_p', status=booked, invoice_id=invoice, stripe={'payment_intent': 'pi_p'})
+            for listed in (True, False):
+                got = x.report(r.SHOW) if listed else again(x, got)
+                self.assertEqual([(p['why'], p['lost']) for p in got['pages']], wants, (booked, invoice, status, listed))
+                x.sessions.pop('cs_1', None)
+        # it was held, then it is booked to this invoice, and Stripe does not list the page any more
+        x = begin()
+        got = x.report()
+        x.put('invoices', one, status='issued', client_id='acme')
+        x.put('receipts', 'rct_p', status='matched', invoice_id=one, stripe={'payment_intent': 'pi_p'})
+        del x.sessions['cs_1']
+        self.assertEqual(again(x, got)['pages'], [])
+        # the invoice is paid with other money: it is held no more, but this money stays named until Finance's break is closed, or it is back with him
+        for ends in (None, 'resolved', 'explained', 'given back', 'half', 'applied', 'under way'):
+            x = begin()
+            x.sessions['cs_1']['created'] = x.at + 10
+            x.put('invoices', one, status='paid', client_id='acme')
+            if ends == 'under way':
+                x.intents['pi_p'] = 'processing'
+            else:
+                x.put('receipts', 'rct_p', status='matched' if ends == 'applied' else 'unapplied', invoice_id=other if ends == 'applied' else None, stripe={'payment_intent': 'pi_p'})
+                x.put('breaks', 'brk_1', leg='unapplied_cash', status=ends if ends in ('resolved', 'explained') else 'open', receipt_id='rct_p')
+            if ends in ('given back', 'half'):
+                x.refund('p', 150000 if ends == 'given back' else 50000, book=False)
+            got, wants = x.report(r.SHOW), {'resolved': None, 'applied': None, 'given back': 0, 'half': 100000}.get(ends, 150000)
+            self.assertEqual((got['pages'], [(m['invoice'], m['client'], m['left'], m['payment'], m['break']) for m in got['surplus']]), ([], [] if wants is None else [(one, 'acme', wants, 'pi_p', None if ends == 'under way' else 'brk_1')]), ends)
+            if wants:
+                self.assertIn('still under way' if ends == 'under way' else 'give him back %d.00 USD of pi_p' % (wants // 100), got['surplus'][0]['do'])
+        # the money is back
+        x = begin()
+        got = x.report()
+        x.put('invoices', one, status='issued', client_id='acme')
+        x.refund('p', 150000, book=False)
+        self.assertEqual(again(x, got)['pages'], [])
+        # not listed any more, and known again
+        x = begin()
+        got = x.report()
+        x.put('invoices', one, status='paid', client_id='acme')
+        del x.sessions['cs_1']
+        self.assertEqual([p['invoice'] for p in again(x, got)['pages']], [one])
+
+    def test_pages_from_before_that_can_still_be_paid(self):
+        """Item 38, answer C: Finance knew them at the backup, and they are open at Stripe. They are named as long as a lost payment stands, and refuse nothing."""
+        one, known = 'fin-inv-' + 'A' * 26, 'fin-inv-' + 'K' * 26
+        x = Company(1)
+        x.put('invoices', known, status='issued', client_id='acme')
+        x.put('stripe_sessions', 'cs_k', invoice_id=known, status='open')
+        x.sessions['cs_k'] = {'id': 'cs_k', 'client_reference_id': known, 'status': 'open', 'payment_intent': None, 'amount_total': 99700, 'created': START, 'expires_at': START + 86400}
+        self.assertEqual(x.report()['open_pages'], [])  # nothing is lost
+        x.sessions['cs_1'] = {**x.sessions['cs_k'], 'id': 'cs_1', 'client_reference_id': one}
+        got = x.report()
+        self.assertEqual(([(p['why'], p['lost']) for p in got['pages']], [(p['invoice'], p['client'], p['cents'], p['page'], p['ends']) for p in got['open_pages']]), ([('OPEN_PAGE_UNKNOWN', True)], [(known, 'acme', 99700, 'cs_k', START + 86400)]))
+        x.sessions['cs_k']['created'] = x.at + 10 ** 6  # made after the backup: a released one
+        self.assertEqual(x.report()['open_pages'], [])
+
+    def test_the_yes_names_the_held_invoices(self):
+        x = Company(1)
+        got = x.report()
+        page = {'invoice': 'i', 'why': 'PAID_AND_UNAPPLIED', 'page': 'cs'}
+        self.assertEqual(len({r.yes_to(got), r.yes_to({**got, 'pages': [page]}), r.yes_to({**got, 'pages': [{**page, 'why': 'PAID_BY_HAND'}]})}), 3)
+        self.assertEqual(r.yes_to({**got, 'pages': [page]}), r.yes_to({**got, 'pages': [{**page, 'page': 'other'}]}))
+        lost = {**page, 'lost': True}  # a person's word is in it: settled, and released
+        self.assertEqual(len({r.yes_to({**got, 'pages': [lost]}), r.yes_to({**got, 'pages': [{**lost, 'settled': {'at': 1}}]}), r.yes_to({**got, 'pages': [lost], 'released': ['j']})}), 3)
+        self.assertIn('went out by bank or rail', got['not_known_here'])
+
     def test_what_a_missing_line_says(self):
         x = Company(1)
         x.pay('a', 1000, 0, book=False)
@@ -960,8 +1465,8 @@ class EveryCondition(Any):
         x.payouts['po_1']['arrival_date'] = None
         got = x.report()['missing']
         self.assertEqual([(m['cents'], m['payment'], m['do'].split(' again')[0].removeprefix('have Stripe send ')) for m in got], [
-            (1000, 'pi_a', 'payment_intent.succeeded of pi_a'), (100, 'pi_c0', 'refund.failed of pi_c0'), (-50, 'pi_a', 'charge.refunded of pi_a'), (-100, 'pi_c0', 'the newest charge.dispute of du_c0'),
-            (-1500, 'pi_c0', 'the newest charge.dispute of du_c0'), (-10, None, 'payout.paid of po_1')])
+            (1000, 'pi_a', 'payment_intent.succeeded of pi_a'), (100, 'pi_c0', 'refund.failed of pi_c0'), (-50, 'pi_a', 'charge.refunded of pi_a'), (-100, 'pi_c0', 'the newest charge.dispute event of du_c0'),
+            (-1500, 'pi_c0', 'the newest charge.dispute event of du_c0'), (-10, None, 'payout.paid of po_1')])
 
     def test_the_older_lines_can_be_a_debt(self):
         x = Company()

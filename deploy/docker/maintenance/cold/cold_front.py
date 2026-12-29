@@ -1,6 +1,7 @@
 """Fixed loopback intake gate; no app ownership, backend effects, or retry."""
 import http.client,json,socket,threading,time
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
+from urllib.parse import unquote
 from dual_stack import DualStackMixin
 BODY=15;CLOSING=5 # seconds for a whole body; and what a body still gets once the gate closes, which waits longer than both
 class Server(DualStackMixin,ThreadingHTTPServer):
@@ -18,10 +19,14 @@ class Server(DualStackMixin,ThreadingHTTPServer):
  def process_request_thread(self,request,address):
   try:super().process_request_thread(request,address)
   finally:self.connections.release()
+def plain(target):
+ """The rules here and the router of the application have to read the same text, so a target is taken only if there is one way to read it."""
+ path=target.split('?',1)[0];said=unquote(path)
+ return target.startswith('/') and '#' not in target and all('!'<=c<='~' for c in target) and all(' '<=c<='~' for c in said) and not any(x in said for x in ('//',';','\\','#','?','%')) and said.count('/')==path.count('/') and said.count('.')==path.count('.') and not {'.','..'}&set(said.split('/'))
 class Front:
  def __init__(self,targets,*,bind="127.0.0.1",port=0,alive=None):
   # alive: what GET /health answers while this front is closed (200: the supervisor lives, it does not serve); None: 503 like every path.
-  self.alive=alive;self.refuses=None # (method,path) -> does it wait for Andre (money_hold)
+  self.alive=alive;self.refuses=self.reads=None # reads: (method,path,body) -> the same, for the few answers that need the body; (method,path) -> does it wait for Andre (money_hold)
   self.targets=dict(targets);self.ports={};self.servers=[];self.threads=[];self.cv=threading.Condition();self.opened=False;self.active=0;self.dispatched=0;self.reading=set();self.slots=threading.BoundedSemaphore(8)
   for member,target in self.targets.items():
    handler=self.handler(target);s=Server((bind,port),handler);s.daemon_threads=True;s.block_on_close=False
@@ -80,13 +85,17 @@ class Front:
    def do_DELETE(self):self.route()
    def route(self):
     if owner.alive is not None and not owner.opened and self.command=='GET' and self.path=='/health':return self.respond(200,owner.alive)
+    if not plain(self.path):return self.respond(400,b'{"error":"This address is not written plainly."}')
     if not owner.slots.acquire(False):return self.respond(503,b'{"error":"temporarily unavailable"}',{'Retry-After':'60'})
     admitted=False;conn=None
     try:
      with owner.cv:
       if not owner.opened:return self.respond(503,b'{"error":"We cannot confirm the result right now; retry the same submission later."}',{'Retry-After':'60'})
       owner.active+=1;admitted=True
-     if owner.refuses is not None and owner.refuses(self.command,self.path):
+     no=owner.refuses(self.command,self.path) if owner.refuses is not None else False
+     after,no=(no,False) if callable(no) else (None,no) # it goes on to the service, and its answer is looked at
+     if type(no)is tuple:return self.respond(*no) # an answer of its own (money_hold)
+     if no:
       from money_hold import SENTENCE
       return self.respond(503,SENTENCE,{'Retry-After':'3600'})
      deadline=time.monotonic()+20
@@ -95,6 +104,8 @@ class Front:
      n=int(lengths[0]) if lengths else 0
      if n<0 or n>1048576 or not self.path.startswith('/') or self.path.startswith('//'):raise ValueError('request bounds')
      data=owner.body(self,n,deadline-20+BODY)
+     no=owner.reads(self.command,self.path,data) if owner.reads is not None else False
+     if no:return self.respond(*no)
      headers={k:v for k,v in self.headers.items() if k.lower() not in ('host','connection','content-length','transfer-encoding','expect','upgrade','proxy-authorization')};headers['Content-Length']=str(n);headers['Connection']='close'
      host,port=target if isinstance(target,tuple) else ('127.0.0.1',target)
      conn=http.client.HTTPConnection(host,port,timeout=max(.001,deadline-time.monotonic()));conn.connect();sock=conn.sock
@@ -111,7 +122,7 @@ class Front:
       out.extend(chunk)
      extra={}
      if r.getheader('Retry-After'):extra['Retry-After']=r.getheader('Retry-After')
-     self.respond(r.status,bytes(out),extra)
+     self.respond(r.status,after(r.status,bytes(out)) if after else bytes(out),extra)
     except (OSError,ValueError,http.client.HTTPException):self.respond(503,b'{"error":"We cannot confirm the result right now; retry the same submission later."}',{'Retry-After':'60'})
     finally:
      if conn:conn.close()

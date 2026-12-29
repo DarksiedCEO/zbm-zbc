@@ -5,9 +5,11 @@ from owner_wire import canonical,decode,Client,Refused,Server,keycheck,MEMBERS
 from standing import Standing
 from leftover import publish,mark,sweep,sync
 import recovery_controller as controller,after_recovery
-from recovery_operator import WHOLE
+from recovery_operator import WHOLE,made
+from telling import how_old
 from under_way import LATE
-from self_open import HEARD
+import advice
+from advice import HEARD
 from coordinator import ordinary
 from supervisor_log import say
 from contradiction import marked
@@ -15,7 +17,7 @@ from recovery_owner_boot import told
 
 SELECTION='recovery-selection.json';RESULT='recovery-service-result.json';TRIES='recovery-tries.json';BEFORE='try-before'
 STAYS={SELECTION,TRIES,BEFORE,'recovery-service.lock','leftovers'} # all else on the volume of this role is of one try
-OTHERS='THE_VOLUME_OF_ANOTHER_COORDINATOR'
+OTHERS='THE_VOLUME_OF_ANOTHER_COORDINATOR';A_LIST='THE_SERVICE_WAITS_FOR_AN_APPROVAL_OF_ITS_LIST_ITS_LOG_NAMES_IT'
 def same_question(value):return hashlib.sha256(canonical({'locator':value['selection']['locator'],'scope':value['scope']})).hexdigest() # no check reads cutoff_utc: with another one it is no corrected request
 PASSED=('OPEN','REOPEN') # an ordinary coordinator stands here
 
@@ -71,6 +73,7 @@ def harmless(root):
  except (OSError,Refused,KeyError,TypeError,AttributeError):return False
 class Service:
  unwritten=False # the volume did not take the last record
+ heard=None # the set of which the observer has heard that its recovery has begun
  def __init__(self,root,cfg):
   keycheck(cfg['token']);self.root=Path(root);self.root.mkdir(mode=0o700,parents=True,exist_ok=True)
   if self.root.is_symlink() or self.root.resolve()!=self.root:raise Refused('recovery custody')
@@ -179,6 +182,13 @@ class Service:
   try:controller.retain_locked(self.command_value(),root=self.root)
   except Exception:print('RECOVERY_ALERT_UNCONFIRMED',flush=True)
  def tell(self):v=self.stands();say('coordinator',phase='RECOVERY',reason=v['word'],member=v['member'],open=False,tries=self.tries,command=v['command'])
+ def announce(self,observer):
+  """The first mail of a recovery: which backup this is, and how old. Asked again until the observer has heard it."""
+  with self.lock:s=self.value['selection'] if self.value is not None and self.state!='LOCKED' else None
+  if s is None or self.heard==s['locator']['set_id']:return
+  try:
+   if observer.call('/submit',{'action':'recovery-begun','run':s['locator']['set_id'],'made':made(s['cutoff_utc'])})=={'heard':True}:self.heard=s['locator']['set_id']
+  except Exception:pass # it keeps nothing from going on
  def checks(self):
   """Everything that can be asked without changing anything, before each try. A no leaves all six volumes as they were."""
   bad={}
@@ -234,7 +244,7 @@ class Service:
    with self.lock:
     if self.leaving or turn!=self.turn or self.state!='CHECKS':return # the try before has found out something about this request too
     self.stopped=False
-   self.let_go();self.checks()
+   print(advice.HOW_OLD%how_old(made(value['selection']['cutoff_utc']),int(time.time())),flush=True);self.let_go();self.checks()
    timer=threading.Timer(WHOLE,lambda:self.fail('THE_RECOVERY_TOOK_LONGER_THAN_ITS_LIMIT',running=turn));timer.daemon=True;timer.start()
    co=self.begin(turn)
    if co is None:return
@@ -259,13 +269,14 @@ class Service:
   with self.lock:self.settle();state=self.state;co=self.co;why=self.why or {'word':'','member':None};tries=self.tries
   who=why['member'];who=who if who and set(who.split(','))<=set(MEMBERS) else None;broke=state=='WAIT' and self.why is not None and tries>0
   quiet=co.silences.told() if state=='RUNNING' and co is not None else None
-  command={'LOCKED':'nothing was opened. this copy proves nothing. take the catalog entry before it, and six new empty volumes. see the runbook, recovery','REOPEN':'repair reopen','WAIT':('nothing was opened. put right%s what is named, then give the same recover-trigger again, or a corrected one for the same copy. tries so far %d'%(' at '+who.replace(',',' and ') if who else '',tries)) if self.why else 'give recover-trigger. Do not deploy this role again after that'}.get(state)
-  if why['word']==OTHERS:command='nothing was changed. this is the volume of a coordinator in use. give this service the start command of the coordinator back and deploy it again. a recovery needs a new empty volume here too'
+  command={'LOCKED':advice.LOCKED,'REOPEN':advice.REOPEN,'WAIT':(advice.PUT_RIGHT%(' at '+who.replace(',',' and ') if who else '',tries)) if self.why else advice.TRIGGER}.get(state)
+  if state=='WAIT' and why['word']==A_LIST and who:command=advice.IN_RECOVERY%{'who':who}
+  if why['word']==OTHERS:command=advice.IN_USE
   word='RECOVERY_'+state+('_'+why['word'] if why['word'] else '')
-  if self.unwritten:command='nothing was opened. the volume of this role cannot be written. do not deploy it again before that, and see the runbook, recovery'
+  if self.unwritten:command=advice.UNWRITTEN
   found=self.found_out if state in ('LOCKED','WAIT') and why['word']!=OTHERS and not self.unwritten else None
-  if found and found['accept']:command='nothing was opened. recovery report names each line. To open on exactly these give recover-trigger with accepted '+found['accept']
-  elif state=='WAIT' and why.get('names'):command=('nothing was opened. see %s. %s'%(re.sub('[^A-Za-z0-9 ,._-]','',why['names'][0])[:70],'this copy proves nothing. take the catalog entry before it, and six new empty volumes' if why.get('copy') else 'then the same recover-trigger again'))[:200]
+  if found and found['accept']:command=advice.ACCEPT+found['accept']
+  elif state=='WAIT' and why.get('names'):command=(advice.NOTHING_OPENED+'see %s. %s'%(re.sub('[^A-Za-z0-9 ,._-]','',why['names'][0])[:70],advice.OTHER_COPY if why.get('copy') else advice.SAME_TRIGGER))[:200]
   if quiet is not None:who=quiet or None;word='NO_ANSWER_FOR_15_MINUTES_WHILE_RECOVERY_RUNNING';command=HEARD
   shut=state in ('LOCKED','REOPEN') or broke or quiet is not None
   return {'run':co.doc['run'] if co is not None and co.doc else 'cold-'+'0'*32,'kind':'fine' if state=='OPEN' else 'shut' if shut else 'way','word':word[:96],'member':who,'limit':None if shut else WHOLE+LATE if state=='RUNNING' else LATE if state=='CHECKS' else None,'command':command,'open':state=='OPEN','opened':None,'notices':[],'refusal':None}
@@ -301,6 +312,7 @@ def run(cfg):
     watch.look()
    else:
     if watch is not None:watch=None;standing=Standing(standing.observer)
+    service.announce(standing.observer)
     standing.say(service.stands(),time.time())
  finally:
   service.close()

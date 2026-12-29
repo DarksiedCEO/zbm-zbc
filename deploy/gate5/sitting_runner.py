@@ -3750,12 +3750,30 @@ TROUBLES = {
     'BOOKS_AND_STRIPE_DIFFER': ('BOOKS AND STRIPE DIFFER', 'this belongs to a recovery, not to a sitting. Contact the coordinator of this project'),
     'NOBODY_COMPARES_BOOKS_AND_STRIPE': ('NOBODY COMPARES', 'this belongs to a recovery, not to a sitting. Contact the coordinator of this project'),
     'THE_WATCH_AFTER_THE_RECOVERY_IS_OVER': ('RECOVERY IS OVER', 'this belongs to a recovery, not to a sitting. Contact the coordinator of this project'),
+    'BOOKS_AND_STRIPE_ARE_NOT_COMPARED': ('BOOKS NOT COMPARED', 'this belongs to a recovery, not to a sitting. Contact the coordinator of this project'),
+    'INVOICES_ARE_HELD': ('INVOICES ARE HELD', 'this belongs to a recovery, not to a sitting. Contact the coordinator of this project'),
+    'WHO_ASKED_FOR_A_PAGE_CANNOT_BE_READ': ('WHO WAITS FOR US', 'this belongs to a recovery, not to a sitting. Contact the coordinator of this project'),
+    'CLIENTS_WERE_TOLD_THAT_WE_CONTACT_THEM': ('CONTACT THESE CLIENTS', 'this belongs to a recovery, not to a sitting. Contact the coordinator of this project'),
+    'PAGES_CAN_STILL_BE_PAID': ('PAGES ARE OPEN', 'this belongs to a recovery, not to a sitting. Contact the coordinator of this project'),
+    'INVOICES_MAY_BE_FOR_THE_SAME_WORK': ('THE SAME WORK', 'this belongs to a recovery, not to a sitting. Contact the coordinator of this project'),
+    'MONEY_BELONGS_TO_NO_INVOICE': ('PAID TWICE', 'this belongs to a recovery, not to a sitting. Contact the coordinator of this project'),
+    'A_PAYMENT_IS_SETTLED_BY_A_PERSON': ('SETTLED BY YOUR WORD', 'this belongs to a recovery, not to a sitting. Contact the coordinator of this project'),
+    'ONE_COPY_OF_THE_REPORT_COULD_NOT_BE_READ': ('A COPY IS BAD', 'this belongs to a recovery, not to a sitting. Contact the coordinator of this project'),
+    'RECOVERY_BEGUN': ('RECOVERY HAS BEGUN', 'this belongs to a recovery, not to a sitting. Contact the coordinator of this project'),
+    'NOBODY_KNOWS_WHETHER_IT_WOULD_START_AGAIN': ('NOBODY KNOWS', 'contact the coordinator of this project. Until then put in no other volume and start nothing anew'),
+    'A_PART_OF_ITS_REPORT_WAS_NOT_UNDERSTOOD': ('A PART WAS NOT UNDERSTOOD', 'contact the coordinator of this project. Until then put in no other volume and start nothing anew'),
+    'IT_IS_OPEN_ON_AN_OLDER_VOLUME': ('OLDER VOLUME', 'contact the coordinator of this project. Until then put in no other volume and start nothing anew'),
+    'A_VOLUME_LACKS_WHAT_WAS_SEEN_ON_IT': ('OLDER VOLUME', 'contact the coordinator of this project. Until then put in no other volume and start nothing anew'),
+    'NOBODY_CAN_READ_WHAT_WAS_SEEN_ON_THE_VOLUMES': ('BOTH COPIES ARE BAD', 'contact the coordinator of this project. Until then put in no other volume and start nothing anew'),
+    'ONE_COPY_OF_WHAT_WAS_SEEN_ON_THE_VOLUMES_COULD_NOT_BE_READ': ('A COPY IS BAD', 'contact the coordinator of this project. Until then put in no other volume and start nothing anew'),
+    'THE_DAILY_LOOK_FAILS': ('A LOOK FAILS', 'contact the coordinator of this project. Until then put in no other volume and start nothing anew'),
     'DOWN': ('LOCKED', 'wait until the work that is under way has ended; the next mail then names the command'),
     'BLOCKED': ('NO_BACKUP_POSSIBLE', 'what the mail says: it names the reason and one command. The business is open, only the next backup cannot begin'),
     'NO_BACKUP': ('BACKUP_FAILED', 'contact the coordinator of this project'), 'ARCHIVE_FULL': ('ARCHIVE_FULL', 'contact the coordinator of this project'),
     'RECOVERY_LOCKED': ('LOCKED', 'contact the coordinator of this project')}
 DEPLOYS = ('APPLICATION_SAYS_ITS_STORE_IS_DAMAGED', 'APPLICATION_DOES_NOT_ANSWER', 'STORAGE_NOT_MEASURED', 'START')  # their advice names a deployment
 OWN_VOLUME = {'coordinator': 'nothing can be written there: no backup, and no reopening. The mail may also name the time that a copy takes: at its limit every backup fails', 'observer': 'nobody can be mailed'}
+FOR_INFORMATION = ('OPENED_BY_ITSELF:', 'BACKUP_DONE:')  # mails about something good: a restart that ended by itself, and each good backup (round 15 of the programs: one mail with its place)
 FILLS_UP = ('STORAGE', 'START')  # their level is HALF, URGENT or FULL; at HALF (half of the limit) the step may close, and the note names it
 
 def what_it_asks(key):
@@ -3778,7 +3796,7 @@ def what_stands(lines):
         if key is None or why == 'ALERT' and is_a_test(key):
             continue
         key = key if type(key) is str else repr(key)
-        if why == 'ALERT' and key.startswith('OPENED_BY_ITSELF:'):  # for information: it has neither line
+        if why == 'ALERT' and key.startswith(FOR_INFORMATION):  # it has neither line
             noted.append(key)
         elif why == 'OVER':
             stands.pop(key, None)

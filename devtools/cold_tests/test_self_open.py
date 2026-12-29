@@ -58,6 +58,30 @@ class ItOpens(Base):
             self.assertEqual(w.look(), "SETTLES")
         self.assertEqual((w.look(), self.begun), ("REOPENS", ["ITSELF"]))
 
+    def test_a_look_that_breaks_off_is_told_and_stops_no_other(self):
+        """R42-BLA-1, the same cause: what this look does beside its judgement broke off in silence, and its last words stood for ever."""
+        w = self.watch(self.make(seo={"boot": part2.BOOT, "phase": "OPEN", "child_pid": 7}))
+        storage = {"word": "STORAGE_NOT_MEASURED", "member": "seo", "what": None, "used": 0, "limit": 0}
+        money = dict(storage, word="NEW_MONEY_IS_HELD")
+        w.condition.measure, w.condition.notices = lambda now: None, lambda states, now: [storage]
+        words = lambda: [n["word"] for n in w.notices]  # noqa: E731
+        for name in ("watch", "notices"):
+            with self.subTest(name), patch.object(self_open.after_recovery, "notices", lambda *a: [money]):
+                w.look()
+                self.assertEqual(words(), ["STORAGE_NOT_MEASURED", "NEW_MONEY_IS_HELD"])
+                with patch.object(self_open.after_recovery, name, side_effect=KeyError("x")):
+                    w.look()
+                    self.t += 899
+                    w.look()
+                    self.assertEqual(words(), ["STORAGE_NOT_MEASURED", "NEW_MONEY_IS_HELD"])
+                    self.t += 1
+                    w.condition.notices = lambda states, now: []
+                    w.look()
+                    self.assertEqual(words(), ["NEW_MONEY_IS_HELD", "THE_DAILY_LOOK_FAILS"])
+                w.condition.notices = lambda states, now: [storage]
+                w.look()
+                self.assertEqual(words(), ["STORAGE_NOT_MEASURED", "NEW_MONEY_IS_HELD"])
+
     def test_all_open_and_only_its_own_gate_shut(self):
         c = self.make(seo={"boot": part2.BOOT, "phase": "OPEN", "child_pid": 7})
         w = self.watch(c)

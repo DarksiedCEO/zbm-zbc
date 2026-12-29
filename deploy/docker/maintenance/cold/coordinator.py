@@ -13,8 +13,9 @@ from leftover import publish,mark,marked,settled,sweep
 from last_good import keep,find
 from contradiction import contradicts
 from restore_again import EMPTY
+from older_volumes import UNREADABLE
 START=('ledger','legal','compliance','finance','seo');STOP=('seo','finance','compliance','legal','ledger')
-NO_RECOVERY='no recovery can begin here. Keep all volumes there are. The role recover needs a new empty volume of its own too, beside those of the five. See the runbook, recovery'
+from advice import NO_RECOVERY
 def ordinary(c):
  """The answer to recover-trigger: nothing is restored from here. A coordinator, also the one of a recovery that is over, never takes another recovery on its volume."""
  return {'state':'NO_RECOVERY_HERE','request_sha256':None,'why':{'word':word(Refused(EMPTY if EMPTY in c.restores.values() else next(iter(c.restores.values())))) if c.restores else 'THIS_IS_AN_ORDINARY_COORDINATOR','member':','.join(c.restores) or None},'tries':0,'command':NO_RECOVERY}
@@ -326,8 +327,13 @@ class Coordinator:
   return advance(self)
  def catalog_status(self,path,body):
   if path=='/status' and body=={'kind':'way-back'}:return {'talk':TALK}
+  if path=='/status' and set(body)=={'kind','member'} and body['kind']=='log-end' and body['member']in MEMBERS:
+   from condition import ends
+   known,lost=ends(self.root)
+   if lost:raise Refused(UNREADABLE) # that is no "never seen": the service starts nothing
+   return {'log_end':known.get(body['member'])}
   if body.get('kind')in ('recover','recovery_status') and path in ('/submit','/status'):return ordinary(self)
-  if body.get('kind')in ('recovery_report','recovery_check','recovery_yes'):
+  if body.get('kind')in ('recovery_report','recovery_check','recovery_yes','recovery_release'):
    from after_recovery import control
    return control(self,path,body)
   if path=='/status' and set(body)=={'kind','order'} and body['kind']=='order-permit':return self.permit(body['order'])

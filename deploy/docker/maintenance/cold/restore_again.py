@@ -16,7 +16,7 @@ from restore_files import INTENT,COMPLETE,OWNER,AWAY,SCRATCH,unfinished
 JOURNAL='owner-state.json';HELD='owner-state.lock'
 PROOF={'schema','member','set_id','catalog_snapshot','catalog_sha256','snapshot','manifest_sha256','application_start'}
 BEFORE={HELD,SCRATCH,INTENT+'.tmp'} # all that can lie there before the first byte
-OURS=re.compile(r'owner-state\.(json|lock|tmp)|member-restore-(intent|complete|owner|away)\.json(\.tmp)?|member-restore-scratch|leftovers|money-hold\.json(\.tmp)?|child-[1-9][0-9]{0,9}(\.old)?\.log')
+OURS=re.compile(r'owner-state\.(json|lock|tmp)|member-restore-(intent|complete|owner|away)\.json(\.tmp)?|member-restore-scratch|leftovers|money-hold(-invoices|-asked)?\.json(\.tmp)?|child-[1-9][0-9]{0,9}(\.old)?\.log')
 FOREIGN='this volume holds a store of no restore';ANOTHER='this volume holds the restore of another copy';OPENED='this service was opened after its restore'
 UNCLEAR='a control file of this volume is missing or unreadable';RUNS='its program does not end; deploy it again first'
 EMPTY='this service waits for a restore on an empty volume'

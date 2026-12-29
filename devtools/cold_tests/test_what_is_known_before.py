@@ -86,7 +86,7 @@ class TheWholeLedger(Sitting):
                 if not opens:
                     self.mails.clear()
                     self.go(DAY)
-                    self.assertEqual((len(self.taken("LOCKED", "finance stays shut")), len(self.taken("START AT RISK", "call the coordinator of this project"))), (1, 1))
+                    self.assertEqual((len(self.taken("LOCKED", "ledger stays shut: " + LARGER)), len(self.taken("START AT RISK", "call the coordinator of this project"))), (1, 1))
 
     def test_no_refusal_is_cut_off_on_the_wire(self):
         """What a service refuses arrives as a text of at most 100 letters; a longer one would lose its word."""
@@ -547,7 +547,7 @@ class WhoIsSilent(Sitting):
         o.application.look()
         self.look.look()
         self.tick()
-        self.assertEqual(len(self.taken("DAMAGED", "for that all five are shut", "ask the coordinator of this project first")), 1)
+        self.assertEqual(len(self.taken("DAMAGED", "for that all five are shut", "contact the coordinator of this project first")), 1)
 
 
 class TheirOwnQuestion(Folder):
@@ -848,6 +848,75 @@ class WhatTheLogSays(Sitting):
                     self.assertEqual(said, [("TROUBLE", "STORAGE:" + who, word)] if word else [])
                     self.assertEqual(len(self.taken("STORAGE", "the own volume of the %s is %d %% full" % (who, used), "call the coordinator of this project")), 1 if word else 0)
                     self.assertTrue(w.all_open())
+
+    def test_what_cannot_be_measured_or_asked_is_told(self):
+        """R42-BLA-1, the same cause: no answer for a day and a half is no good answer."""
+        hour = 3600
+        real, broken = backup_room.own, OSError(5, "x")
+        for who, where in (("coordinator", "condition.own"), ("observer", "backup_room.own")):
+            w = self.begin()
+            folder = w.c.root if who == "coordinator" else w.observer.path.parent
+
+            def own(root, folder=folder):
+                if root == folder:
+                    raise broken
+                return real(root)
+            c, w.observer.schedule.own = condition.Condition(w.c), {}
+            now = self.now
+            with self.subTest(who), patch(where, own):
+                for hours, told in ((0, False), (35, False), (38, True)):
+                    if who == "coordinator":
+                        c.measure(now + hours * hour)
+                        found = [n["member"] for n in c.notices({}, now + hours * hour) if n["word"] == "STORAGE_NOT_MEASURED"]
+                    else:
+                        with patch("observer_control.time.time", lambda hours=hours: now + hours * hour):
+                            w.observer.tick()
+                        found = [n["member"] for n in w.observer.schedule.own.values()]
+                    self.assertEqual(found, [who] if told else [])
+            if who == "observer":
+                with self.subTest("an observer that is deployed every day"), patch(where, own):  # it counts on, from its volume
+                    for hours, told in ((41, True), (74, True)):
+                        w.observer.close()
+                        with patch("observer_control.time.time", lambda hours=hours: now + hours * hour):
+                            w.watch(now + 7200)
+                            w.observer.tick()
+                        self.assertEqual([n["member"] for n in w.observer.schedule.own.values()], ["observer"] if told else [])
+                with patch("observer_control.time.time", lambda: now + 75 * hour):
+                    w.observer.tick()
+                w.observer.close()
+                with patch("observer_control.time.time", lambda: now + 80 * hour):  # measured five hours ago
+                    w.watch(now + 7200)
+                    with patch(where, own):
+                        w.observer.tick()
+                self.assertEqual(w.observer.schedule.own, {})
+                with patch("observer_control.time.time", lambda: now + 82 * hour):
+                    w.observer.tick()
+                self.assertEqual(w.observer.schedule.own, {})
+        w = self.begin()
+        c, real = condition.Condition(w.c), w.c.clients["legal"]
+        w.c.clients["legal"] = NS(call=lambda p, b: {**real.call(p, b), "again": {"word": condition.UNSURE, "approve": None, "events": 0}})
+        for hours in range(0, 38):
+            c.measure(self.now + hours * hour)
+            self.assertEqual([n["member"] for n in c.notices({}, self.now + hours * hour) if n["word"] == "NOBODY_KNOWS_WHETHER_IT_WOULD_START_AGAIN"], ["legal"] if hours >= 36 else [], hours)
+        w.c.clients["legal"] = real
+        c.measure(self.now + 39 * hour)
+        self.assertEqual([n["word"] for n in c.notices({}, self.now + 39 * hour)], [])
+
+    def test_a_coordinator_that_is_started_anew_each_day(self):
+        """The checker's suspicion: the day and a half was counted in memory only."""
+        hour, w = 3600, self.begin()
+        real, w.c.clients["seo"] = w.c.clients["legal"], NS(call=lambda p, b: (_ for _ in ()).throw(Refused("no")))
+        w.c.clients["legal"] = NS(call=lambda p, b: {**real.call(p, b), "again": {"word": condition.UNSURE, "approve": None, "events": 0}})
+        told = []
+        for hours in range(0, 48, 6):
+            c = condition.Condition(w.c)  # a new program on the same volume
+            c.measure(self.now + hours * hour)
+            told.append({(n["word"], n["member"]) for n in c.notices({}, self.now + hours * hour)})
+        self.assertEqual(told, [set()] * 6 + [{("STORAGE_NOT_MEASURED", "seo"), ("NOBODY_KNOWS_WHETHER_IT_WOULD_START_AGAIN", "legal")}] * 2)
+        (w.c.root / condition.MEASURED).write_bytes(b"{")
+        c = condition.Condition(w.c)
+        c.measure(self.now + 48 * hour)
+        self.assertEqual([n for n in c.notices({}, self.now + 48 * hour) if n["member"] == "seo"], [])
 
     def test_the_last_line_after_a_refused_backup(self):
         """All five are open and well before and after it."""

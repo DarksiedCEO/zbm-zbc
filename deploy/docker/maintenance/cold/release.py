@@ -1,0 +1,191 @@
+"""A person's word about one invoice or one payment, while a payment at Stripe stands for an invoice that Finance does not know (recovery_books.pages: lost).
+
+As long as one stands, Finance's door makes no page for any invoice: nobody can know which one was made in the place of the lost one. ``release`` lets one invoice go. ``settled`` ends it for one payment: a person knows
+whose it is, and says that no invoice for its work will be charged. Each shows first what it is about, and does nothing until the same command comes with the digest of exactly that. Each can be taken back."""
+import json
+import re
+import time
+
+import advice
+from owner_wire import Refused
+from recovery_books import OURS, before_a_void, cents, digest, held_by_name, seconds, since, stands, still_released
+
+WHAT = ('release', 'release-undo', 'settled', 'settled-undo')
+SHOWN = 40  # rows in one answer, which the wire bounds; the digest is of all
+FROM = 'from-([1-9][0-9]{0,5})'  # in the place of the digest: the rows from there on
+
+
+def kept(raw):
+    """What Finance has now: its invoices its receipts and its breaks, by the last word of its own log. It is asked anew each time."""
+    out, born = {'invoices': {}, 'receipts': {}, 'breaks': {}, 'stripe_sessions': {}}, {}
+    for n, line in enumerate(raw.splitlines(), 1):
+        record = json.loads(line)
+        for op, value in record['data'].get('ops', ()):
+            if op == 'put' and value['coll'] in out:
+                out[value['coll']][value['id']] = value['rec']
+                if value['coll'] == 'invoices':
+                    born.setdefault(value['id'], (n, seconds(record.get('at'))))
+    return {**out, 'born': born}
+
+
+def of(invoice, rec):
+    return {'invoice': invoice, 'client': rec['client_id'], 'cents': cents(rec['total']), 'status': rec['status'], 'made': str(rec.get('drafted_at') or '')[:10]}
+
+
+def unexplained(value):
+    return [{k: p[k] for k in ('invoice', 'payment', 'page', 'cents', 'made', 'why')} for p in value['pages'] if stands(p)]
+
+
+def whose(rows, finance):
+    """The clients of these payments; None among them: of one of them nobody knows it. Only of an invoice that is void Finance knows it."""
+    return {(finance['invoices'].get(p['invoice']) or {}).get('client_id') for p in rows}
+
+
+def stays(rows, finance, backup_lines):
+    """What may be for the same work stays held by its name when a person has settled the payment, until he releases or voids it: the open invoices that were made since the loss, of this client; and if nobody knows whose the payment is, of everybody."""
+    clients, created, out = whose(rows, finance), min(p.get('created', 0) for p in rows), []
+    for n, rec in sorted(finance['invoices'].items()):
+        had = [{'page': s, 'ends': x.get('expires_at')} for s, x in sorted(finance['stripe_sessions'].items()) if x.get('invoice_id') == n]
+        if (rec['client_id'] in clients or None in clients) and since(*finance['born'].get(n, (0, 0)), backup_lines, created) and rec['status'] not in ('paid', 'void') and n not in {p['invoice'] for p in rows}:
+            out.append({**of(n, rec), 'pages': had})
+    return out
+
+
+def about(value, what, name, finance):
+    """What a person has to see before he says it. -> (the facts, how it is done to the report); (None, None) if it stands so already."""
+    undo, released = what.endswith('undo'), value.setdefault('released', [])
+    held, let_go, answers = value.setdefault('stay_held', {}), value.setdefault('let_go', {}), value.setdefault('released_for', {})
+    if what.startswith('release'):
+        rec, entry = finance['invoices'].get(name), held_by_name(value).get(name)
+        if not re.fullmatch(OURS, name) or rec is None:
+            raise Refused('Finance does not know this invoice')
+        if undo and name not in answers and name not in let_go:
+            return None, None
+        if not undo and entry is None:
+            if name in let_go and (name in released or not unexplained(value)):
+                return None, None
+            if not unexplained(value) or any(p['invoice'] == name for p in value['pages']):  # a payment names this very one
+                raise Refused(advice.NOTHING_TO_RELEASE)
+        said = advice.TAKES_THE_RELEASE_BACK if undo else advice.IS_IT_THE_SAME_WORK
+        why = [{k: p[k] for k in ('invoice', 'payment', 'page', 'cents', 'made', 'why')} for p in value['pages'] if entry and p['page'] in entry['for'] and not stands(p)]
+
+        def let():
+            if undo:
+                value['released'] = sorted({*released} - {name})
+                answers.pop(name, None)
+                if name in let_go:
+                    held[name] = entry_of(name, rec, {*let_go.pop(name), *held.get(name, {}).get('for', ())})
+                return
+            if unexplained(value):
+                value['released'] = sorted({*released, name})
+                answers[name] = sorted({*answers.get(name, ()), *(p['page'] for p in value['pages'] if stands(p))})  # these, and no later one
+            if entry:  # it answers for the payments that it is held for now, and for no later one
+                let_go[name] = sorted({*let_go.get(name, ()), *held.pop(name)['for']})
+        return {**of(name, rec), 'unexplained': unexplained(value) + why, **({'held_for_pages': entry['for']} if entry else {}), 'read': said}, let
+    rows = [p for p in value['pages'] if name in (p['payment'], p['page']) and p['lost']]
+    if not rows:
+        raise Refused(advice.NOT_BY_A_WORD if any(name in (p['payment'], p['page']) for p in value['pages']) else advice.NO_SUCH_PAYMENT)
+    if not any(p.get('settled') for p in rows) if undo else all(p.get('settled') for p in rows):
+        return None, None  # nothing is left to be done
+    sums, clients = {p['cents'] for p in rows}, whose(rows, finance) - {None}
+    newest = sorted(((n, rec) for n, rec in finance['invoices'].items() if rec['status'] not in ('paid', 'void')), key=lambda x: (str(x[1].get('drafted_at')), x[0]), reverse=True)
+    open_ones = sorted((of(n, rec) for n, rec in newest), key=lambda i: -(i['cents'] in sums) - (i['client'] in clients))  # what is most like it first, then the newest
+    facts = {'payment': [{k: p[k] for k in ('cents', 'made', 'page', 'payment', 'invoice')} for p in rows], 'open_invoices': open_ones, 'read': advice.TAKES_THE_WORD_BACK if undo else advice.IS_ONE_OF_THESE_THE_SAME_WORK}
+    enter = [] if undo else stays(rows, finance, value.get('backup_lines'))
+    if enter:
+        facts.update(stay_held=enter, stay_held_read=advice.STAY_HELD)
+    void = None if undo else before_a_void(finance['breaks'], rows)
+    if void:
+        facts['before_a_void'] = void
+
+    def do():
+        its = {p['page'] for p in rows}
+        for p in rows:
+            p['settled'] = None if undo else {'at': int(time.time())}
+        for table in (held, let_go) if undo else ():  # as if it had not been said: the next word is a new question
+            for n in list(table):
+                left = sorted({*(table[n]['for'] if table is held else table[n])} - its)
+                if not left:
+                    del table[n]
+                elif table is held:
+                    held[n]['for'] = left
+                else:
+                    let_go[n] = left
+        for i in enter:  # also one that was released before: that was said while this payment had no word yet
+            n = i['invoice']
+            held[n] = entry_of(n, finance['invoices'][n], {*held.get(n, {}).get('for', ()), *its})
+        value.update(still_released(value, value['pages']))  # a release does not answer for a payment that it was not shown (item 104)
+    return facts, do
+
+
+def entry_of(name, rec, pages):
+    return {'for': sorted(pages), 'client': rec['client_id'], 'cents': cents(rec['total']), 'rests': False}
+
+
+def some(facts, what, name, start):
+    """As many rows as one answer takes, and how the others are shown."""
+    out = dict(facts)
+    for key in ('open_invoices', 'unexplained', 'stay_held'):
+        rows = facts.get(key, [])
+        out.update({key: rows[start - 1:start - 1 + SHOWN]} if key in facts else {})
+        if len(rows) > start - 1 + SHOWN:
+            out.update(and_more=len(rows) - (start - 1 + SHOWN), the_rest=advice.THE_REST % (what, name, start + SHOWN))
+    return out
+
+
+def begins(c, what, name, shown):
+    """It reads Finance's whole log, which may take longer than an answer: so it is work, and whoever asks hears how far it is. The same command once more while it works is the same one."""
+    import after_recovery
+    asked, now = [what, name, shown], getattr(c, 'release', None)
+    if now and now['state'] != 'RUNNING' and after_recovery.under_way(c):
+        c.check_worker.join(1)  # it has said its word, and its thread is just ending
+    if after_recovery.under_way(c):
+        if now and now['state'] == 'RUNNING' and now['asked'] == asked:
+            return now
+        raise Refused('a comparison is under way; give it again when it has ended')
+    c.release = {'state': 'RUNNING', 'asked': asked}
+    after_recovery.begins(c, lambda c: works(c, asked))
+    return c.release
+
+
+def works(c, asked):
+    import after_recovery
+    from recovery_controller import keep_report, observation
+    from supervisor_log import word
+    what, name, shown = asked
+    try:
+        value = after_recovery.report(c.root)
+        if value.get('one_copy'):
+            raise Refused(advice.ONE_COPY)
+        facts, do = about(value, what, name, kept(observation(c, 'finance', 'finance-log', after_recovery.newer(c))))
+        if facts is None:
+            if what.endswith('undo') and not shown:
+                raise Refused(advice.NOTHING_TO_TAKE_BACK)
+            on = max((p['settled']['at'] for p in value['pages'] if name in (p['payment'], p['page']) and p.get('settled')), default=0)
+            said = {'state': 'DONE', 'already': 'already done' + (', on ' + after_recovery.utc(on) if on else '')}  # an answer was lost
+        else:
+            sha, start = digest([what, name, facts]), re.fullmatch(FROM, shown or '')
+            if shown == sha:
+                do()
+                value.pop('made_anew', None)  # he has begun to say it again
+                keep_report(c.root, value)
+                c.check = None  # a yes names what stands now
+                said = {'state': 'DONE'}
+            else:
+                said = {'state': 'SHOWN', 'shown': some(facts, what, name, int(start[1]) if start else 1), 'sha256': sha, 'next': (advice.IT_HAS_CHANGED if shown and not start else '') + advice.THEN_WITH_DIGEST % (what, name, sha)}
+        if said['state'] == 'DONE':
+            try:
+                after_recovery.names_stand(c)
+            except Refused:  # it is written down here, and the look sends it until Finance has it
+                said = {**said, 'state': 'NOT_IN_FORCE_YET', 'next': advice.NOT_IN_FORCE_YET}
+    except Refused as exc:
+        said = {'state': 'REFUSED', 'why': str(exc)[:200]}
+    except Exception as exc:  # noqa: BLE001 - it has released nothing
+        said = {'state': 'REFUSED', 'why': word(exc)}
+    c.release = {**said, 'asked': asked}
+
+
+# ---- whoever asked for a page and was told that we contact him
+def who(asked, finance):
+    """asked: {invoice: [first, last]} of Finance's door. Only what Finance knows as open: a name that somebody made up is nobody."""
+    return [{**of(n, finance['invoices'][n]), 'first': first, 'last': last} for n, (first, last) in sorted(asked.items()) if finance['invoices'].get(n, {}).get('status', 'void') not in ('paid', 'void')]

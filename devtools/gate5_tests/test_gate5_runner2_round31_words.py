@@ -59,7 +59,11 @@ JUDGED = {
     **{("recovery_service.py", "why", x): () for x in (
         "t.get('why') or {'word': 'THE_PROGRAM_ENDED_IN_THE_MIDDLE', 'member': None}", "{'word': told(exc), 'member': getattr(exc, 'member', None) or getattr(co, 'about', None)}", "self.why or {'word': 'THE_TRY_BROKE_OFF', 'member': None}", "{'word': word, 'member': member}", "{'word': why, 'member': None}", "self.why or {'word': '', 'member': None}",
         "{'word': OTHERS, 'member': None}", "None")},
-    ("recovery_books.py", "why", "'Finance has heard of it and does not book it by itself' if heard else 'no event brings it any more'"): (),
+    ("recovery_books.py", "why", "'Finance has heard of it and does not book it by itself' if heard else TOO_OLD"): (),
+    # round 15: an older volume, and what a person said about a recovery
+    **{("self_open.py", "judge", x): () for x in ("'STAYS_SHUT_' + IS_OLDER", "'STAYS_SHUT_' + word(Refused(older_volumes.UNREADABLE))", "'STAYS_SHUT_' + DEPLOYED", "self.waits_for_a_word()")},
+    **{("self_open.py", "say", x): () for x in ("condition.TORN", "condition.BOTH")}, **{("log_reconcile.py", "say", x): () for x in ("'NOBODY_SAYS_WHETHER_ITS_VOLUME_IS_OLDER'", "'ITS_VOLUME_IS_OLDER'")},
+    ("release.py", "why", "[{k: p[k] for k in ('invoice', 'payment', 'page', 'cents', 'made', 'why')} for p in value['pages'] if entry and p['page'] in entry['for'] and (not stands(p))]"): (),  # for the person's screen, no log
     ("repair_cli.py", "why", "v['why'] or {'reason': 'it stays shut', 'member': None}"): ()}  # for the person's screen, no log
 ACTIONS = {"start", "verify", "publish", "close", "stop", "seal", "restart", "upload", "verify_remote", "cleanup", "retire"}  # what owner.dispatch takes: each is a word of its log
 
@@ -100,7 +104,10 @@ RECOVERY = {  # by programs that run in no sitting
     ("recovery_owner_boot.py", "say", "'owner'", "member boot reason"): {"member", "boot"},
     # rounds 11 and 13: a service that would not start again, or that has a list to be approved; and an audit of a client that a stop has cut off. In no sitting. The runner does not know these keys: a close with such a line is refused
     ("owner.py", "say", "'owner'", "member boot reason audits"): {"member", "boot", "audits"},
-    ("log_reconcile.py", "say", "'owner'", "member boot reason approve events lines names"): {"member", "boot", "approve", "events", "lines", "names"},
+    ("log_reconcile.py", "say", "'owner'", "member boot reason approve events lines names first"): {"member", "boot", "approve", "events", "lines", "names", "first"},
+    # round 15: an older volume, or one that nobody could compare; and a bad copy of what the coordinator has seen: in no sitting
+    ("log_reconcile.py", "say", "'owner'", "member boot reason"): {"member", "boot"}, ("log_reconcile.py", "say", "'owner'", "member boot reason first"): {"member", "boot", "first"},
+    ("self_open.py", "say", "'coordinator'", "reason"): set(), ("self_open.py", "say", "'coordinator'", "reason file"): {"file"},
     ("log_reconcile.py", "say", "'owner'", "member boot reason approve events record"): {"member", "boot", "approve", "events", "record"}}
 KEYS = {
     ("coordinator.py", "tell", "'OPENED_BUT_NOT_YET_WRITTEN'", "cause"): [STATE], ("coordinator.py", "say", "'coordinator'", "phase open run member reason **more"): [STATE], ("self_open.py", "tell", "says", "**{'broke': broke['reason'], 'at': broke['member'], **({'then': NOT_READY % {'who': broke['member']}} if broke['reason'] == 'NATIVE_CHILD_NOT_READY' and broke['member'] in ROUTE else {})} if broke else {} **self.cause if result != 'FINE' else {} **{'command': command(self.c.doc)} if to_end(self.c.doc) else {}"): [STATE, STATE | MORE],
@@ -837,7 +844,7 @@ class TheTroubles(act.Base):
             self.assertNotIn(rule, self.more[0]["what_to_do"], key)
         self.judged({"event": "NOT_HEARD", "level": None, "reason": "TROUBLE"})
         self.assertIn("If it has stopped, deploy it again. If it runs, leave it alone", self.more[0]["what_to_do"])
-        self.assertIn("If it has stopped, deploy it again. If it runs, leave it alone", (COLD / "schedule_state.py").read_text())
+        self.assertIn("If it has stopped, deploy it again. If it runs, leave it alone", (COLD / "advice.py").read_text())
         opens = next(ast.literal_eval(n.value) for n in ast.parse((COLD / "admin_entrypoint.py").read_text()).body if isinstance(n, ast.Assign) and ast.unparse(n.targets[0]) == "OPENS")
         self.assertEqual(opens, {"inspect", "reopen", "end-backup"})  # what may be typed in the container of the coordinator: the checklist and the runner name these there
         self.assertIn("/opt/venv/bin/python -I -B /opt/zbm-maintenance/admin_launcher.py repair inspect`. It only reads. `\"under_way\":null`", (ROOT / "docs/deploy/gate5-sitting-checklist.md").read_text())
@@ -852,13 +859,16 @@ class TheTroubles(act.Base):
 
     def test_the_mail_that_says_give_no_command(self):
         """Round 9 of the programs: a silence while all are shut is told under SHUT, and its mail says to wait."""
-        self.assertIn("and give no command'", (COLD / "self_open.py").read_text())
+        self.assertIn("and give no command'", (COLD / "advice.py").read_text())
         self.judged({"event": "SHUT:NO_ANSWER_FOR_15_MINUTES_WHILE_REOPENING:legal", "level": None, "reason": "TROUBLE"})
         self.assertEqual((self.more[0]["subject_of_its_mail"], self.more[0]["what_to_do"]), ("LOCKED", "what the mail says: a command, or to wait and give none"))
 
     def test_the_same_word_twice_and_a_long_one(self):
         day = {"event": "OPENED_BY_ITSELF:20815", "reason": "ALERT"}
         self.assertEqual(self.judged(day, day), ["OPENED_BY_ITSELF:20815"])
+        good = {"event": "BACKUP_DONE:cold-" + "a" * 32, "primary": "ACCEPTED", "reason": "ALERT"}  # round 15 of the programs: every good backup brings a mail
+        self.assertEqual(self.judged(good, good), [good["event"]])
+        self.assertEqual(self.judged({"event": good["event"], "level": None, "reason": "TROUBLE"}), "THE_OBSERVER_TOLD_A_TROUBLE:UNKNOWN")
         [said] = self.judged({"event": "OPENED_BY_ITSELF:" + "7" * 900, "reason": "ALERT"})
         self.assertLessEqual(len(said), 80)
 
@@ -866,10 +876,12 @@ class TheTroubles(act.Base):
         """By hand, each key the observer can make a mail of: what the runner says of it alone, and that only OVER ends it."""
         tree = ast.parse((COLD / "schedule_state.py").read_text())
         made = {ast.unparse(n.args[0]) for n in ast.walk(tree) if isinstance(n, ast.Call) and getattr(n.func, "id", None) == "add"}
-        self.assertEqual(made, {"'SHUT:%s:all' % t['word']", "'SHUT:%s:%s' % (t['word'], t['member'] or 'all')", "'NOT_SETTLED:' + w['word']", "'NOT_HEARD'", "'NO_BACKUP:%d:%s' % (due, what)", "key", "'OPENED_BY_ITSELF:%d' % o['day']", "'STORAGE:' + m", "'START:' + m", "'BLOCKED'", "'DOWN:' + w['member']"})
+        self.assertEqual(made, {"'SHUT:%s:all' % t['word']", "'SHUT:%s:%s' % (t['word'], t['member'] or 'all')", "'NOT_SETTLED:' + w['word']", "'NOT_HEARD'", "'NO_BACKUP:%d:%s' % (due, what)", "key", "'OPENED_BY_ITSELF:%d' % o['day']", "'STORAGE:' + m", "'START:' + m", "'BLOCKED'", "'DOWN:' + w['member']",
+                                "key + ':' + n['what']", "key + ':ONCE'", "key + ':NO_YES'", "'BACKUP_DONE:' + g['locator']['set_id']", "'RECOVERY_BEGUN:' + b['run']"})
         notices = next(ast.literal_eval(n.value) for n in ast.walk(tree) if isinstance(n, ast.Assign) and ast.unparse(n.targets[0]) == "NOTICES")
         self.assertEqual(set(notices), {"START_AT_RISK", "STORAGE_HALF", "STORAGE_URGENT", "STORAGE_NOT_MEASURED", "APPLICATION_SAYS_ITS_STORE_IS_DAMAGED", "APPLICATION_DOES_NOT_ANSWER", "WOULD_NOT_START_AGAIN", "NEW_MONEY_IS_HELD",
-                                        "NEW_MONEY_IS_HELD_BOOKS_AND_STRIPE_DISAGREE", "BOOKS_AND_STRIPE_DIFFER", "NOBODY_COMPARES_BOOKS_AND_STRIPE", "THE_WATCH_AFTER_THE_RECOVERY_IS_OVER"})
+                                        "NEW_MONEY_IS_HELD_BOOKS_AND_STRIPE_DISAGREE", "BOOKS_AND_STRIPE_DIFFER", "NOBODY_COMPARES_BOOKS_AND_STRIPE", "THE_WATCH_AFTER_THE_RECOVERY_IS_OVER",
+                                        "BOOKS_AND_STRIPE_ARE_NOT_COMPARED", "INVOICES_ARE_HELD", "WHO_ASKED_FOR_A_PAGE_CANNOT_BE_READ", "CLIENTS_WERE_TOLD_THAT_WE_CONTACT_THEM", "PAGES_CAN_STILL_BE_PAID", "INVOICES_MAY_BE_FOR_THE_SAME_WORK", "MONEY_BELONGS_TO_NO_INVOICE", "A_PAYMENT_IS_SETTLED_BY_A_PERSON", "ONE_COPY_OF_THE_REPORT_COULD_NOT_BE_READ", "NOBODY_KNOWS_WHETHER_IT_WOULD_START_AGAIN", "A_PART_OF_ITS_REPORT_WAS_NOT_UNDERSTOOD", "IT_IS_OPEN_ON_AN_OLDER_VOLUME", "A_VOLUME_LACKS_WHAT_WAS_SEEN_ON_IT", "NOBODY_CAN_READ_WHAT_WAS_SEEN_ON_THE_VOLUMES", "ONE_COPY_OF_WHAT_WAS_SEEN_ON_THE_VOLUMES_COULD_NOT_BE_READ", "THE_DAILY_LOOK_FAILS"})
         t = "THE_OBSERVER_TOLD_A_TROUBLE:"
         heads = {"OPENED_BY_ITSELF"}
         for key, word in (
@@ -877,6 +889,7 @@ class TheTroubles(act.Base):
                 ("SHUT:OWNER_WAS_NOT_LEFT_IN_ORDER:legal", "LOCKED"), ("SHUT:GOOD_LOCATOR_NOT_KNOWN:all", "LOCATOR"), ("NOT_SETTLED:WAITS_FOR_AN_OWNER", "NOT_SETTLED"), ("NOT_HEARD", "NOT_HEARD"), ("BLOCKED", "NO_BACKUP_POSSIBLE"), ("DOWN:legal,seo", "LOCKED"),
                 ("NO_BACKUP:1798542000:MISSING", "MISSING_TRIGGER"), ("NO_BACKUP:1798542000:OVERDUE", "OVERDUE"), ("NO_BACKUP:1798542000:FAILED", "BACKUP_FAILED"), ("ARCHIVE_FULL:legal", "ARCHIVE_FULL"), ("RECOVERY_LOCKED", "LOCKED"), ("WOULD_NOT_START_AGAIN:legal", "WOULD_NOT_START_AGAIN"), ("NEW_MONEY_IS_HELD:finance", "NEW_MONEY_IS_HELD"),
                 ("NEW_MONEY_IS_HELD_BOOKS_AND_STRIPE_DISAGREE:finance", "NEW_MONEY_IS_HELD"), ("BOOKS_AND_STRIPE_DIFFER:finance", "BOOKS_AND_STRIPE_DIFFER"), ("NOBODY_COMPARES_BOOKS_AND_STRIPE:finance", "NOBODY_COMPARES"), ("THE_WATCH_AFTER_THE_RECOVERY_IS_OVER:finance", "RECOVERY_IS_OVER"),
+                ("BOOKS_AND_STRIPE_ARE_NOT_COMPARED:coordinator", "BOOKS_NOT_COMPARED"), ("INVOICES_ARE_HELD:coordinator", "INVOICES_ARE_HELD"), ("WHO_ASKED_FOR_A_PAGE_CANNOT_BE_READ:coordinator", "WHO_WAITS_FOR_US"), ("CLIENTS_WERE_TOLD_THAT_WE_CONTACT_THEM:coordinator", "CONTACT_THESE_CLIENTS"), ("PAGES_CAN_STILL_BE_PAID:coordinator", "PAGES_ARE_OPEN"), ("INVOICES_MAY_BE_FOR_THE_SAME_WORK:coordinator", "THE_SAME_WORK"), ("MONEY_BELONGS_TO_NO_INVOICE:coordinator", "PAID_TWICE"), ("A_PAYMENT_IS_SETTLED_BY_A_PERSON:coordinator", "SETTLED_BY_YOUR_WORD"), ("ONE_COPY_OF_THE_REPORT_COULD_NOT_BE_READ:coordinator", "A_COPY_IS_BAD"), ("RECOVERY_BEGUN:cold-1", "RECOVERY_HAS_BEGUN"), ("NOBODY_KNOWS_WHETHER_IT_WOULD_START_AGAIN:coordinator", "NOBODY_KNOWS"), ("A_PART_OF_ITS_REPORT_WAS_NOT_UNDERSTOOD:coordinator", "A_PART_WAS_NOT_UNDERSTOOD"), ("IT_IS_OPEN_ON_AN_OLDER_VOLUME:coordinator", "OLDER_VOLUME"), ("A_VOLUME_LACKS_WHAT_WAS_SEEN_ON_IT:coordinator", "OLDER_VOLUME"), ("NOBODY_CAN_READ_WHAT_WAS_SEEN_ON_THE_VOLUMES:coordinator", "BOTH_COPIES_ARE_BAD"), ("ONE_COPY_OF_WHAT_WAS_SEEN_ON_THE_VOLUMES_COULD_NOT_BE_READ:coordinator", "A_COPY_IS_BAD"), ("THE_DAILY_LOOK_FAILS:coordinator", "A_LOOK_FAILS"), ("NEW_MONEY_IS_HELD:finance:NO_YES", "NEW_MONEY_IS_HELD"), ("BOOKS_AND_STRIPE_DIFFER:finance:ONCE", "BOOKS_AND_STRIPE_DIFFER"),
                 ("A_WORD_OF_TOMORROW:legal", "UNKNOWN"), ("A_WORD_OF_TOMORROW:MISSING", "UNKNOWN"), ("A_WORD_OF_TOMORROW:observer", "UNKNOWN"), ("", "UNKNOWN"), (7, "UNKNOWN"), ("test-0001", "UNKNOWN")):
             begins, ends, mail = {"event": key, "level": None, "reason": "TROUBLE"}, {"event": key, "reason": "OVER"}, {"event": key, "primary": "ACCEPTED", "reason": "ALERT"}
             other = {"event": "ANOTHER:legal", "reason": "OVER"}
@@ -899,7 +912,7 @@ class TheMails(unittest.TestCase):
     def test_every_subject_is_in_the_checklist(self):
         tree = ast.parse((COLD / "schedule_state.py").read_text())
         subjects = {x.value for n in ast.walk(tree) if isinstance(n, ast.Call) and getattr(n.func, "id", None) == "add" for x in ast.walk(n.args[2]) if isinstance(x, ast.Constant) and x.value.isupper()}
-        by_hand = {"TEST", "LOCKED", "LOCATOR", "STORAGE", "STORAGE_HALF", "URGENT STORAGE", "DAMAGED", "NO_ANSWER", "START AT RISK", "NO_BACKUP_POSSIBLE", "NOT_SETTLED", "NOT_HEARD", "FAILED", "OVERDUE", "MISSING", "BACKUP_FAILED", "MISSING_TRIGGER", "ARCHIVE_FULL", "OPENED_BY_ITSELF", "WOULD NOT START AGAIN", "NEW MONEY IS HELD", "BOOKS AND STRIPE DIFFER", "NOBODY COMPARES", "RECOVERY IS OVER"}  # FAILED, MISSING and STORAGE_HALF: words it compares with
+        by_hand = {"TEST", "LOCKED", "LOCATOR", "STORAGE", "STORAGE_HALF", "URGENT STORAGE", "DAMAGED", "NO_ANSWER", "START AT RISK", "NO_BACKUP_POSSIBLE", "NOT_SETTLED", "NOT_HEARD", "FAILED", "OVERDUE", "MISSING", "BACKUP_FAILED", "MISSING_TRIGGER", "ARCHIVE_FULL", "OPENED_BY_ITSELF", "WOULD NOT START AGAIN", "NEW MONEY IS HELD", "BOOKS AND STRIPE DIFFER", "NOBODY COMPARES", "RECOVERY IS OVER", "A COPY IS BAD", "A LOOK FAILS", "A PART WAS NOT UNDERSTOOD", "BACKUP DONE", "BOOKS NOT COMPARED", "BOTH COPIES ARE BAD", "CONTACT THESE CLIENTS", "INVOICES ARE HELD", "NEW MONEY IS NOT HELD", "NOBODY KNOWS", "OLDER VOLUME", "PAGES ARE OPEN", "PAID TWICE", "RECOVERY HAS BEGUN", "SETTLED BY YOUR WORD", "THE SAME WORK", "WHO WAITS FOR US"}  # FAILED, MISSING and STORAGE_HALF: words it compares with
         self.assertEqual(subjects, by_hand)
         text = (ROOT / "docs/deploy/gate5-sitting-checklist.md").read_text()
         part = text[text.index("- **Which mails come in a normal sitting**"):]
@@ -1044,7 +1057,7 @@ class TheLinesOfALog(unittest.TestCase):
             "'OWNER_' + m.upper() + '_' + word(exc)", "'OWNER_' + m.upper() + '_KNOWS_ANOTHER_LAST_BACKUP'", "'OWNER_' + m.upper() + '_NOT_OPEN_AND_IDLE'", "word(exc)"})
         floor = next(n for n in ast.walk(ast.parse((COLD / "idle_rearm.py").read_text())) if isinstance(n, ast.FunctionDef) and n.name == "floor")
         self.assertEqual({ast.unparse(n.args[0]) for n in ast.walk(floor) if isinstance(n, ast.Call) and getattr(n.func, "id", None) == "Refused"}, {"OLDER", "FIT", "COORDINATOR"})  # word(exc): one of these three
-        volumes = [w for w in fixed_words() if w.startswith("THE_VOLUME") and w != "THE_VOLUME_OF_THIS_ROLE_CANNOT_BE_READ_DEPLOY_IT_AGAIN"]  # that one: only the role recover, of itself
+        volumes = [w for w in fixed_words() if w.startswith("THE_VOLUME") and w not in ("THE_VOLUME_OF_THIS_ROLE_CANNOT_BE_READ_DEPLOY_IT_AGAIN", "THE_VOLUME_OF_THE_SERVICE_IS_OLDER_THAN_THE_ONE_IT_LAST_WORKED_ON")]  # only the role recover, of itself; and what is found when the log is compared (older_volumes), not by floor
         self.assertEqual(len(volumes), 3)
         first = ["STAYS_SHUT_" + x for x in ("PHASE_FAILED", "PHASE", "RUN_NOT_IDLE", "OPERATION_NOT_DONE", "INTERRUPTED_WRITE", "REARM_NOT_DONE", "ADVANCE_NOT_DONE", *("OWNER_" + o.upper() + y for o in OWNERS for y in ("_UNEXPECTED", "_KNOWS_ANOTHER_LAST_BACKUP", "_NOT_OPEN_AND_IDLE")))]
         for word in (*first, *("STAYS_SHUT_" + w for w in volumes), "FIRST_START", "START_OVER", "FOUND_OPEN", "INTERRUPTED_WRITE_PUT_ASIDE", "REOPEN_BY_PERSON", "BACKUP_ENDED_COMPLETE", "BACKUP_BEGINS", "BACKUP_REFUSED_COORDINATOR_NOT_READY"):

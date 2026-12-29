@@ -12,7 +12,7 @@ from backup_room import READY,CHECK
 from supervisor_log import say,word
 from child_log import ChildLog,prune
 from contradiction import contradicts,marked
-import log_reconcile,money_hold
+import last_good,log_reconcile,money_hold
 import gate3_restic as engine
 from restore_again import unproved,require_proved,UNPROVED
 PREFIX={'ledger':'LEDGER','finance':'FIN','legal':'LEGAL','compliance':'COMPLIANCE','seo':'SEO'}
@@ -33,7 +33,7 @@ def validate_config(config):
  if not isinstance(config['transport_credentials'],dict) or set(config['transport_credentials'])!={'key_id','key'} or any(not isinstance(x,str) or not 1<=len(x)<=4096 or '\x00' in x for x in config['transport_credentials'].values()):raise Refused('transport credential shape')
  return config
 class Owner:
- _phase=None;_fenced=False;why='UNEXPECTED';leaving=False;application=Nobody();took={}
+ reconcile='';_phase=None;_fenced=False;why='UNEXPECTED';leaving=False;application=Nobody();took={}
  @property
  def phase(self):return self._phase
  @phase.setter
@@ -145,6 +145,7 @@ class Owner:
    raise Refused('existing application data required; restore first')
  def start(self,initial=False):
   if initial:self.initialize()
+  if not initial and log_reconcile.older(self):raise Refused(log_reconcile.OLDER) # nothing is started on it, and nothing declared void
   if self.reconcile:log_reconcile.settle(self) # what stands in the way of the ordinary start
   if self.member=='seo':log_reconcile.take_in(self)
   return self.launch(initial)
@@ -233,7 +234,7 @@ class Owner:
   if source_inventory(self.source,self.member)!=self.stopped_inventory:raise Refused('stopped source changed')
   from quota_capture import seal
   manifest={'member':self.member,'set_id':run,'files':self.stopped_inventory}
-  self.sealed,self.backup,self.quota_proof=seal(self.source,self.layout.backup,run,self.password,manifest)
+  self.made=int(time.time());self.sealed,self.backup,self.quota_proof=seal(self.source,self.layout.backup,run,self.password,manifest)
   if source_inventory(self.source,self.member)!=self.stopped_inventory:raise Refused('source changed during seal')
   self.phase='SEALED_LOCKED';return self.sealed
  def upload_result(self):
@@ -243,7 +244,9 @@ class Owner:
   return done[0]['result']
  def cleaned(self,t,upload,run):
   """The question changes nothing: without an answer it is asked again."""
-  return t.cleanup(upload,again(lambda:Client('coordinator','coordinator.railway.internal',27002,self.token).call('/status',{'kind':'complete_catalog','run':run})))
+  proof=again(lambda:Client('coordinator','coordinator.railway.internal',27002,self.token).call('/status',{'kind':'complete_catalog','run':run}))
+  done=t.cleanup(upload,proof);last_good.remember(self.root,proof['locator'],getattr(self,'made',None)) # it was just checked against B2, with this service's own part
+  return done
  def effect(self,action,run):
   if action in ('upload','verify_remote','cleanup','retire'):
    if self.phase!='OPEN' or self.child is None or self.child.poll() is not None:raise Refused('transfer requires reopened application')
@@ -300,6 +303,7 @@ class Owner:
    self.took['check']=time.monotonic()-began
    self.phase='VERIFIED_CLOSED';return {'pid':self.child.pid,'integrity':v,'public':'CLOSED'}
   raise Refused('unsupported action')
+ def ask_coordinator(self,question):return Client('coordinator','coordinator.railway.internal',27002,self.token).call('/status',question)
  def way_back(self):
   """Every step while all five are shut needs an answer of the coordinator (order-permit): it is tried before anybody is shut."""
   try:same(Client('coordinator','coordinator.railway.internal',27002,self.token,1).call('/status',{'kind':'way-back'}))
@@ -312,7 +316,7 @@ class Owner:
    with self.front.cv:self.front.opened=False
   if self.guard is not None:self.guard_identity()
   resources={n:(Path('/sys/fs/cgroup')/n).read_text() for n in ('memory.current','memory.peak','memory.events','memory.swap.current','pids.current','pids.events') if (Path('/sys/fs/cgroup')/n).exists()}
-  return {'talk':TALK,'new_money_held':self.member=='finance' and money_hold.waits(self.root),'unproved':unproved(self.root,self.journal.doc)is not None,'capacity_policy_sha256':fingerprint(),'relay':{'mode':self.relay_mode,'active':self.relay.active,'unknown':self.relay.unknown,'counts':dict(self.relay.counts)},'backup_failure':getattr(self,'backup_failure',None),'last_success':self.journal.doc.get('last_success'),'failure':getattr(self,'failure',None),'resources':resources,'member':self.member,'boot':self.boot,'phase':self.phase,'run':self.journal.doc['run'],'child_pid':child.pid if child else None,'fenced':self.fenced or self.journal.recovered,'in_doubt':self.fenced,'number':self.journal.doc.get('number',0),'busy':bool(self.worker and self.worker.is_alive() or self.repairs.worker and self.repairs.worker.is_alive()),'left_in_order':self.left_in_order()is not None,'application':self.application.says(),'operations':{k:{kk:vv for kk,vv in v.items() if kk!='receipt' or k==operation} for k,v in self.visible_operations().items()}}
+  return {'talk':TALK,'log_end':log_reconcile.log_end(self),'new_money_held':self.member=='finance' and money_hold.waits(self.root),'held_invoices':money_hold.says(self.root) if self.member=='finance' else None,'unproved':unproved(self.root,self.journal.doc)is not None,'capacity_policy_sha256':fingerprint(),'relay':{'mode':self.relay_mode,'active':self.relay.active,'unknown':self.relay.unknown,'counts':dict(self.relay.counts)},'backup_failure':getattr(self,'backup_failure',None),'last_success':self.journal.doc.get('last_success'),'failure':getattr(self,'failure',None),'resources':resources,'member':self.member,'boot':self.boot,'phase':self.phase,'run':self.journal.doc['run'],'child_pid':child.pid if child else None,'fenced':self.fenced or self.journal.recovered,'in_doubt':self.fenced,'number':self.journal.doc.get('number',0),'busy':bool(self.worker and self.worker.is_alive() or self.repairs.worker and self.repairs.worker.is_alive()),'left_in_order':self.left_in_order()is not None,'names_a_list':log_reconcile.names(self),'application':self.application.says(),'operations':{k:{kk:vv for kk,vv in v.items() if kk!='receipt' or k==operation} for k,v in self.visible_operations().items()}}
  def visible_operations(self):
   ops=dict(self.journal.doc['operations']);old=self.journal.doc.get('last_retirement')
   if old:ops[old['operation']]=old['record']
@@ -372,10 +376,14 @@ class Owner:
      if not hasattr(self,'backup'):raise Refused('no retained capture')
      return {'member':self.member,'boot':self.boot,'run':self.journal.doc['run'],'files':engine.inventory(self.backup/'sealed')}
     if body.get('boot')not in ('discover',self.boot):raise Refused('boot binding')
+    if body.get('inspect')=='log': # does its volume hold what the coordinator has seen of its log
+     return {'member':self.member,'boot':self.boot,'compared':{'reaches':log_reconcile.reaches(self,body.get('known')),'here':log_reconcile.here(self)}}
+    if body.get('inspect')=='agrees': # is it of one age with the others: nothing is started for that
+     return {'member':self.member,'boot':self.boot,'anchors':log_reconcile.anchors(self)} if self.member=='ledger' else {'member':self.member,'boot':self.boot,'tip':log_reconcile.tip(self),'settles':log_reconcile.settles(self)}
     if body.get('inspect')=='size': # answered over every limit too
      from backup_room import room
      again=log_reconcile.starts_again(self) if self.phase=='OPEN' else None
-     return {'member':self.member,'boot':self.boot,'size':room(self),'again':None if again is None else {'word':word(Refused(again[0])),'approve':again[1],'events':again[2]}}
+     return {'member':self.member,'boot':self.boot,'size':room(self),'asked':self.phase=='OPEN','again':None if again is None else {'word':word(Refused(again[0])),'approve':again[1],'events':again[2]}}
     if body.get('inspect')=='capacity':
      same(body);self.way_back()
      from condition import WORKING,NOW,AUDIT

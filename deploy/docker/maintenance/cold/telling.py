@@ -16,6 +16,7 @@ WAITS=(30,120,600);LONGEST=1800 # about fifty tries in the life of one mail
 LIFE=timedelta(hours=23) # The provider forgets a key after 24 h. Without any answer until then a new mail goes out: two are possible, none is not.
 def wait(attempts):return WAITS[attempts-1] if attempts<=len(WAITS) else LONGEST
 def when(t):return datetime.fromtimestamp(t,timezone.utc).strftime('%Y-%m-%d %H:%M UTC')
+def how_old(made,now):return when(made),'%d hours old'%(max(0,now-made)//3600) if made<=now+900 else 'of a time that has not come by the clock here, so one of the two clocks is wrong'
 class Outbox:
  def __init__(self,root):
   root=Path(root);root.mkdir(mode=0o700,parents=True,exist_ok=True)

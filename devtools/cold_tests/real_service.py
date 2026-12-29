@@ -247,22 +247,30 @@ class Finance(Application):
         return self.h.ok(self.h.post(f"/fin/v1/invoices/{invoice}/stripe-checkout", {"request_id": self.t.rid()}, caller="onboarding"))["checkout"]
 
     def corrects(self, *lines):
-        """Andre books by hand: (account, subledger, debit, credit)."""
+        """Andre books by hand: (account, subledger, debit, credit). A string is the note."""
+        notes = [x for x in lines if isinstance(x, str)]
+        lines = [x for x in lines if not isinstance(x, str)]
         day = (self.clock.now() - datetime.timedelta(hours=9)).date().isoformat()
-        return self.h.ok(self.h.post("/fin/v1/journal/zbm/corrections", {"request_id": self.t.rid(), "effective_date": day, "lines": [dict(zip(("account", "subledger", "debit", "credit"), x)) for x in lines]}, andre=self.t.ANDRE_TOKEN), 201)["entry"]["entry_id"]
+        return self.h.ok(self.h.post("/fin/v1/journal/zbm/corrections", {"request_id": "hand-" + "".join(chr(97 + int(n)) for n in str(time.time_ns())), "effective_date": day, "lines": [dict(zip(("account", "subledger", "debit", "credit"), x)) for x in lines], **({"notes": notes[0]} if notes else {})}, andre=self.t.ANDRE_TOKEN), 201)["entry"]["entry_id"]
 
     def reverses(self, entry):
         day = (self.clock.now() - datetime.timedelta(hours=9)).date().isoformat()
         return self.h.ok(self.h.post("/fin/v1/journal/zbm/corrections", {"request_id": "back-" + entry, "effective_date": day, "reverses_entry_id": entry}, andre=self.t.ANDRE_TOKEN), 201)["entry"]["entry_id"]
 
-    def bank_line(self, amount, token=None):
+    def bank_line(self, amount, token=None, sign="a"):
         """A line of the bank statement that belongs to no client, or with the name of a payout."""
         day = (self.clock.now() - datetime.timedelta(hours=9)).date().isoformat()
-        return self.h.ok(self.h.post("/fin/v1/bank/events", {"request_id": self.t.rid(), "lines": [{"entity": "zbm", "account": "1010", "direction": "credit", "amount": amount, "value_date": day, "txn_ref_sha256": "a" * 64, **({"reference_token": token} if token else {})}]}, caller="bank_feed"))
+        return self.h.ok(self.h.post("/fin/v1/bank/events", {"request_id": self.t.rid(), "lines": [{"entity": "zbm", "account": "1010", "direction": "credit", "amount": amount, "value_date": day, "txn_ref_sha256": sign * 64, **({"reference_token": token} if token else {})}]}, caller="bank_feed"))
 
     def releases(self):
         """Its own job looks at the holds once more."""
         return self.h.ok(self.h.post("/fin/v1/jobs/stripe-sessions/run", {"request_id": self.t.rid()}, caller="scheduler"))["summary"]["holds_released"]
+
+    def content_of(self, invoice):
+        return self.h.svc.db["invoices"][invoice]["content_sha256"]
+
+    def status_of(self, invoice):
+        return self.h.svc.db["invoices"][invoice]["status"]
 
     def voids(self, invoice):
         inv = self.h.svc.db["invoices"][invoice]
@@ -359,6 +367,7 @@ class Stripe:
         sys.path[:0] = [str(SERVICES / "finance-py/src"), str(SERVICES / "finance-py/tests")]
         import stripe_sim
         self.sim, self.events, self.lock = stripe_sim.SimStripe(clock()), [], threading.RLock()
+        self.declined = {}  # page: the number of its payment, whose first card was declined
         self.at, self.back, self.sent, self.disputed, self.loose = {}, {}, None, None, []  # when a thing was made that the simulator gives no time; the place in time at which a payout came back
 
     def answer(self, method, path, headers, body):
@@ -368,9 +377,9 @@ class Stripe:
             at = urlsplit(path)
             if at.path == "/v1/account":
                 return 200, {"object": "account", "id": "acct_test"}
-            if at.path.removeprefix("/v1/") in self.LISTS:
+            if method == "GET" and at.path.removeprefix("/v1/") in self.LISTS:
                 q = dict(parse_qsl(at.query))
-                rows = list(reversed({"balance_transactions": self.balance_transactions, "charges": self.charges, "refunds": self.refunds_list, "disputes": self.disputes_list, "payouts": self.payouts_list}[at.path.removeprefix("/v1/")]()))  # the newest first
+                rows = list(reversed({"balance_transactions": self.balance_transactions, "charges": self.charges, "refunds": self.refunds_list, "disputes": self.disputes_list, "payouts": self.payouts_list, "checkout/sessions": self.sessions_list, "payment_intents": lambda: [{**pi, "created": self.born(name)} for name, pi in self.sim.pis.items()]}[at.path.removeprefix("/v1/")]()))  # the newest first
                 after = next((n + 1 for n, x in enumerate(rows) if x["id"] == q.get("starting_after")), 0)
                 end = after + int(q.get("limit", 10))
                 return 200, {"object": "list", "url": at.path, "has_more": len(rows) > end, "data": rows[after:end]}
@@ -391,7 +400,7 @@ class Stripe:
         self.sim.clock.days = 0
 
     # Five lists that the simulator does not have, made of its own state at the moment they are asked for. Its lines are those of its balance, and add up to it.
-    LISTS = ("balance_transactions", "charges", "refunds", "disputes", "payouts")
+    LISTS = ("balance_transactions", "charges", "refunds", "disputes", "payouts", "checkout/sessions", "payment_intents")
 
     @staticmethod
     def number(name):
@@ -436,6 +445,9 @@ class Stripe:
 
     def payouts_list(self):
         return [{**po, "created": self.born(po["id"])} for po in self.sim.payouts.values()]
+
+    def sessions_list(self):
+        return [{**self.public(s), "created": self.born(s)} for s in self.sim.sessions]
 
     def disputes_list(self):
         return [{**{k: v for k, v in d.items() if k != "_txns"}, "balance_transactions": [self.sim.txns[t] for t in d["_txns"]], "created": self.born(d["id"])} for d in self.sim.disputes.values()]
@@ -489,9 +501,21 @@ class Stripe:
         """A card that the bank refuses: a payment that never succeeds."""
         return self.happens(("payment_intent.payment_failed", {"id": "pi_declined%d" % self.sim.next_n(), "object": "payment_intent", "status": "requires_payment_method", "client_reference_id": session}))
 
+    def first_card_declined(self, session):
+        """The page stays, and so does its payment: the next card is taken by the same one (pays)."""
+        with self.lock:
+            n = self.declined[session] = self.sim.next_n()
+            name = "pi_%04dsim" % n
+            self.sim.pis[name] = {"id": name, "object": "payment_intent", "amount": self.sim.sessions[session]["amount_total"], "amount_received": 0, "currency": "usd", "status": "requires_payment_method",
+                                  "livemode": self.sim.livemode, "metadata": dict(self.sim.sessions[session]["_pi_metadata"]), "latest_charge": None, "payment_method_types": ["card"]}
+            return {"payment": name, "events": self.happens(("payment_intent.payment_failed", self.sim.pis[name]))}
+
     def pays(self, session):
         with self.lock:
+            numbers, one_more = [self.declined.pop(session)] if session in self.declined else [], self.sim.next_n
+            self.sim.next_n = lambda: numbers.pop() if numbers else one_more()
             pi = self.sim.pay(session, method="card")
+            self.sim.next_n = one_more
             charge = self.sim.charges[self.sim.pis[pi]["latest_charge"]]
             return {"payment": pi, "events": self.happens(("charge.succeeded", charge), ("payment_intent.succeeded", self.sim.pis[pi]), ("checkout.session.completed", self.public(session)))}
 
@@ -527,10 +551,10 @@ class Stripe:
             sim.clock.days = days
             return sim.balance_cents()
 
-    def monthly_fee(self, payment, cents):
+    def monthly_fee(self, payment, cents, kind="stripe_fee"):
         """Stripe's own charge for a month: a line that belongs to no payment, and no event for it."""
         with self.lock:
-            self.sim._txn(-cents, 0, "fee_monthly", "stripe_fee")
+            self.sim._txn(-cents, 0, "fee_monthly", kind)
             return []
 
     def said(self, kind):
@@ -561,10 +585,10 @@ class Stripe:
             session = next(s["id"] for s in self.sim.sessions.values() if s["payment_intent"] == payment)
             return self.happens(("payment_intent.succeeded", self.sim.pis[payment]), ("checkout.session.async_payment_succeeded", self.public(session)))
 
-    def bounces(self, payment):
-        """A bank debit that fails after it had succeeded."""
+    def bounces(self, payment, fee=0):
+        """A bank debit that fails after it had succeeded. fee: what Stripe takes for that."""
         with self.lock:
-            self.sim.fail_after_success(payment)
+            self.sim.fail_after_success(payment, -fee)
             return self.happens(("payment_intent.payment_failed", self.sim.pis[payment]), ("charge.failed", self.sim.charges[self.sim.pis[payment]["latest_charge"]]))
 
     def leaves(self, payment, cents):

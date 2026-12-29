@@ -4,6 +4,7 @@ The coordinator constructs this adapter over its retained fixed roster. This
 module is also the CLI command contract; secret custody remains parent stdin.
 """
 import copy,time
+import advice
 from owner_wire import Refused,MEMBERS,lost,again
 from repair_state import digest
 from owner_wire import canonical
@@ -58,6 +59,7 @@ def operator_reopen(client):
   # Ended without DONE, or refused before anything was touched: the coordinator's log line has the word.
   idle=0 if v['active'] else idle+1
   if idle>patience:
+   if v.get('older'):print(canonical(v['older']).decode(),flush=True)
    why=v['why'] or {'reason':'it stays shut','member':None};exc=Refused(why['reason']);exc.member=why['member'];raise exc
   time.sleep(.2)
  raise Refused('rearm status deadline; original intent retained; restore fallback required')

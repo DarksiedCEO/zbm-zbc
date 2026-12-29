@@ -12,10 +12,18 @@ import time
 import unittest
 from datetime import datetime, timezone
 from types import SimpleNamespace as NS
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import _runtime_path  # noqa: F401
 import admin_entrypoint
+import advice
+import b2_catalog
+import five_owners
+import last_good
+import packaged_restore
+import recovery_operator
+import recovery_service
+import owner
 import owner_wire
 import self_open
 import telling
@@ -24,7 +32,7 @@ import under_way
 from capacity_policy import member as limits
 from cold_alerts import Alerts
 from five_owners import RUN
-from owner_wire import MEMBERS, Refused
+from owner_wire import MEMBERS, Refused, canonical
 from resend_receipts import ResendTransportProfile
 
 DAY, STEP = 86400, 900
@@ -36,6 +44,7 @@ class Sitting(walk.Everything):
 
     def setUp(self):
         super().setUp()
+        self.nights = []  # the mails BACKUP DONE (item 101), one for each address and good backup. ``mails`` are all others: that something is not right, or was
         self.now, self.mails, self.away, self.answer = 1_900_000_000 // DAY * DAY + 40_000, [], False, "accepted"
         clock = NS(time=lambda: self.now, monotonic=time.monotonic, sleep=lambda s: None)
         self.enterContext(patch("coordinator.time", NS(time=time.time, monotonic=lambda: time.monotonic() * 50, sleep=lambda s: time.sleep(s / 50))))  # who does not answer is waited for in quick time
@@ -62,8 +71,8 @@ class Sitting(walk.Everything):
 
     def send(self, request, now):
         body, answer = json.loads(request.body), "uncertain" if self.away else self.answer
-        self.mails.append(NS(at=self.now, to=body["to"][0], subject=body["subject"], text=body["text"], key=request.idempotency_key, answer=answer))
-        return {"outcome": answer, "provider_message_id": "id-%d" % len(self.mails)}
+        (self.nights if body["subject"] == "ZBM backup: BACKUP DONE" else self.mails).append(NS(at=self.now, to=body["to"][0], subject=body["subject"], text=body["text"], key=request.idempotency_key, answer=answer))
+        return {"outcome": answer, "provider_message_id": "id-%d" % (len(self.mails) + len(self.nights))}
 
     def tick(self, n=12):
         for _ in range(n):
@@ -90,7 +99,7 @@ class Sitting(walk.Everything):
             return s.monitoring()["expected_due"]
 
     def taken(self, *words, to=telling.ADDRESSES[0]):
-        return [m for m in self.mails if m.answer == "accepted" and m.to == to and all(x in m.subject + m.text for x in words)]
+        return [m for m in (self.nights if words[:1] == ("BACKUP DONE",) else self.mails) if m.answer == "accepted" and m.to == to and all(x in m.subject + m.text for x in words)]
 
 
 def killed(s):
@@ -213,6 +222,8 @@ class TheTable(Sitting):
         self.begin()
         self.go(5 * DAY, trigger=True)
         self.assertEqual((self.mails, len(self.w.b2)), ([], 25))
+        self.assertEqual({a: len({m.text for m in self.nights if m.to == a}) for a in telling.ADDRESSES}, dict.fromkeys(telling.ADDRESSES, len(self.nights) // 2))
+        self.assertIn(len(self.nights), (8, 10))
 
     def test_the_first_quarter_of_an_hour_is_quiet_whoever_starts_first(self):
         self.begin(due_in=30 * DAY)
@@ -470,7 +481,7 @@ class TheReport(Sitting):
     def test_its_shape(self):
         self.begin()
         call = self.w.c.observer.call
-        for wrong in ({"kind": "good"}, {"word": "a value"}, {"member": "x"}, {"command": "a;b"}, {"open": 1}, {"opened": {"day": 1}}, {"run": "x"}, {"notices": [{"word": "NEW"}]}, {"limit": 10 ** 9}):
+        for wrong in ({"kind": "good"}, {"open": 1}, {"run": "x"}, {"limit": 10 ** 9}):
             with self.subTest(wrong):
                 start = call("/submit", {"action": "state-begin"})["start"]
                 self.assertEqual(call("/submit", {**FINE, "start": start, "count": 1, **wrong}), {"heard": True})
@@ -480,6 +491,24 @@ class TheReport(Sitting):
                 call("/submit", {**FINE, "start": start, "count": 2, **lost})
         self.assertEqual(call("/submit", {**FINE, "start": start, "count": 2, "more": 1}), {"heard": True})  # what is new is left aside
         self.assertIsNone(self.standing()["way"])
+
+    def test_one_bad_part_costs_only_itself(self):
+        """Item 42: a line with a strange letter silenced the whole report, and after a quarter of an hour the mail spoke of other versions. The rest is told at once, and what was not understood is named."""
+        shut = {**FINE, "kind": "shut", "word": "TOO_OFTEN", "member": "legal", "command": "deploy legal again", "open": False}
+        well, held = {"word": "THE_DAILY_LOOK_FAILS", "member": "coordinator", "what": None, "used": 0, "limit": 0}, {"word": "INVOICES_ARE_HELD", "member": "finance", "what": "fin-inv-1 a,b", "used": 1, "limit": 0}
+        said = ("LOCKED", "legal stays shut: TOO_OFTEN", "what to do: deploy legal again")
+        for wrong, name, words in (({"notices": [well, held]}, "invoices are held", said), ({"notices": [well, held, 7, {"word": "0"}]}, "invoices are held", said), ({"notices": "x"}, "notices", said), ({"notices": [well] * 40}, "more notices than fit", said),
+                                   ({"refusal": {"due": 1}}, "refusal", said), ({"opened": {"day": 1}}, "opened", said), ({"member": "x"}, "member", ("LOCKED", "TOO_OFTEN", "deploy legal again")),
+                                   ({"command": "a;b"}, "command", ("LOCKED", "legal stays shut", "What the coordinator advises could not be read here")), ({"word": "a value"}, "word", ("LOCKED", "legal stays shut: ITS_REASON_WAS_NOT_UNDERSTOOD", "deploy legal again"))):
+            with self.subTest(wrong):
+                self.begin(due_in=5 * DAY)
+                call = self.w.c.observer.call
+                start = call("/submit", {"action": "state-begin"})["start"]
+                self.assertEqual(call("/submit", {**shut, "start": start, "count": 1, **wrong}), {"heard": True})
+                self.tick()
+                self.assertEqual((len(self.taken(*words)), len(self.taken("A PART WAS NOT UNDERSTOOD", "first: " + name, "deploy the observer and the coordinator again"))), (1, 1), [m.text for m in self.mails])
+                self.assertEqual(len(self.taken("A LOOK FAILS")), 1 if well in list(wrong.get("notices", ())) else 0)
+                self.assertEqual(self.standing()["way"], None)
 
     def test_a_coordinator_of_another_version(self):
         """R37-REV-3: it reports, so NOT_HEARD never comes; after 15 minutes the mail says what cannot be judged. One from before the limits: its backup is no hanging one."""
@@ -586,6 +615,176 @@ class TheProgram(Sitting):
 
 for name in [n for n in dir(walk.Everything) if n.startswith("test_")]:
     setattr(Sitting, name, None)
+
+
+class WhereItIs(Sitting):
+    """Item 101. The place of the last good backup is on all six volumes and in one mail after each good backup, so that a loss of everything leaves it in hand."""
+
+    def pasted(self, mail):
+        """What a person copies: the one line, into the request of the recovery."""
+        line = next(x for x in mail.text.splitlines() if x.startswith('"selection":'))
+        request = '{"kind":"recover",%s,"scope":{"account":"acct_x","mode":"LIVE","accepted":"none"}}' % line
+        return recovery_operator.request_from_text(request, recovery_operator.made(json.loads("{%s}" % line)["selection"]["cutoff_utc"]))[0]["selection"]
+
+    def test_five_good_nights(self):
+        w, places = self.begin(), []
+        for _ in range(5):
+            self.go(DAY, trigger=True)
+            places.insert(0, last_good.load(w.c.root)["locator"])
+        self.assertEqual(len({p["set_id"] for p in places}), 5)
+        for root in (w.c.root, *(o.root for o in w.owners.values())):
+            self.assertEqual([x["locator"] for x in last_good.three(root)], places[:3], root)
+        self.go(DAY // 2)
+        for address in telling.ADDRESSES:
+            mails = self.taken("BACKUP DONE", to=address)
+            sent = [self.pasted(m)["locator"]["set_id"] for m in mails]
+            self.assertEqual((len(set(sent)), sent[-5:]), (len(sent), [p["set_id"] for p in reversed(places)]))  # each once
+        self.assertEqual(packaged_restore.selection(self.pasted(mails[-1])), places[0])  # as the recovery reads it
+        self.assertIn(advice.NO_MAIL_NO_BACKUP, mails[-1].text)
+        self.assertRegex(mails[-1].text, "The fullest store: [a-z]+ has used [0-9]+ % of what a backup allows")
+        for secret in ("p" * 40, "s" * 31, "k" * 25, five_owners.TOKEN):
+            self.assertNotIn(secret, mails[-1].text)
+
+    def test_a_night_without_a_good_one(self):
+        w = self.begin()
+        self.go(DAY, trigger=True)
+        before = [len(self.taken("BACKUP DONE")), last_good.three(w.c.root)]
+        self.assertEqual([len(x) for x in (before[1],)], [min(3, before[0])])
+        w.b2 = None
+        self.go(2 * DAY, trigger=True)
+        self.assertEqual([len(self.taken("BACKUP DONE")), last_good.three(w.c.root)], before)
+
+    def test_an_observer_that_does_not_know_it(self):
+        """An older image: it refuses the message, the reports go on, and it is asked again every hour, not at each look."""
+        w = self.begin()
+        real, asked = w.observer.dispatch, []
+
+        def older(path, body):
+            if body.get("action") == "last-good":
+                asked.append(self.now)
+                raise Refused("fixed observer request")
+            return real(path, body)
+        w.observer.dispatch = older
+        self.go(DAY, trigger=True)
+        self.assertTrue(1 < len(asked) <= 26, len(asked))
+        self.assertEqual((self.taken("BACKUP DONE"), self.taken("requires attention")), ([], []))
+        w.observer.dispatch = real
+        self.go(2 * 3600)
+        self.assertEqual(len(self.taken("BACKUP DONE")), 1)
+
+    def test_what_is_no_place(self):
+        """The mail and the volumes hold only what a recovery would take."""
+        bad = [{**PLACE, k: v} for k in PLACE for v in ("", None, 5, PLACE[k] + "x")] + [{k: v for k, v in PLACE.items() if k != x} for x in PLACE] + [{**PLACE, "more": 1}, None, []]
+        w = self.begin()
+        for more in ({"made": None}, {"made": -1}, {"made": "1"}, {"full": []}, {"full": ["x", "bytes", 1, 2]}, {"full": ["legal", "Bytes!", 1, 2]}, {"full": ["legal", "bytes", 1, 0]}, {"due": 1}):
+            with self.assertRaises(Refused):
+                w.observer.dispatch("/submit", {"action": "last-good", "good": {"made": 1, "locator": PLACE, "full": None, **more}})
+        with self.assertRaises(Refused):
+            w.observer.dispatch("/submit", {"action": "last-good", "good": {"made": 1, "locator": PLACE, "full": None}, "more": 1})
+        for v in (PLACE, *bad):
+            try:
+                takes = bool(packaged_restore.selection({"locator": v, "cutoff_utc": "2026-12-01T00:00:00Z"}))
+            except Exception:  # noqa: BLE001
+                takes = False
+            self.assertEqual((last_good.locates(v), takes), (v is PLACE,) * 2, v)
+            if v is not PLACE:
+                with self.assertRaises(Refused):
+                    w.observer.dispatch("/submit", {"action": "last-good", "good": {"made": 1, "locator": v, "full": None}})
+
+    def test_an_older_volume_names_its_old_one_again(self):
+        """Item 117. The last mail that a person has must be of the newest backup. One that is older than a day when it is named gets no mail; one of now does, and says of when it is."""
+        w = self.begin()
+        self.go(DAY, trigger=True)
+        before = len(self.taken("BACKUP DONE"))
+        for n, (age, more) in enumerate(((2 * DAY, 0), (DAY + 60, 0), (3 * 3600, 1))):
+            made = int(self.now) - age
+            w.observer.dispatch("/submit", {"action": "last-good", "good": {"made": made, "locator": {**PLACE, "snapshot": str(n) * 64, **(run := {"set_id": "cold-" + str(n) * 32, "repository": b2_catalog.CATBASE + "cold-" + str(n) * 32})}, "full": None}})
+            self.go(60)
+            mails = self.taken("BACKUP DONE")
+            self.assertEqual(len(mails), before + more, age)
+            if more:
+                self.assertIn("The backup of " + telling.when(made) + " is complete", mails[-1].text)
+                self.assertEqual((self.pasted(mails[-1])["locator"]["set_id"], recovery_operator.made(self.pasted(mails[-1])["cutoff_utc"])), (run["set_id"], made))
+
+    def test_a_service_says_when_it_was_sealed(self):
+        """Not when its copy was put away, which can be hours later: what was written between the two is not in it."""
+        root = self.begin().c.root
+        with patch("owner.Client", lambda *a: NS(call=lambda *b: {"locator": PLACE})):
+            owner.Owner.cleaned(NS(root=root, token="x", made=1_700_000_000), NS(cleanup=lambda upload, proof: None), None, RUN)
+        self.assertEqual(last_good.three(root)[0], last_good.entry(1_700_000_000, PLACE))
+
+    def test_it_is_news_once_and_for_two_days(self):
+        """A mail that could not go out at once still goes out after a restart of the coordinator, which names its backup again; and it is no news for ever."""
+        w, good, now = self.begin(), {"made": 1_800_000_000, "locator": PLACE, "full": ["legal", "files", 3, 4]}, 1_800_000_000 + 3 * 3600
+        for heard in (now, now + 26 * 3600):
+            w.observer.schedule.good(good, heard)
+            row = next(x for x in w.observer.schedule.troubles(heard) if x["error"] == "BACKUP DONE")
+            self.assertIn("The fullest store: legal has used 75 % of what a backup allows (files, 3 of 4).", row["lines"])
+        self.assertFalse([x for x in w.observer.schedule.troubles(now + 2 * DAY) if x["error"] == "BACKUP DONE"])
+
+    def test_the_fullest_is_named(self):
+        said = []
+        c = NS(root=self.begin().c.root, observer=NS(call=lambda path, body: said.append(body["good"]["full"]) or {"heard": True}))
+        self.go(DAY, trigger=True)
+        me = NS(c=c, where=None, where_at=-9999, condition=NS(sizes={"legal": {"bytes": (1, 100), "files": (30, 40)}, "seo": {"bytes": (70, 100), "seconds": (99, 100)}, "coordinator": {"files": (9, 9)}}))
+        self_open.SelfOpen.says_where(me, 1)
+        self.assertEqual(said, [["legal", "files", 30, 40]])
+
+    def test_a_recovery_has_begun(self):
+        """Item 115. The first mail of a recovery says of when its backup is, once for each."""
+        w = self.begin()
+        made = int(self.now) - 31 * 3600
+        for _ in range(3):
+            self.assertEqual(w.observer.dispatch("/submit", {"action": "recovery-begun", "run": PLACE["set_id"], "made": made}), {"heard": True})
+            self.go(600)
+        for address in telling.ADDRESSES:
+            mails = self.taken("RECOVERY HAS BEGUN", to=address)
+            self.assertEqual(len(mails), 1)
+            self.assertIn(advice.HOW_OLD % (telling.when(made), "31 hours old"), mails[0].text)
+        schedule, now = w.observer.schedule, 2_000_000_000
+        for heard in (now, now + DAY):  # its age is that of the first time
+            schedule.begun("cold-" + "b" * 32, now - 3600, heard)
+        self.assertIn(advice.HOW_OLD % (telling.when(now - 3600), "1 hours old"), str(schedule.troubles(now + DAY)))
+        self.assertNotIn("RECOVERY HAS BEGUN", str(schedule.troubles(now + 2 * DAY)))
+        with self.assertRaises(Refused):
+            w.observer.dispatch("/submit", {"action": "recovery-begun", "run": PLACE["set_id"], "made": made, "more": 1})
+        for bad in ({"run": "x", "made": made}, {"run": PLACE["set_id"], "made": None}):
+            with self.assertRaises(Refused):
+                w.observer.dispatch("/submit", {"action": "recovery-begun", **bad})
+
+    def test_the_role_sends_it_before_how_it_stands(self):
+        asked, looks = [], iter((False, True))
+        service = NS(state="CHECKS", why=None, value={"selection": last_good.entry(5, PLACE)}, heard=None, lock=threading.RLock(), is_open=lambda: False, stands=lambda: {"word": "RECOVERY_CHECKS"}, dispatch=None, worker=None, close=lambda: None)
+        announce = recovery_service.Service.announce
+        service.announce = lambda observer: announce(service, observer)
+        server = NS(serve_forever=lambda: None, shutdown=lambda: None, server_close=lambda: None)
+        client = NS(call=lambda path, body: asked.append(body["action"]) or ({"start": 1} if body["action"] == "state-begin" else {"heard": True}))
+        with patch.object(os, "geteuid", lambda: 0), patch.object(recovery_service, "Service", lambda *a: service), patch.object(recovery_service, "Server", lambda *a: server), patch("recovery_gateway.server", lambda *a: server), \
+                patch.object(recovery_service, "Client", lambda *a: client), patch.object(recovery_service, "signal", NS(SIGTERM=1, SIGINT=2, signal=lambda *a: None)), \
+                patch.object(recovery_service, "threading", NS(Thread=threading.Thread, Event=lambda: NS(wait=lambda s: next(looks), set=None))):
+            self.assertEqual(recovery_service.run({"token": "c" * 64}), 0)
+        self.assertEqual((asked[0], service.heard), ("recovery-begun", PLACE["set_id"]))
+        service.heard, calls = None, []
+        for state, answer in (("LOCKED", {"heard": True}), ("CHECKS", Refused("away")), ("CHECKS", {"heard": True}), ("CHECKS", {"heard": True})):  # asked again until it is heard, then never again
+            service.state = state
+            announce(service, NS(call=Mock(side_effect=lambda path, body, answer=answer: calls.append(state) or (_ for _ in ()).throw(answer) if isinstance(answer, Exception) else calls.append(state) or answer)))
+        self.assertEqual(calls, ["CHECKS", "CHECKS"])
+
+    def test_the_three_are_torn_or_the_disk_is_full(self):
+        root = self.begin().c.root
+        for raw in (b"{", b"{}", b'[{"at":1,"locator":{}}]', canonical([{**last_good.entry(1, PLACE), "cutoff_utc": "2026-12-01T00:00:00Z"}])):
+            (root / last_good.THREE).write_bytes(raw)
+            self.assertEqual(last_good.three(root), [])
+            last_good.remember(root, PLACE, 7)
+            self.assertEqual(last_good.three(root), [last_good.entry(7, PLACE)])
+        with patch.object(last_good, "save", side_effect=OSError(28, "full")):
+            last_good.remember(root, {**PLACE, "snapshot": "6" * 64})  # a backup does not fail for it
+
+
+PLACE = {"schema": "b2-catalog-locator-v1", "set_id": "cold-" + "a" * 32, "repository": b2_catalog.CATBASE + "cold-" + "a" * 32, **{k: "5" * 64 for k in ("snapshot", "catalog_sha256", "members_sha256", "seals_sha256")}}
+for name in [n for n in dir(Sitting) if n.startswith("test_")]:
+    setattr(WhereItIs, name, None)
+
 
 if __name__ == "__main__":
     unittest.main()
