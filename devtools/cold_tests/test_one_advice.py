@@ -114,7 +114,7 @@ class OnePlace(unittest.TestCase):
         texts = [x for v in vars(advice).values() for x in (v.values() if type(v) is dict else [v]) if type(x) is str]
         named = [n for x in texts for n in re.findall("runbook, ([a-z -]+)", x)]
         inside = re.findall('"([A-Z][^"]*)" (?:above|below)', RUNBOOK) + re.findall("(?:[Ss]ee|[|]) ([A-Z][A-Za-z ]*), (?:above|below)", RUNBOOK)
-        self.assertEqual((len(named) >= 9, len(inside)), (True, 5))
+        self.assertEqual((len(named) >= 9, len(inside)), (True, 6))
         for name in named + inside:
             self.assertEqual(len([t for t in titles if name.lower() in t]), 1, (name, titles))
         self.assertNotIn("Remote restore", RUNBOOK)

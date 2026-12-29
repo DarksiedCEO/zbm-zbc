@@ -8,7 +8,7 @@ import time
 
 import advice
 from owner_wire import Refused
-from recovery_books import OURS, before_a_void, cents, digest, held_by_name, seconds, since, stands, still_released
+from recovery_books import LOOK, OURS, before_a_void, cents, digest, end_of, held_by_name, paid_in_full, seconds, since, stands, still_released, usd
 
 WHAT = ('release', 'release-undo', 'settled', 'settled-undo')
 SHOWN = 40  # rows in one answer, which the wire bounds; the digest is of all
@@ -51,6 +51,12 @@ def stays(rows, finance, backup_lines):
     return out
 
 
+def right(look, more):
+    """What a person reads before he says that the numbers of an invoice are right as they are. more: it is held for a payment as well."""
+    ends = advice.STAYS_AT_THE_DOOR if paid_in_full(look) else advice.NAMED_NO_MORE if look['facts']['finance'] in ('paid', 'void') else advice.HE_IS_ASKED % usd(look['facts']['due'])
+    return advice.ARE_THE_NUMBERS_RIGHT + (advice.IS_IT_THE_SAME_WORK + ': ' if more else '') + advice.IF_THEY_ARE + ends
+
+
 def about(value, what, name, finance):
     """What a person has to see before he says it. -> (the facts, how it is done to the report); (None, None) if it stands so already."""
     undo, released = what.endswith('undo'), value.setdefault('released', [])
@@ -59,17 +65,26 @@ def about(value, what, name, finance):
         rec, entry = finance['invoices'].get(name), held_by_name(value).get(name)
         if not re.fullmatch(OURS, name) or rec is None:
             raise Refused('Finance does not know this invoice')
-        if undo and name not in answers and name not in let_go:
+        if not undo and value.get('look_again'):
+            raise Refused(advice.FIRST_THE_SECOND_LOOK)
+        looked = value.setdefault('looked', {})
+        look = next((p for p in value['pages'] if p['invoice'] == name and p['why'] == LOOK and not p['facts']['compliance']), None)  # its numbers do not add up, and he says that they are right as they are
+        if undo and name not in answers and name not in let_go and name not in looked:
             return None, None
-        if not undo and entry is None:
-            if name in let_go and (name in released or not unexplained(value)):
+        if not undo and entry is None and not (look and not unexplained(value)):
+            if (name in let_go or name in looked) and not look and (name in released or not unexplained(value)):
                 return None, None
-            if not unexplained(value) or any(p['invoice'] == name for p in value['pages']):  # a payment names this very one
+            if not unexplained(value) or any(p['invoice'] == name and p is not look for p in value['pages']):  # a payment names this very one
                 raise Refused(advice.NOTHING_TO_RELEASE)
-        said = advice.TAKES_THE_RELEASE_BACK if undo else advice.IS_IT_THE_SAME_WORK
+        said = advice.TAKES_THE_RELEASE_BACK if undo else right(look, entry or unexplained(value)) if look else advice.IS_IT_THE_SAME_WORK
         why = [{k: p[k] for k in ('invoice', 'payment', 'page', 'cents', 'made', 'why')} for p in value['pages'] if entry and p['page'] in entry['for'] and not stands(p)]
 
         def let():
+            if undo and name in looked:
+                value['pages'] = sorted([*value['pages'], looked.pop(name)], key=lambda p: (p['invoice'], p['page'] or ''))
+            if look and not undo:
+                value['pages'].remove(look)
+                looked[name] = look
             if undo:
                 value['released'] = sorted({*released} - {name})
                 answers.pop(name, None)
@@ -81,7 +96,7 @@ def about(value, what, name, finance):
                 answers[name] = sorted({*answers.get(name, ()), *(p['page'] for p in value['pages'] if stands(p))})  # these, and no later one
             if entry:  # it answers for the payments that it is held for now, and for no later one
                 let_go[name] = sorted({*let_go.get(name, ()), *held.pop(name)['for']})
-        return {**of(name, rec), 'unexplained': unexplained(value) + why, **({'held_for_pages': entry['for']} if entry else {}), 'read': said}, let
+        return {**of(name, rec), 'unexplained': unexplained(value) + why, **({'held_for_pages': entry['for']} if entry else {}), **({'numbers': look['facts']} if look and not undo else {}), 'read': said}, let
     rows = [p for p in value['pages'] if name in (p['payment'], p['page']) and p['lost']]
     if not rows:
         raise Refused(advice.NOT_BY_A_WORD if any(name in (p['payment'], p['page']) for p in value['pages']) else advice.NO_SUCH_PAYMENT)
@@ -100,6 +115,7 @@ def about(value, what, name, finance):
 
     def do():
         its = {p['page'] for p in rows}
+        value['look_again'] = sorted({*value.get('look_again', ())} - its if undo else {*value.get('look_again', ()), *its})
         for p in rows:
             p['settled'] = None if undo else {'at': int(time.time())}
         for table in (held, let_go) if undo else ():  # as if it had not been said: the next word is a new question
@@ -158,7 +174,13 @@ def works(c, asked):
         value = after_recovery.report(c.root)
         if value.get('one_copy'):
             raise Refused(advice.ONE_COPY)
-        facts, do = about(value, what, name, kept(observation(c, 'finance', 'finance-log', after_recovery.newer(c))))
+        try:
+            finance = kept(observation(c, 'finance', 'finance-log', after_recovery.newer(c)))
+        except (Refused, OSError):
+            if what != 'settled-undo':
+                raise
+            finance = kept(b'')  # to take the word back only shuts the door, and that works also when its log cannot be read
+        facts, do = about(value, what, name, finance)
         if facts is None:
             if what.endswith('undo') and not shown:
                 raise Refused(advice.NOTHING_TO_TAKE_BACK)
@@ -171,8 +193,9 @@ def works(c, asked):
             if shown == sha:
                 do()
                 value.pop('made_anew', None)  # he has begun to say it again
-                if what == 'settled':
-                    value['look_again'] = sorted({*value.get('look_again', ()), *(p['page'] for p in value['pages'] if name in (p['payment'], p['page']))})
+                value.pop('read_to', None)
+                if not value.get('look_again'):
+                    value.pop('look_again', None)
                 try:
                     keep_report(c.root, value)
                 except OSError:
@@ -192,7 +215,8 @@ def works(c, asked):
                     new = came_between(c)
                     if new:
                         said = {**said, 'held_too': new, 'next': advice.HELD_TOO}
-                except (Refused, OSError):
+                except (Refused, OSError) as exc:
+                    c.look_why = after_recovery.reason(exc)
                     said = {**said, 'state': 'IN_FORCE', 'next': advice.IN_FORCE}
     except Refused as exc:
         said = {'state': 'REFUSED', 'why': str(exc)[:200]}
@@ -202,25 +226,44 @@ def works(c, asked):
 
 
 def came_between(c):
-    """A person has settled a payment, and the door has the list. Between the reading that he was shown and that list somebody may have ordered: Finance is read once more, and what is there now is held too, by its name. What is ordered after
-    that is free. Asked until it has been done, by the word itself or by the look (round 16, item 8). -> what is new."""
+    """A person has settled a payment. Between the reading that he was shown and now somebody may have ordered: Finance is read once more, what is there now is held too, by its name and for each payment by itself, and only then the door
+    gets the list that opens it. It carries how far the log was read, and Finance refuses it if an invoice was made since: then it is read again. What is ordered after that is free. Until it has been done the door is shut for all,
+    and it is done by the word itself or by the look (round 17, items 1 and 2). -> what is new."""
     import after_recovery
     from recovery_controller import keep_report, observation
-    value = after_recovery.report(c.root)
-    rows = [p for p in value['pages'] if p['page'] in value.get('look_again', ()) and p.get('settled')]
-    if not value.get('look_again') or value.get('one_copy'):
-        return []
-    held, new = value.setdefault('stay_held', {}), []
-    if rows:
-        finance = kept(observation(c, 'finance', 'finance-log', after_recovery.newer(c)))
-        new = [i for i in stays(rows, finance, value.get('backup_lines')) if i['invoice'] not in held and i['invoice'] not in value.get('let_go', {})]
-        for i in new:
-            held[i['invoice']] = entry_of(i['invoice'], finance['invoices'][i['invoice']], {p['page'] for p in rows})
-    del value['look_again']
-    keep_report(c.root, value)
-    if new:
-        after_recovery.names_stand(c)
-    return new
+    new = {}
+    for _ in range(5):
+        value = after_recovery.report(c.root)
+        if not value.get('look_again') or value.get('one_copy'):
+            break
+        raw, held, payments = observation(c, 'finance', 'finance-log', after_recovery.newer(c)), value.setdefault('stay_held', {}), {}
+        finance = kept(raw)
+        for p in value['pages']:
+            if p['page'] in value['look_again'] and p.get('settled'):
+                payments.setdefault(p['payment'] or p['page'], []).append(p)
+        for rows in payments.values():
+            its = {p['page'] for p in rows}
+            for i in stays(rows, finance, value.get('backup_lines')):
+                n, before = i['invoice'], set(held.get(i['invoice'], {}).get('for', ()))
+                if its - before:
+                    new[n] = i
+                held[n] = {**entry_of(n, finance['invoices'][n], before | its), 'pages': i['pages']}
+        value['read_to'] = end_of(raw)
+        keep_report(c.root, value)
+        try:
+            after_recovery.names_stand(c, opens=True)
+        except Refused as exc:
+            if str(exc) == advice.ORDERED_SINCE:
+                continue
+            raise
+        for k in ('look_again', 'read_to'):
+            del value[k]
+        keep_report(c.root, value)
+        c.look_why = None
+        break
+    else:
+        raise Refused(advice.ORDERED_SINCE)
+    return list(new.values())
 
 
 # ---- whoever asked for a page and was told that we contact him

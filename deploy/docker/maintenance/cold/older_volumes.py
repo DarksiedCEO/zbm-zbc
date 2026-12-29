@@ -9,7 +9,7 @@ from condition import ends
 from leftover import there
 from owner_wire import MEMBERS,Refused,again
 SILENT=log_reconcile.UNREAD_NOW
-UNREADABLE='what was seen on the volumes cannot be read; recover from the backup'
+UNREADABLE='what was seen on the volumes cannot be read'
 def ask(c,m,key,**question):
  """No answer, or one that says nothing: None. It is never taken for a good one."""
  try:return again(lambda:c.clients[m].call('/status',{'member':m,'boot':'discover',**question}),5).get(key)

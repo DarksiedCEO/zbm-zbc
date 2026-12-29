@@ -9,7 +9,7 @@ from pathlib import Path
 from owner_wire import Refused,canonical,decode
 from metadata_retirement import read,save
 from given_up import complete
-from leftover import aside
+from leftover import aside,there
 from b2_catalog import CATBASE as CATALOGS
 NAME='last-good.json';THREE='last-good-three.json';MOST=3
 KEYS={'schema','set_id','repository','snapshot','catalog_sha256','members_sha256','seals_sha256'}
@@ -28,7 +28,7 @@ def intact(x):return type(x)is dict and set(x)=={'check','cutoff_utc','locator'}
 def three(root):
  """The newest first. What cannot be read is put aside: the next good backup begins it anew, and five others have it."""
  path=Path(root)/THREE
- if not path.exists():return []
+ if not there(path):return [] # only a clear no: a disk that gives an error raises, or the next writing would begin the list anew
  try:
   v=decode(read(path))
   if type(v)is not list or len(v)>MOST or not all(map(intact,v)):raise Refused('locator file')

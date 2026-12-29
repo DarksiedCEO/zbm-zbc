@@ -49,11 +49,11 @@ class Company:
         self.event(f'fin-log-{self.epoch}-{seq}-{self.previous[:40]}', 'local_log_appended', 'fin-log', {'epoch': self.epoch, 'seq': seq, 'line_sha256': self.previous, 'kind': kind})
         self.lines.append(raw)
 
-    def book(self, key, cents, other='1100', memo=None, entity='zbm', reverses=None):
+    def book(self, key, cents, other='1100', memo=None, entity='zbm', reverses=None, mine='1060'):
         """Moves ``cents`` on Stripe's balance."""
         self.n += 1
         money = f'{abs(cents) // 100}.{abs(cents) % 100:02d}'
-        sides = [('1060', None), (other, 'client:x' if other == '1100' else None)]
+        sides = [(mine, None), (other, 'client:x' if other == '1100' else None)]
         lines = [{'account': a, 'subledger': s, 'debit': money if (cents > 0) == (n == 0) else '0.00', 'credit': '0.00' if (cents > 0) == (n == 0) else money} for n, (a, s) in enumerate(sides)]
         e = {'entry_id': f'je-{self.n}', 'entity': entity, 'lines': lines, 'memo_code': memo or key.split('|')[0], 'source': {'kind': 'receipt', 'id': key, 'on': '2026-10-02'},
              'idempotency_key': key, 'reverses_entry_id': reverses, 'approval_ref': None, 'prev_entry_sha256': self.heads.get(entity), 'ledger_event_id': f'le-{self.n}'}
@@ -66,6 +66,8 @@ class Company:
         return e['entry_id']
 
     def put(self, coll, key, **rec):
+        if coll == 'invoices' and key.startswith('fin-inv-') or coll == 'receipts' and (rec.get('stripe') or str(rec.get('invoice_id')).startswith('fin-inv-')):
+            rec = {'total' if coll == 'invoices' else 'amount': '1500.00', **rec}  # Finance has none without
         self.write('put', [['put', {'coll': coll, 'id': key, 'rec': rec}]])
 
     # ---- what happens at Stripe, and in the books if Finance heard of it
@@ -204,6 +206,40 @@ class ManyPayments(Any):
         x.disputes['du_c2']['balance_transactions'].append(x.txn(30000, -1500, 'du_c2', 'adjustment'))
         x.disputes['du_c2']['status'] = 'won'
         self.assertEqual([m['cents'] for m in x.report()['missing']], [30000, 1500])
+
+    def test_a_dispute_that_was_lost_for_good_and_then_won(self):
+        """Finance takes no event of it any more. It is booked by hand where Finance has booked the loss: the client's account, or the losses. On 2070 it takes only the reversal of an entry, so there the loss is taken back first (round 17, items 10, 11 and 23)."""
+        for took, side in (('1100', 'credit 1100'), ('5030', 'credit 5030'), ('2070', 'credit 1300'), (None, 'credit 1100')):
+            for final, status in ((True, 'lost'), (False, 'lost'), (True, 'won')):
+                x = Company(1)
+                x.dispute('c0', 30000)
+                x.disputes['du_c0'].update(status='won')
+                if took:
+                    x.book('F7l|du_c0', -30000, took, mine='1300')
+                loss = f'je-{x.n}'
+                x.put('receipts', 'rct_c0', invoice_id=None if took in (None, '2070') else 'inv_c0', stripe={'payment_intent': 'pi_c0'})
+                x.put('stripe_disputes', 'du_c0', status=status, finalized=final)
+                final = final and status == 'lost'
+                x.disputes['du_c0']['balance_transactions'].append(x.txns[x.txn(30000, -1500, 'du_c0', 'adjustment')])
+                money, fee = x.report()['missing']
+                self.assertEqual([m['do'].startswith(r.LOST_FOR_GOOD) for m in (money, fee)], [final] * 2)
+                if final:
+                    if took == '2070':  # Finance would take the same reversal a second time: whoever has made it is not told to make it again; if that was turned round too, he is
+                        for wants in (False, True):
+                            x.book(f'corr|{wants}', 30000 if not wants else -30000, '2070', memo='correction', mine='1300', reverses=loss if not wants else f'je-{x.n}')
+                            self.assertEqual([m['do'].count('by an exact reversal') for m in x.report()['missing']], [wants, 0])
+                    self.assertEqual((side in money['do'], 'credit 5030' in fee['do'], r.THE_LOSS_BACK % (loss, '300.00') in money['do'], r.BOTH_STAY % '300.00' in money['do'], '2070' in fee['do']), (True, True, took == '2070', took is None, False), took)
+
+    def test_only_a_part_of_what_was_lost_comes_back(self):
+        """Then the reversal of the loss would be too much."""
+        x = Company(1)
+        x.dispute('c0', 30000)
+        x.disputes['du_c0'].update(status='won')
+        x.book('F7l|du_c0', -30000, '2070', mine='1300')
+        x.put('stripe_disputes', 'du_c0', status='lost', finalized=True)
+        x.disputes['du_c0']['balance_transactions'].append(x.txns[x.txn(10000, 0, 'du_c0', 'adjustment')])
+        money, = x.report()['missing']
+        self.assertEqual(('reversal: POST' in money['do'], 'credit 1100' in money['do'], money['do'].endswith(r.BOTH_STAY % '100.00')), (False, True, True))
 
     def test_a_dispute_whose_state_moved_without_money_is_missing_too(self):
         x = Company(1)
@@ -1223,31 +1259,35 @@ class EveryCondition(Any):
             books, stripe = x.books(), x.stripe()
             got = r.compare(books, stripe, 'acct_x', False, x.at, r.SHOW, named, works)
             for p in got['pages']:
-                self.assertEqual((p['invoice'], p['client'], p['page']), (one, 'acme' if invoice else None, 'cs_1'))
-                self.assertIn('nobody is asked for this money again', p['do'])
+                self.assertEqual((p['invoice'], p['client'], p['page']), (one, 'acme' if invoice else None, None if p['why'] in (r.LOOK, r.WAITS_ON) else 'cs_1'))
+                self.assertIn('Nobody is asked to pay it' if p['page'] is None else 'nobody is asked for this money again', p['do'])
                 self.assertEqual((p['lost'], 'no payment page is made for any invoice' in p['do']), (invoice is None, invoice is None))
                 self.assertEqual('with its old request_id' in p['do'], invoice is None and bool(charge or intent) and not no_payment and (charge == 'pending' or intent not in (None, 'succeeded')) and not booked)
             return [p['why'] for p in got['pages']]
         for state in ('issued', 'draft'):
             self.assertEqual(held(state), ['PAID_PAGE_UNKNOWN'])
             self.assertEqual(held(state, charge='pending'), ['PAID_PAGE_UNKNOWN'])
-            self.assertEqual(held(state, booked='unapplied'), ['PAID_AND_UNAPPLIED'])
-            self.assertEqual(held(state, booked='unapplied', known=True), ['PAID_AND_UNAPPLIED'])
-            self.assertEqual(held(state, known=True, by_hand=True), ['PAID_BY_HAND'])
+            issued = state == 'issued'  # a draft with money is no state that this program knows a way out of
+            self.assertEqual(held(state, booked='unapplied'), ['PAID_AND_UNAPPLIED' if issued else r.LOOK])
+            self.assertEqual(held(state, booked='unapplied', known=True), ['PAID_AND_UNAPPLIED' if issued else r.LOOK])
+            self.assertEqual(held(state, known=True, by_hand=True), ['PAID_BY_HAND' if issued else r.LOOK])
             self.assertEqual(held(state, page='open', charge=None), ['OPEN_PAGE_UNKNOWN'])
         self.assertEqual(held(None), ['PAID_INVOICE_UNKNOWN'])
         self.assertEqual(held(None, page='open', charge=None), ['OPEN_PAGE_UNKNOWN'])
         self.assertEqual(held(back=100), ['PAID_PAGE_UNKNOWN'])  # only in part
         # nothing is held
         for state in ('paid',):
-            for more in ({}, {'booked': 'unapplied'}, {'known': True, 'by_hand': True}, {'page': 'open', 'charge': None}):
+            for more in ({}, {'page': 'open', 'charge': None}):
                 self.assertEqual(held(state, **more), [], (state, more))
-        for more in ({'known': True}, {'known': True, 'charge': 'pending'}, {'known': True, 'page': 'open', 'charge': None}, {'page': 'expired', 'charge': None}, {'charge': 'failed'}, {'back': 150000}, {'booked': 'unapplied', 'back': 150000}, {'booked': 'charged_back', 'dispute': 'lost'}, {'booked': 'returned', 'charge': 'failed'}, {'booked': 'refunded', 'back': 150000}, {'booked': 'partially_refunded', 'back': 50000, 'dispute': 'lost'}):
+            for more in ({'booked': 'unapplied'}, {'known': True, 'by_hand': True}):  # Finance shows it paid, and no receipt of its own says by what
+                self.assertEqual(held(state, **more), [r.LOOK], (state, more))
+        for more in ({'known': True}, {'known': True, 'charge': 'pending'}, {'known': True, 'page': 'open', 'charge': None}, {'page': 'expired', 'charge': None}, {'charge': 'failed'}, {'back': 150000}, {'booked': 'unapplied', 'back': 150000}, {'booked': 'charged_back', 'dispute': 'lost'}, {'booked': 'returned', 'charge': 'failed'}, {'booked': 'refunded', 'back': 150000}):
             self.assertEqual(held(**more), [], more)
+        self.assertEqual(held(booked='partially_refunded', back=50000, dispute='lost'), [r.LOOK])  # he has got back more than he paid
         # Finance has opened it again, and the money is with us all the same: the refund failed, the dispute was won (round 16, item 12)
         for booked in ('refunded', 'partially_refunded', 'charged_back', 'returned', 'matched'):
             for more in ({}, {'back': 150000, 'refund': 'failed'}, {'back': 150000, 'refund': 'pending'}, {'back': 50000}, {'dispute': 'won'}, {'dispute': 'needs_response'}, {'charge': 'pending'}):
-                self.assertEqual((held(booked=booked, known=True, **more), held('paid', booked=booked, known=True, **more)), (['PAID_AND_OPEN_AGAIN' if booked == 'refunded' else 'PAID_AND_SHOWN_OPEN'], []), (booked, more))
+                self.assertEqual((held(booked=booked, known=True, **more), held('paid', booked=booked, known=True, **more)), ([r.LOOK if booked == 'refunded' and not more else 'PAID_AND_OPEN_AGAIN' if booked == 'refunded' else 'PAID_AND_SHOWN_OPEN'], [] if more else [r.LOOK]), (booked, more))
         # whether money can still come is the state of the payment, whatever the page says (item 25)
         for state in ('processing', 'requires_action', 'requires_capture', 'requires_confirmation', 'something_new'):
             self.assertEqual([held(charge=None, intent=state, page=p) for p in ('complete', 'expired', 'open')], [['PAID_PAGE_UNKNOWN']] * 3, state)
@@ -1258,7 +1298,7 @@ class EveryCondition(Any):
         # all of it is back with him, by a refund, by a dispute that we have lost, or by both (item 26)
         self.assertEqual([held(dispute=state) for state in ('needs_response', 'under_review', 'won', 'lost')], [['PAID_PAGE_UNKNOWN']] * 3 + [[]])
         self.assertEqual(held(back=150000, refund='pending'), ['PAID_PAGE_UNKNOWN'])  # not back yet
-        self.assertEqual([held(back=n, dispute='lost') for n in (0, 50000)], [[], []])
+        self.assertEqual([held(back=n, dispute='lost') for n in (0, 50000)], [[], [r.LOOK]])
         # a page that was made while the log was read is no news; one that is named already is
         name = {'invoice': one, 'client': 'acme', 'lost': False, 'settled': None, 'cents': 150000, 'page': 'cs_1', 'payment': 'pi_p', 'why': 'PAID_PAGE_UNKNOWN', 'do': 'nobody is asked for this money again'}
         self.assertEqual([held(works=w, age=a, named=n) for w, a, n in ((True, 5, ()), (False, 5, ()), (True, 5, [name]), (True, r.READING, ()))], [[], ['PAID_PAGE_UNKNOWN'], ['PAID_PAGE_UNKNOWN'], ['PAID_PAGE_UNKNOWN']])
@@ -1361,7 +1401,7 @@ class EveryCondition(Any):
         self.assertEqual((row['why'], row['lost'], row['client'], row['cents'], row['made'], row['payment'], row['page'], row['settled']), ('PAID_INVOICE_UNKNOWN', True, None, 150000, r.time.strftime('%Y-%m-%d %H:%M UTC', r.time.gmtime(START)), 'pi_p', 'cs_1', None))
         for text in ('no payment page is made for any invoice', 'recovery settled pi_p', 'the number of this invoice is never used again'):
             self.assertIn(text, row['do'])
-        shut = {'no_void': [one], 'buys': [], 'names': [one], 'all': True, 'free': [], 'numbers': [one]}
+        shut = {'no_void': [one], 'buys': [], 'names': [one], 'all': True, 'free': [], 'numbers': [one], 'turn': 0}
         self.assertEqual(r.door(got), shut)
         self.assertEqual(r.door({**got, 'released': [other]}), {**shut, 'free': [other]})
         self.assertEqual(r.door({**got, 'released': [other, one]}), {**shut, 'free': [other]})
@@ -1406,24 +1446,27 @@ class EveryCondition(Any):
         del x.sessions['cs_1']
         x.put('invoices', one, status='issued', client_id='acme')
         self.assertEqual(again(x, got)['pages'], [])
-        # the invoice is paid with other money: it is held no more, but this money stays named until Finance's break is closed, or it is back with him
+        # the invoice is paid by bank: it is held no more, but this money stays named until it is back with him and Finance's break is closed. A break that was closed while the money is here ends nothing: the sum does
         for ends in (None, 'resolved', 'explained', 'given back', 'half', 'applied', 'under way', 'opened again'):  # opened again: Finance's own payment, given back, and the refund has failed (round 16, item 14)
             x = begin()
             x.sessions['cs_1']['created'] = x.at + 10
             x.put('invoices', one, status='paid', client_id='acme')
+            x.put('receipts', 'rct_b', status='matched', invoice_id=one)
             if ends == 'under way':
                 x.intents['pi_p'] = 'processing'
             else:
+                x.book('F13u|pi_p', 150000)
+                x.book('F13f|pi_p', -500, '5020')
                 x.put('receipts', 'rct_p', status={'applied': 'matched', 'opened again': 'refunded'}.get(ends, 'unapplied'), invoice_id={'applied': other, 'opened again': one}.get(ends), stripe={'payment_intent': 'pi_p'})
                 x.put('breaks', 'brk_1', leg='unapplied_cash', status=ends if ends in ('resolved', 'explained') else 'open', receipt_id='rct_p')
             if ends in ('given back', 'half'):
                 x.refund('p', 150000 if ends == 'given back' else 50000, book=False)
-            got, wants = x.report(r.SHOW), {'resolved': None, 'applied': None, 'given back': 0, 'half': 100000}.get(ends, 150000)
-            self.assertEqual((got['pages'], [(m['invoice'], m['client'], m['left'], m['payment'], m['break']) for m in got['surplus']]), ([], [] if wants is None else [(one, 'acme', wants, 'pi_p', None if ends == 'under way' else 'brk_1')]), ends)
+            got, wants = x.report(r.SHOW), {'resolved': None, 'applied': None, 'given back': None, 'half': 100000, 'opened again': None}.get(ends, 150000)
+            self.assertEqual(([p['why'] for p in got['pages']], [(m['invoice'], m['client'], m['left'], m['payment'], m['break']) for m in got['surplus']]), ([r.LOOK] if ends in ('resolved', 'opened again') else [], [] if wants is None else [(one, 'acme', wants, 'pi_p', None if ends == 'under way' else 'brk_1')]), ends)
             if wants:
-                self.assertIn('still under way' if ends == 'under way' else 'give him back %d.00 usd of pi_p' % (wants // 100), got['surplus'][0]['do'].lower())
+                self.assertIn({'under way': 'still under way', 'half': 'not in the books yet'}.get(ends, 'give him back 1500.00 usd of pi_p'), got['surplus'][0]['do'].lower())
         # money that Finance has booked to another invoice holds nothing here (item 18); money of a bank line pays this one, whatever Finance shows (item 16); the bank decides before anybody gives back (item 17)
-        for receipt, bank, dispute, wants in ((other, None, None, None), (one, None, None, 'once more in the Stripe Dashboard'), (one, None, 'needs_response', 'The bank decides'), (one, 'matched', 'lost', 'nothing is to be given back'), (one, 'returned', 'lost', None)):
+        for receipt, bank, dispute, wants in ((other, None, None, None), (one, None, None, 'once more in the Stripe Dashboard'), (one, None, 'needs_response', 'The bank decides'), (one, 'matched', 'lost', 'first do what its line under missing says'), (one, 'returned', 'lost', None)):
             x = begin()
             x.put('invoices', one, status='issued', client_id='acme')
             x.put('invoices', other, status='issued', client_id='acme')
@@ -1436,16 +1479,22 @@ class EveryCondition(Any):
             self.assertEqual(len(got['pages']), 1 if wants else 0, (receipt, bank, dispute))
             for p in got['pages']:
                 self.assertIn(wants, p['do'])
-                self.assertEqual((r.door(got)['names'], r.door(got)['all'], 'held' in r.is_open(got)), ([one], False, p['why'] != 'PAID_AND_SHOWN_OPEN'))
-        # Andre has closed the break of a second payment, and then its refund fails: named again. What moved before that was known to him (item 18)
-        for closed, wants in ((-50, [150000]), (50, [])):
+                self.assertEqual((r.door(got)['names'], r.door(got)['all'], 'held' in r.is_open(got)), ([one], False, p['why'] != 'PAID_AND_SHOWN_OPEN' or p['state'] != 'shown'))
+        # Andre has closed the break of a second payment, and its refund has failed, after that or before: the money is here either way, and that is what is said (round 17, item 9)
+        for closed in (-50, 50):
             x = begin()
             x.put('invoices', one, status='paid', client_id='acme')
             x.put('receipts', 'rct_p', status='unapplied', invoice_id=None, stripe={'payment_intent': 'pi_p'})
-            x.refunds[x.refund('p', 150000, book=False)]['status'] = 'failed'
-            t = x.txns[x.txn(150000, 0, 'ch_p', 'refund_failure')]
+            f = x.refunds[x.refund('p', 150000)]
+            t = x.txns[x.txn(150000, 0, f['id'], 'refund_failure')]
+            f.update(status='failed', failure_balance_transaction=t['id'])
+            x.book('F7r|' + t['id'], 150000)
             x.put('breaks', 'brk_1', leg='unapplied_cash', status='resolved', receipt_id='rct_p', resolution={'at': r.datetime.fromtimestamp(t['created'] + closed).astimezone().isoformat()})
-            self.assertEqual([m['left'] for m in x.report(r.SHOW)['surplus']], wants, closed)
+            x.put('receipts', 'rct_b', status='matched', invoice_id=one)
+            x.book('F13u|pi_p', 150000)
+            x.book('F13f|pi_p', -500, '5020')
+            got = x.report(r.SHOW)
+            self.assertEqual((got['surplus'], [(p['why'], p['facts']['stripe'], p['facts']['bank']) for p in got['pages']]), ([], [(r.LOOK, 150000, 150000)]), closed)
         # a report of which only one copy was read holds everything, also if no lost payment stands in it: it may be from before that was known (item 19)
         self.assertEqual([r.door({'pages': [], **more})['all'] for more in ({}, {'one_copy': True})], [False, True])
         # who has paid twice is held by his name before anybody gives back; and each of these is open work (items 22, 19)
@@ -1456,13 +1505,15 @@ class EveryCondition(Any):
         pages = NS(sessions={'cs_1': {'status': 'expired'}, 'cs_2': {'status': 'open'}}, payment_intents={}, charges={}, refunds={}, disputes={})
         books = NS(kept={'invoices': {other: {'status': 'issued', 'client_id': 'acme', 'total': '1.00'}}})
         self.assertEqual([r.stay_held(books, pages, [], {'stay_held': {other: {'for': which, 'rests': False}}})['stay_held'][other]['rests'] for which in (['cs_1'], ['cs_1', 'cs_2'])], [True, False])
-        # of two that Finance has booked to one invoice, the first is the one too many (item 18)
-        for rows, wants in ((('rct_p', 'rct_b'), ['pi_p']), (('rct_b', 'rct_p'), []), (('rct_p',), [])):
+        # of two that Finance has booked to one invoice nobody knows which is the one too many: the numbers are said
+        for rows, wants in ((('rct_p', 'rct_b'), [r.LOOK]), (('rct_b', 'rct_p'), [r.LOOK]), (('rct_p',), [])):
             x = begin()
             x.put('invoices', one, status='paid', client_id='acme')
             for name in rows:
                 x.put('receipts', name, status='matched', invoice_id=one, **({'stripe': {'payment_intent': 'pi_p'}} if name == 'rct_p' else {}))
-            self.assertEqual([m['payment'] for m in x.report(r.SHOW)['surplus']], wants, rows)
+            x.book('F13|pi_p', 150000)
+            x.book('F13f|pi_p', -500, '5020')
+            self.assertEqual([p['why'] for p in x.report(r.SHOW)['pages']], wants, rows)
         # Finance's own payment of a void invoice, whose refund has failed: it holds nothing, and it belongs to the client; a refund that stands is named no more (round 16, items 12 and 14)
         for given_back in (False, True):
             x = begin()
@@ -1472,6 +1523,9 @@ class EveryCondition(Any):
                 x.refund('p', 150000, book=False)
             got = x.report(r.SHOW)
             self.assertEqual((got['pages'], r.door(got)['all'], [(m['left'], 'belongs to the client' in m['do']) for m in got['surplus']]), ([], False, [] if given_back else [(150000, True)]))
+            if not given_back:  # and as long as it is not decided nothing is given back
+                x.dispute('p', 150000, book=False)
+                self.assertEqual([m['do'] for m in x.report(r.SHOW)['surplus']], [r.THE_BANK_DECIDES])
         # the money is back
         x = begin()
         got = x.report()

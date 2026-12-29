@@ -7,7 +7,7 @@ The stores are the originals, checked in full before anything opens; the last go
 import hashlib,re,shutil,time
 from pathlib import Path
 from owner_wire import Refused,MEMBERS,canonical,decode,lost,again,NoAnswer
-from leftover import aside
+from leftover import aside,there
 from metadata_retirement import read,save,sync
 PHASES=('OPEN','PUBLISHING','CLOSING','ALL_STOPPED_LOCKED','SEALING','ALL_SEALED','OPEN_SEALED','UPLOADING','REMOTE_VERIFIED','CLEANING','COMPLETE','RETIRING','RETIRED','FAILED','RECOVERY_REQUIRED','RECOVERY_READY_TO_PUBLISH')
 KEYS={'schema','run','phase','boots','receipts','barrier','seals','last_success','number','schedule'}
@@ -46,7 +46,7 @@ def command(d):return 'repair end-backup '+d['run']
 def records(root):
  path=Path(root)/NAME
  try:
-  v=decode(read(path)) if path.exists() else []
+  v=decode(read(path)) if there(path) else [] # a disk that gives an error raises
   if type(v)is list and all(type(r)is dict and {'run','in_doubt'}<=set(r) for r in v):return v
  except (Refused,ValueError):pass
  aside(path,Path(root));return [] # evidence, no authority: kept beside

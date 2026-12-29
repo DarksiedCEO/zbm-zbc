@@ -23,9 +23,11 @@ import last_good
 import packaged_restore
 import recovery_operator
 import recovery_service
+import schedule_state
 import owner
 import owner_wire
 import self_open
+import supervisor_log
 import telling
 import test_every_shut_state as walk
 import under_way
@@ -509,6 +511,18 @@ class TheReport(Sitting):
                 self.assertEqual((len(self.taken(*words)), len(self.taken("A PART WAS NOT UNDERSTOOD", "first: " + name, "deploy the observer and the coordinator again"))), (1, 1), [m.text for m in self.mails])
                 self.assertEqual(len(self.taken("A LOOK FAILS")), 1 if well in list(wrong.get("notices", ())) else 0)
                 self.assertEqual(self.standing()["way"], None)
+
+    def test_a_log_or_a_memory_that_cannot_be_read(self):
+        """Round 17, items 4 and 7. The harmless step comes first, for the disk may only not have answered for a moment; and the same mail says the way that ends if it did not help."""
+        for word, command, words in ((schedule_state.NOT_COMPARED, "deploy legal again, then " + advice.REOPEN, ("what to do: deploy legal again, then repair reopen", advice.IF_AGAIN)),
+                                     ("WHAT_WAS_SEEN_ON_THE_VOLUMES_CANNOT_BE_READ", advice.MEMORY_GONE, ("what to do: first deploy the coordinator again, then repair reopen", "If it says the same after that: " + advice.MEMORY_GONE, advice.IF_NEITHER))):
+            self.assertIn(word, supervisor_log.WORDS)
+            self.begin(due_in=5 * DAY)
+            call = self.w.c.observer.call
+            start = call("/submit", {"action": "state-begin"})["start"]
+            self.assertEqual(call("/submit", {**FINE, "kind": "shut", "word": word, "member": "legal", "command": command, "open": False, "start": start, "count": 1}), {"heard": True})
+            self.tick()
+            self.assertEqual(len(self.taken("LOCKED", *words)), 1, [m.text for m in self.mails])
 
     def test_a_coordinator_of_another_version(self):
         """R37-REV-3: it reports, so NOT_HEARD never comes; after 15 minutes the mail says what cannot be judged. One from before the limits: its backup is no hanging one."""

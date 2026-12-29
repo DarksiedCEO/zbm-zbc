@@ -3756,6 +3756,8 @@ TROUBLES = {
     'CLIENTS_WERE_TOLD_THAT_WE_CONTACT_THEM': ('CONTACT THESE CLIENTS', 'this belongs to a recovery, not to a sitting. Contact the coordinator of this project'),
     'PAGES_CAN_STILL_BE_PAID': ('PAGES ARE OPEN', 'this belongs to a recovery, not to a sitting. Contact the coordinator of this project'),
     'INVOICES_MAY_BE_FOR_THE_SAME_WORK': ('THE SAME WORK', 'this belongs to a recovery, not to a sitting. Contact the coordinator of this project'),
+    'INVOICES_WHOSE_MONEY_DOES_NOT_ADD_UP': ('LOOK AT THESE INVOICES', 'this belongs to a recovery, not to a sitting. Contact the coordinator of this project'),
+    'THE_SECOND_LOOK_IS_WAITED_FOR': ('NO PAYMENT PAGES', 'this belongs to a recovery, not to a sitting. Contact the coordinator of this project'),
     'MONEY_BELONGS_TO_NO_INVOICE': ('PAID TWICE', 'this belongs to a recovery, not to a sitting. Contact the coordinator of this project'),
     'A_PAYMENT_IS_SETTLED_BY_A_PERSON': ('SETTLED BY YOUR WORD', 'this belongs to a recovery, not to a sitting. Contact the coordinator of this project'),
     'ONE_COPY_OF_THE_REPORT_COULD_NOT_BE_READ': ('A COPY IS BAD', 'this belongs to a recovery, not to a sitting. Contact the coordinator of this project'),

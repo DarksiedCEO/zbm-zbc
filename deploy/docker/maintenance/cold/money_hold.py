@@ -68,12 +68,12 @@ def waits(control):
         return True
 
 
-NOTHING = {'no_void': [], 'buys': [], 'names': [], 'all': False, 'free': [], 'numbers': []}
+NOTHING = {'no_void': [], 'buys': [], 'names': [], 'all': False, 'free': [], 'numbers': [], 'turn': 0}
 
 
 def fits(v):
     """The list as recovery_books.door makes it."""
-    return type(v) is dict and set(v) == set(NOTHING) and type(v['all']) is bool and all(type(v[k]) is list and all(type(n) is str for n in v[k]) for k in set(NOTHING) - {'all'})
+    return type(v) is dict and set(v) == set(NOTHING) and type(v['all']) is bool and type(v['turn']) is int and all(type(v[k]) is list and all(type(n) is str for n in v[k]) for k in set(NOTHING) - {'all', 'turn'})
 
 
 def name(control, listed):
@@ -94,22 +94,34 @@ def says(control):
     """For the status of the owner: which list stands here, and who has asked in vain."""
     listed, people = named(control), asked(control)
     who = UNREAD if people is None else digest(sorted(people)) if people else None
-    return None if listed is None else {'sha256': digest(listed), 'count': len(listed['names']), 'all': listed['all'], 'asked': who}
+    return None if listed is None else {'sha256': digest(listed), 'count': len(listed['names']), 'all': listed['all'], 'turn': listed['turn'], 'asked': who}
 
 
-def asked(control):
+def asked(control, strict=False):
     """{invoice: [first time, last time]} of those who were told that we contact them. None: there is a list, and nobody can read it."""
     try:
         path = Path(control) / ASKED
         v = json.loads(read(path)) if there(path) else {}
         return v if type(v) is dict and all(type(x) is list and len(x) == 2 and all(type(t) is int for t in x) for x in v.values()) else None
-    except (OSError, ValueError, RuntimeError):
+    except OSError:
+        if strict:
+            raise
+        return None
+    except (ValueError, RuntimeError):
         return None
 
 
 def asked_now(control):
-    """For the next writing: one that nobody can read is kept beside, and it has been told by then (UNREAD in the status)."""
-    people = asked(control)
+    """For the next writing. One that was read and says nothing that fits is kept beside, and it has been told by then (UNREAD in the status). One that could not be read is read again for a moment, and then nothing is written: the names in it are worth
+    more than the next one."""
+    for last in (False, False, True):
+        try:
+            people = asked(control, strict=True)
+            break
+        except OSError:
+            if last:
+                raise
+            time.sleep(.2)
     if people is None:
         aside(Path(control) / ASKED, Path(control))
     return people or {}

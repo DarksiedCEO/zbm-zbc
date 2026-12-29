@@ -12,10 +12,10 @@ import socket
 import threading
 
 import money_hold
-from advice import CHECK_AGAIN
+from advice import CHECK_AGAIN, ORDERED_SINCE
 from metadata_retirement import read
 from owner_wire import NoAnswer, Refused, canonical
-from recovery_books import still
+from recovery_books import ordered_since, still
 
 CAP = 4 * 1048576
 ABSENT = 'the application does not know it'
@@ -174,7 +174,7 @@ def install(o):
     def names(body):
         """The whole list, in parts that the wire takes; it counts when the last one is here."""
         n, parts, part = body.get('part'), body.get('parts'), body.get('text')
-        if o.member != 'finance' or set(body) != {'member', 'boot', 'action', 'sender', 'number', 'sha256', 'part', 'parts', 'text'} or type(body['sender']) is not str or type(body['number']) is not int or type(n) is not int or type(parts) is not int or not 0 <= n < parts <= 400 or type(part) is not str or not part:
+        if o.member != 'finance' or set(body) - {'read_to'} != {'member', 'boot', 'action', 'sender', 'number', 'sha256', 'part', 'parts', 'text'} or type(body['sender']) is not str or type(body['number']) is not int or type(n) is not int or type(parts) is not int or not 0 <= n < parts <= 400 or type(part) is not str or not part:
             raise Refused('money hold context')
         if body['sender'] == sent.get('sender') and body['number'] < sent['number']:
             raise Refused('a later list of held invoices is here')
@@ -190,6 +190,8 @@ def install(o):
         if sorted(coming) != list(range(parts)) or hashlib.sha256(raw).hexdigest() != body['sha256'] or not money_hold.fits(whole := json.loads(raw)):
             raise Refused('the list of held invoices is not whole')
         if money_hold.named(o.root) != whole:
+            if 'read_to' in body and ordered_since(native(o, 'finance-log'), body['read_to']):  # this list opens the door, and is made of what stood in the log to there
+                raise Refused(ORDERED_SINCE)
             money_hold.name(o.root, whole)
             sent['mark'] = o.front.passed
         if not o.front.since(sent.get('mark', 0)):  # one that was let in by the list before is still with Finance: asked again until it is through
@@ -199,7 +201,10 @@ def install(o):
     def dispatch(path, body):
         action = body.get('action')
         if path not in ('/submit', '/status') or action not in ACTIONS:
-            return before(path, body)
+            said = before(path, body)
+            if type(said) is dict and said.get('held_invoices') and sent.get('mark') and not o.front.since(sent['mark']):  # written down, and a request of before the list is still with Finance
+                return {**said, 'held_invoices': {**said['held_invoices'], 'in_force': False}}
+            return said
         with lock:
             if body.get('member') != o.member or body.get('boot') != o.boot:
                 raise Refused('recovery boot identity')

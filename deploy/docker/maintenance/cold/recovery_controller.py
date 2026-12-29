@@ -79,13 +79,19 @@ def hold_names(co,ask,report):
  """Finance's door hears which invoices nobody is asked to pay (money_hold). The list is whole or it is not taken; the same list again is the same list. Each sending has a number that only rises, so an order that was on its way
  for long never takes the place of a later one; sender: this program, for another one counts anew."""
  co.sender=getattr(co,'sender',None) or secrets.token_hex(8);co.names_sent=max(int(time.time()*1000),getattr(co,'names_sent',0)+1);number=co.names_sent
- listed=door(report);sha=digest(listed);text=canonical(listed).decode();parts=[text[n:n+NAMES] for n in range(0,len(text),NAMES)]
- for n,part in enumerate(parts):said=ask(action='money-names',sender=co.sender,number=number,sha256=sha,part=n,parts=len(parts),text=part)
+ more={'read_to':report['read_to']} if report.get('read_to') else {};listed=door(report);sha=digest(listed);text=canonical(listed).decode();parts=[text[n:n+NAMES] for n in range(0,len(text),NAMES)]
+ for n,part in enumerate(parts):said=ask(action='money-names',sender=co.sender,number=number,sha256=sha,part=n,parts=len(parts),text=part,**more)
  if said!={'named':sha}:raise Refused('the list of held invoices was not taken')
  return sha
-def keep_report(root,report):
- """The whole report beside the coordinator's journal; the newest one is the one that a yes can name. It holds what a person has said (release, settled), so it is kept twice: cut off anywhere, one copy is whole."""
+def keep_report(root,report,above=0):
+ """The whole report beside the coordinator's journal; the newest one is the one that a yes can name. It holds what a person has said (release, settled), so it is kept twice: cut off anywhere, one copy is whole.
+ turn: a number that only rises, with each new list for Finance's door; also when the report is made anew, for it is not less than the time in milliseconds. above: the number that the door has, which a clock that was ahead may have made."""
  import after_recovery
+ from money_hold import NOTHING
+ try:was=door(after_recovery.report(root))
+ except Refused:was=NOTHING
+ report['turn']=was['turn']
+ if door(report)!=was or above>was['turn']:report['turn']=max(was['turn'],above,int(time.time()*1000)-1)+1
  raw=canonical(report)
  for name,v in after_recovery.copies_of_the_report(root).items():
   if v is False:aside(root/name,root)
