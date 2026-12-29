@@ -258,7 +258,7 @@ def first_question(c):
     if getattr(c, 'door_known', False):
         return None
     says = again(lambda: c.clients['finance'].call('/status', {'member': 'finance', 'boot': 'discover'})).get('held_invoices') or {}
-    if says.get('sha256') not in (None, digest(NOTHING), digest(listed(c))) and whole(c.root):
+    if whole(c.root) and says.get('sha256') not in (None, digest(NOTHING), digest(listed(c))):  # without a report there is nothing to lay beside it, and only a comparison makes one: that must not end here
         # It holds another list than the report makes: this volume may be older than the door (item 121). So the report counts as one copy: all is held until a new comparison, and a person says his words again.
         aside(c.root / REPORTS[1], c.root)
     c.door_known = True

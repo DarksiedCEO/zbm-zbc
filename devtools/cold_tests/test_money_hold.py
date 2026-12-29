@@ -765,6 +765,20 @@ class Yes(unittest.TestCase):
             self.check()
             self.assertEqual((self.door["all"], after_recovery.report(self.c.root)["pages"][0]["settled"] is None), (wants, wants))
 
+    def test_neither_copy_can_be_read_after_a_start(self):
+        """Item 125. The coordinator has just begun and has no report: a comparison is the only thing that makes one, so the question to the door must not end it. All is held after it."""
+        self.pages = [{"invoice": "fin-inv-" + "A" * 26, "why": "PAID_INVOICE_UNKNOWN", "page": "cs_A", "payment": "pi_A", "client": None, "cents": 1, "lost": True, "made": "d", "created": 1_000}]
+        self.check()
+        self.word("settled", "pi_A", self.word("settled", "pi_A")["sha256"])
+        for n in recovery_controller.REPORTS:
+            self.breaks(n)
+        self.c.door_known = False
+        with self.assertRaisesRegex(Refused, "none of its two copies"):
+            after_recovery.report(self.c.root)
+        after_recovery.compare_now(self.c)
+        got = after_recovery.report(self.c.root)
+        self.assertEqual((bool(got["pages"][0].get("settled")), self.c.door_known, self.door["all"]), (False, True, True))
+
     def test_the_door_does_not_answer_the_first_question(self):
         """Item 124. Nothing was put back; the coordinator has just begun, and Finance does not answer once. Neither a comparison nor a word changes the report, and with the answer the words of a person stand."""
         self.pages = [{"invoice": "fin-inv-" + x * 26, "why": "PAID_INVOICE_UNKNOWN", "page": "cs_" + x, "payment": "pi_" + x, "client": None, "cents": 1, "lost": True, "made": "d", "created": 1_000} for x in "AB"]
