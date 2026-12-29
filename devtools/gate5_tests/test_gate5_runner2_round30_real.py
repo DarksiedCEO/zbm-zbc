@@ -36,7 +36,7 @@ class RealPrograms(unittest.TestCase):
             raise unittest.SkipTest("the real programs did not run: " + why)
         assert why is None, why
         done = subprocess.run([*rp.as_root(), "unshare", "--net", "--mount", sys.executable, "-B", str(TESTS / "real_programs.py"), "walk", json.dumps(TODAY)], capture_output=True, text=True, timeout=1200)
-        assert done.returncode == 0, done.stderr[-3000:]
+        assert done.returncode == 0, done.stderr[-12000:]
         print(*[x for x in done.stderr.splitlines() if x.startswith("answers under load")], file=sys.stderr)
         cls.said = json.loads(done.stdout.splitlines()[-1])
         cls.seen = {(a, b): v for a, b, v in cls.said["seen"]}

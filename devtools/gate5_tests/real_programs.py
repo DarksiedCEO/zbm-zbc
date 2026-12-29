@@ -762,11 +762,23 @@ class Sitting:
                                                                        "log": max((r.volume(n) / "control").glob("child-*.log"), key=lambda f: int(f.stem[6:])).read_text()[-600:]} for n in OWNERS}}
 
 
+def says_where_it_hangs(r, after=1000):
+    """A walk takes nine to ten minutes. One that hangs (seen once, on GitHub, 2026-12-29) ends by itself before its caller gives it up, and says where it stood: every thread, and the last lines of every program."""
+    import faulthandler
+    time.sleep(after)
+    for log in sorted(r.logs.values(), key=lambda f: f.stat().st_mtime if f.exists() else 0)[-10:]:
+        print("== %s, last written %d s ago" % (log.name, time.time() - log.stat().st_mtime) if log.exists() else "== %s, not there" % log.name, *(log.read_text(errors="replace").splitlines()[-8:] if log.exists() else ()), sep="\n", file=sys.stderr)
+    print("== THE WALK HANGS: it had not ended after %d s" % after, file=sys.stderr, flush=True)
+    faulthandler.dump_traceback(all_threads=True)
+    os._exit(3)
+
+
 def walk(names):
     import tempfile
     with tempfile.TemporaryDirectory(prefix="real-programs-") as base:
         r = Railway(base)
         s = Sitting(r, names)
+        threading.Thread(target=says_where_it_hangs, args=(r,), daemon=True).start()
         try:
             for part in (s.until_the_activations, s.activations, s.control, s.restarts, s.over_the_limit, s.schedule, s.after_a_failed_backup):
                 part()
