@@ -8169,8 +8169,8 @@ MUST_RUN_FIRST = {
     'control-activation': (OWNER_ORDER, 'shut, and not fenced by their logs. The coordinator first, then the observer. A first start that opened nothing may be repeated in this step; an owner whose log says fenced true is deployed again before that'),
     'crash-notification': (('observer',), 'its alerts; a try that fails is repeated in this step'), 'schedule-activation': (('coordinator', 'observer'), 'and all five are open: if the coordinator does not answer, the trigger asks for up to ten minutes before it ends'),
     'backup-proof': (_CORE, 'a run of the schedule that is missed costs a day. At the due all five must be open: the trigger asks for ten minutes, then the day is missed and a mail says so. During the copy all five are shut, and open again by themselves. If they stay shut, or the mail says that the backup failed: ' + REOPEN + '. '
-                     'docs/runbooks/cold-backup.md has the whole way. Folders named leftovers and given-up in a control folder: delete nothing. After the good backup you keep a copy of /volume/control/last-good.json of the coordinator outside Railway: without it nobody '
-                     'finds the backup in B2, and with that volume it would be lost (how: the checklist)'), 'schedule-removal': ((), ''), 'portal': (('legal', 'coordinator'), ''),
+                     'docs/runbooks/cold-backup.md has the whole way. Folders named leftovers and given-up in a control folder: delete nothing. After the good backup you keep the line selection of the mail BACKUP DONE outside Railway, beside the password: without it nobody '
+                     'finds the backup in B2 when all volumes are lost (how: the checklist)'), 'schedule-removal': ((), ''), 'portal': (('legal', 'coordinator'), ''),
     'capacity': (tuple(sorted(freeze_plan.KIND_SERVICES['admission'])), 'checked in the export of the close. ' + THREE_AN_HOUR), 'admission': ((), '')}
 
 def must_run_first(name):

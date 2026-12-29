@@ -81,6 +81,12 @@ def client(member, host, port, key, seconds=3):
 
 
 class Front:
+    door = None  # the real gate before Finance, where a walk has one (test_every_day_of_a_business.opens)
+    passed = property(lambda self: self.door.passed if self.door else 0)
+
+    def since(self, mark):
+        return self.door is None or self.door.since(mark)
+
     """The gate without its five listeners: only whether it is open."""
 
     def __init__(self, *a, **kw):

@@ -62,7 +62,7 @@ JUDGED = {
     ("recovery_books.py", "why", "'Finance has heard of it and does not book it by itself' if heard else TOO_OLD"): (),
     # round 15: an older volume, and what a person said about a recovery
     **{("self_open.py", "judge", x): () for x in ("'STAYS_SHUT_' + IS_OLDER", "'STAYS_SHUT_' + word(Refused(older_volumes.UNREADABLE))", "'STAYS_SHUT_' + DEPLOYED", "self.waits_for_a_word()")},
-    **{("self_open.py", "say", x): () for x in ("condition.TORN", "condition.BOTH")}, **{("log_reconcile.py", "say", x): () for x in ("'NOBODY_SAYS_WHETHER_ITS_VOLUME_IS_OLDER'", "'ITS_VOLUME_IS_OLDER'")},
+    **{("self_open.py", "say", x): () for x in ("condition.TORN", "condition.BOTH")}, **{("log_reconcile.py", "say", x): () for x in ("'NOBODY_SAYS_WHETHER_ITS_VOLUME_IS_OLDER'", "'ITS_VOLUME_IS_OLDER'", "'ITS_VOLUME_COULD_NOT_BE_COMPARED'")},
     ("release.py", "why", "[{k: p[k] for k in ('invoice', 'payment', 'page', 'cents', 'made', 'why')} for p in value['pages'] if entry and p['page'] in entry['for'] and (not stands(p))]"): (),  # for the person's screen, no log
     ("repair_cli.py", "why", "v['why'] or {'reason': 'it stays shut', 'member': None}"): ()}  # for the person's screen, no log
 ACTIONS = {"start", "verify", "publish", "close", "stop", "seal", "restart", "upload", "verify_remote", "cleanup", "retire"}  # what owner.dispatch takes: each is a word of its log

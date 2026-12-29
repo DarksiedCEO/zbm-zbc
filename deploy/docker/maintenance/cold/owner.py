@@ -377,7 +377,7 @@ class Owner:
      return {'member':self.member,'boot':self.boot,'run':self.journal.doc['run'],'files':engine.inventory(self.backup/'sealed')}
     if body.get('boot')not in ('discover',self.boot):raise Refused('boot binding')
     if body.get('inspect')=='log': # does its volume hold what the coordinator has seen of its log
-     return {'member':self.member,'boot':self.boot,'compared':{'reaches':log_reconcile.reaches(self,body.get('known')),'here':log_reconcile.here(self)}}
+     return {'member':self.member,'boot':self.boot,'compared':log_reconcile.compared(self,body.get('known'))}
     if body.get('inspect')=='agrees': # is it of one age with the others: nothing is started for that
      return {'member':self.member,'boot':self.boot,'anchors':log_reconcile.anchors(self)} if self.member=='ledger' else {'member':self.member,'boot':self.boot,'tip':log_reconcile.tip(self),'settles':log_reconcile.settles(self)}
     if body.get('inspect')=='size': # answered over every limit too

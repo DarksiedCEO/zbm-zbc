@@ -5,6 +5,7 @@ import unittest
 
 import _runtime_path
 import advice
+import schedule_state
 import supervisor_log
 
 COLD = _runtime_path.REPOSITORY / "deploy/docker/maintenance/cold"
@@ -58,6 +59,26 @@ class OnePlace(unittest.TestCase):
             for text in (*advice.HELPS.values(), advice.NOT_READY, advice.EARLIER, advice.HEARD, advice.VOLUMES, advice.IN_RECOVERY, advice.LARGE_LEDGER, advice.LOCKED, advice.IN_USE, advice.UNWRITTEN, advice.TRIGGER, advice.ACCEPT + "0" * 64, advice.SAME_COMMIT, advice.AGAIN_AND_REOPEN):
                 self.assertRegex(text % {"who": who} if "%(who)s" in text else text, "^[A-Za-z0-9 ,._-]{1,200}$")
         self.assertRegex(advice.OLDER % {"who": "ledger, finance, legal, compliance, seo"}, "^[A-Za-z0-9 ,._-]{1,200}$")
+
+    def test_every_advice_that_travels_as_a_command_arrives(self):
+        """Round 16, item 15. The class: whatever text these programs can put into `command` of a report goes through the observer's own check, with the longest names. The texts are read from the programs, so a new one is asked too."""
+        names = set()
+        for name in ("self_open.py", "recovery_service.py", "older_volumes.py"):
+            tree = ast.parse((COLD / name).read_text())
+            names |= {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute) and getattr(n.value, "id", None) == "advice"} | {n.id for n in ast.walk(tree) if isinstance(n, ast.Name) and hasattr(advice, n.id) and n.id.isupper()}
+        texts = {n: getattr(advice, n) for n in names - {"HELPS", "HOW_OLD", "OTHER_COPY", "NOTHING_OPENED", "SAME_TRIGGER", "ACCEPT", "SEE_NAMED", "COPY_BEFORE"} if isinstance(getattr(advice, n), str)} | advice.HELPS
+        texts["ACCEPT"] = advice.ACCEPT + "0" * 64
+        for n, end in (("named, copy", advice.COPY_BEFORE), ("named", advice.SAME_TRIGGER)):
+            for name in ("x" * 80, "x" * 60 + " ... in full in the output"):
+                texts[n + str(len(name))] = advice.SEE_NAMED % name + end
+        self.assertLessEqual({"NEW_COORDINATOR", "OLDER", "MEMORY_GONE", "PUT_RIGHT", "NOT_READY", "HEARD"}, set(texts))
+        report = {"notices": [], "refusal": None, "opened": None, "member": None, "word": "X", "kind": "shut"}
+        for name, text in sorted(texts.items()):
+            for who in ("that service", "compliance", "ledger,finance,legal,compliance,seo"):
+                said = text % (" at " + who.replace(",", " and "), 9999) if name == "PUT_RIGHT" else text % {"who": who} if "%(who)s" in text else text
+                got = schedule_state.understood({**report, "command": said, "word": "x"})  # a wrong word beside it, for this is asked only when something is wrong
+                with self.subTest(name, who=who, long=len(said)):
+                    self.assertEqual(got["command"], said)
 
     def test_no_refusal_is_cut_off_in_its_advice(self):
         """What a service or the coordinator refuses arrives with at most 100 characters (owner_wire)."""

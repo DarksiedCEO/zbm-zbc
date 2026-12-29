@@ -150,7 +150,7 @@ def begins(c, what, name, shown):
 
 def works(c, asked):
     import after_recovery
-    from recovery_controller import keep_report, observation
+    from recovery_controller import REPORTS, keep_report, observation
     from supervisor_log import word
     what, name, shown = asked
     try:
@@ -163,14 +163,22 @@ def works(c, asked):
             if what.endswith('undo') and not shown:
                 raise Refused(advice.NOTHING_TO_TAKE_BACK)
             on = max((p['settled']['at'] for p in value['pages'] if name in (p['payment'], p['page']) and p.get('settled')), default=0)
+            if 0 < len(after_recovery.on_the_disk(c.root, value)) < 2:
+                keep_report(c.root, value)  # the disk had taken only one copy
             said = {'state': 'DONE', 'already': 'already done' + (', on ' + after_recovery.utc(on) if on else '')}  # an answer was lost
         else:
             sha, start = digest([what, name, facts]), re.fullmatch(FROM, shown or '')
             if shown == sha:
                 do()
                 value.pop('made_anew', None)  # he has begun to say it again
-                keep_report(c.root, value)
-                c.check = None  # a yes names what stands now
+                if what == 'settled':
+                    value['look_again'] = sorted({*value.get('look_again', ()), *(p['page'] for p in value['pages'] if name in (p['payment'], p['page']))})
+                try:
+                    keep_report(c.root, value)
+                except OSError:
+                    raise Refused(advice.HALF_WRITTEN if REPORTS[0] in after_recovery.on_the_disk(c.root, value) else advice.NOT_WRITTEN) from None
+                if (getattr(c, 'check', None) or {}).get('state') != 'RUNNING':  # one that waits compares after this word, and says what stands then
+                    c.check = None  # a yes names what stands now
                 said = {'state': 'DONE'}
             else:
                 said = {'state': 'SHOWN', 'shown': some(facts, what, name, int(start[1]) if start else 1), 'sha256': sha, 'next': (advice.IT_HAS_CHANGED if shown and not start else '') + advice.THEN_WITH_DIGEST % (what, name, sha)}
@@ -179,11 +187,40 @@ def works(c, asked):
                 after_recovery.names_stand(c)
             except Refused:  # it is written down here, and the look sends it until Finance has it
                 said = {**said, 'state': 'NOT_IN_FORCE_YET', 'next': advice.NOT_IN_FORCE_YET}
+            else:
+                try:
+                    new = came_between(c)
+                    if new:
+                        said = {**said, 'held_too': new, 'next': advice.HELD_TOO}
+                except (Refused, OSError):
+                    said = {**said, 'state': 'IN_FORCE', 'next': advice.IN_FORCE}
     except Refused as exc:
         said = {'state': 'REFUSED', 'why': str(exc)[:200]}
     except Exception as exc:  # noqa: BLE001 - it has released nothing
         said = {'state': 'REFUSED', 'why': word(exc)}
     c.release = {**said, 'asked': asked}
+
+
+def came_between(c):
+    """A person has settled a payment, and the door has the list. Between the reading that he was shown and that list somebody may have ordered: Finance is read once more, and what is there now is held too, by its name. What is ordered after
+    that is free. Asked until it has been done, by the word itself or by the look (round 16, item 8). -> what is new."""
+    import after_recovery
+    from recovery_controller import keep_report, observation
+    value = after_recovery.report(c.root)
+    rows = [p for p in value['pages'] if p['page'] in value.get('look_again', ()) and p.get('settled')]
+    if not value.get('look_again') or value.get('one_copy'):
+        return []
+    held, new = value.setdefault('stay_held', {}), []
+    if rows:
+        finance = kept(observation(c, 'finance', 'finance-log', after_recovery.newer(c)))
+        new = [i for i in stays(rows, finance, value.get('backup_lines')) if i['invoice'] not in held and i['invoice'] not in value.get('let_go', {})]
+        for i in new:
+            held[i['invoice']] = entry_of(i['invoice'], finance['invoices'][i['invoice']], {p['page'] for p in rows})
+    del value['look_again']
+    keep_report(c.root, value)
+    if new:
+        after_recovery.names_stand(c)
+    return new
 
 
 # ---- whoever asked for a page and was told that we contact him

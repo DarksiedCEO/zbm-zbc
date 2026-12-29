@@ -7,7 +7,7 @@ A RULE OF THIS PROGRAM (Andre, 2026-12-28): his approval token declares somethin
 services show their list to his token alone, so it is also what reads it (GET, which changes nothing).
 SEO needs nobody's word: in its ordinary start it takes in a line that the Ledger vouches for and sets aside one that it does not. Only the start of an existing store refuses to do that, so it is started once the other way."""
 import hashlib,http.client,json,time
-from owner_wire import Refused,canonical,again
+from owner_wire import NoAnswer,Refused,canonical,again
 import advice
 from backup_room import CHECK
 from supervisor_log import say
@@ -17,6 +17,7 @@ WAITS='the service waits for an approval of its list; its log names it';FATAL='t
 BEHIND='the Ledger holds a line that this service has not; it would not start';AGAIN='the service would not start again; its log names the list to be approved';SILENT='the service cannot compare its log with the Ledger; try again in a few minutes'
 from advice import ASK_FIRST # the name of a list with more than one line of the service begins with it: one cut-off write has at most one, so real work may be among them (a volume that is older than the Ledger)
 OLDER='the volume of the service is older than the one it last worked on'
+UNREAD_NOW='a volume could not be compared with what was seen on it; deploy it again first'
 UNHEARD='the coordinator does not say how far this service had come; repair reopen'
 LOG={'finance':'fin_log.jsonl','legal':'legal_log.jsonl','compliance':'compliance_log.jsonl','seo':'seo_log.jsonl','ledger':'ledger.jsonl'}
 LEFT=('pending.line','pending.discarded') # of SEO
@@ -100,9 +101,14 @@ def anchors(o):
   out[m]=[int(e['summary'].rsplit('#',1)[1]),e['payload_sha256']] if m=='seo' else [int(e['event_id'].split('-')[-2]),e['event_id'].split('-')[-1]]
  return out
 def reaches(o,known):
- """Does the log of this volume hold the line up to which the coordinator has seen it?"""
+ """Does the log of this volume hold the line up to which the coordinator has seen it? None: it could not be read now, and that says nothing about how old it is. A log that is not there is an answer."""
  try:return last_line(o,known[0])==known[:2]
- except (OSError,KeyError):return False
+ except (FileNotFoundError,KeyError):return False
+ except OSError:return None
+def compared(o,known):
+ """For the coordinator, both from one state of the disk or neither."""
+ holds,end=reaches(o,known),here(o)
+ return {'reaches':holds if end or not (o.source/LOG[o.member]).exists() or not (o.source/LOG[o.member]).stat().st_size else None,'here':end}
 def older(o):
  """Before the application is started: is this volume older than the one on which the service last worked? The coordinator knows how far it had come. -> True, False, or None: it was never seen.
  Without an answer nothing is started and nothing declared void: that the coordinator knows nothing is an answer."""
@@ -112,7 +118,14 @@ def older(o):
   say('owner',member=o.member,boot=o.boot,reason='NOBODY_SAYS_WHETHER_ITS_VOLUME_IS_OLDER')
   raise Refused(UNHEARD) from None
  if known is None:return None
- if reaches(o,known):return False
+ def read():
+  holds=reaches(o,known)
+  if holds is None:raise NoAnswer('the log could not be read')
+  return holds
+ try:holds=again(read,10)
+ except Refused:
+  say('owner',member=o.member,boot=o.boot,reason='ITS_VOLUME_COULD_NOT_BE_COMPARED');raise Refused(UNREAD_NOW) from None
+ if holds:return False
  say('owner',member=o.member,boot=o.boot,reason='ITS_VOLUME_IS_OLDER',first=advice.OLDER%{'who':o.member});return True
 def names(o):
  """A person has named a list, and did not only ask to see it."""

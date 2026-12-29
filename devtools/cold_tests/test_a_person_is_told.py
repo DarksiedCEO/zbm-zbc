@@ -712,6 +712,9 @@ class WhereItIs(Sitting):
         with patch("owner.Client", lambda *a: NS(call=lambda *b: {"locator": PLACE})):
             owner.Owner.cleaned(NS(root=root, token="x", made=1_700_000_000), NS(cleanup=lambda upload, proof: None), None, RUN)
         self.assertEqual(last_good.three(root)[0], last_good.entry(1_700_000_000, PLACE))
+        newer = {**PLACE, "snapshot": "7" * 64}  # and the coordinator says the due of it, not the time at which it writes this down (item 19, G4)
+        last_good.keep(root, {"run": "x", "schedule": {"due": 1_800_000_000}, "phase": "COMPLETE", "catalog_proof": {"locator": newer, "catalog_sha256": "a", "catalog_snapshot": "b"}})
+        self.assertEqual(last_good.three(root)[0], last_good.entry(1_800_000_000, newer))
 
     def test_it_is_news_once_and_for_two_days(self):
         """A mail that could not go out at once still goes out after a restart of the coordinator, which names its backup again; and it is no news for ever."""
@@ -754,7 +757,7 @@ class WhereItIs(Sitting):
 
     def test_the_role_sends_it_before_how_it_stands(self):
         asked, looks = [], iter((False, True))
-        service = NS(state="CHECKS", why=None, value={"selection": last_good.entry(5, PLACE)}, heard=None, lock=threading.RLock(), is_open=lambda: False, stands=lambda: {"word": "RECOVERY_CHECKS"}, dispatch=None, worker=None, close=lambda: None)
+        service = NS(state="CHECKS", why=None, value={"selection": last_good.entry(5, PLACE)}, heard=None, lock=threading.RLock(), is_open=lambda: False, stands=lambda: {"word": "RECOVERY_CHECKS", "notices": []}, dispatch=None, worker=None, close=lambda: None)
         announce = recovery_service.Service.announce
         service.announce = lambda observer: announce(service, observer)
         server = NS(serve_forever=lambda: None, shutdown=lambda: None, server_close=lambda: None)

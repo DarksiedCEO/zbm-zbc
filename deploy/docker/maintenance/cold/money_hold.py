@@ -32,7 +32,7 @@ UNREAD = 'cannot be read'
 MAKES = {'/fin/v1/invoices': (('onboarding',), ('scheduler',)), '/fin/v1/media-buys': (('andre', 'media'),)}  # who may order an invoice there, as Finance names him in its number; a test reads Finance's code
 SIGNS = '0123456789ABCDEFGHJKMNPQRSTVWXYZ'
 ASKED, MOST, AGAIN = 'money-hold-asked.json', 500, 3600  # whoever was told that we contact him; so many at most; how often the same one is written down
-ENDS_IN_A_VOID = re.compile('/fin/v1/(?:invoices/([^/]+)/void|media-buys/([^/]+)/cancel)/?')  # a draft that is rejected ends in one too, but a draft never had a page; a test reads Finance's code
+ENDS_IN_A_VOID = re.compile('/fin/v1/(?:invoices/([^/]+)/(?:void|decision)|media-buys/([^/]+)/cancel)/?')  # a rejected draft ends in one too, and after a loss a draft may have had a page and be paid; a test reads Finance's code
 PAGE_OF = re.compile('/fin/v1/invoices/([^/]+)/stripe-checkout/?')  # of a plain path: anything else has been refused before (cold_front.plain)
 BOOKS_WHAT_HAPPENED = re.compile('/fin/v1/(' + '|'.join((
     'stripe/events', 'bank/events', f'rails/{ID}/events', f'receipts/{ID}/return', f'breaks/{ID}/resolution', 'jobs/stripe-sessions/run', 'reconciliations/run', 'reconcile', f'journal/{ID}/corrections',
@@ -199,8 +199,8 @@ def refuses(control):
 
     def ask(method, target):
         ends = ENDS_IN_A_VOID.fullmatch(unquote(target.split('?')[0])) if method != 'GET' else None
-        if ends and void(*ends.groups()):
-            return void(*ends.groups())
+        if ends and (no := void(*ends.groups())):
+            return no
         wants = PAGE_OF.fullmatch(unquote(target.split('?')[0]))
         no = page(method, wants[1]) if wants else False
         return no if type(no) is tuple else method != 'GET' and not BOOKS_WHAT_HAPPENED.fullmatch(target) and waits(control) or no

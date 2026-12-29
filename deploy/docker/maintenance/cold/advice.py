@@ -19,7 +19,7 @@ PUT_BACK = 'Was a volume put back, that of the coordinator too? Then it cannot k
 PUT_NO_VOLUME = 'Put no other volume in until then. If this mail comes again, the volume of the coordinator may be failing: contact the coordinator of this project'
 IF_IT_COMES_AGAIN = 'Nothing is to be done now. If this mail comes again, the volume of the coordinator may be failing: contact the coordinator of this project'
 IS_LACKING = 'the way out stands in the mail that says what stays shut. Until then delete nothing and keep all volumes'
-IN_RECOVERY = 'did %(who)s or ledger get another volume since they were filled. If yes or unsure, approve nothing, ' + CALL + '. If no, see the runbook, would not start again'
+IN_RECOVERY = 'did %(who)s or ledger get another volume since the restore. If yes or unsure, approve nothing, ' + CALL + '. If no, runbook, would not start again'
 CANNOT_KNOW = 'The programs cannot know it: a write that was cut off and a volume that lacks the last thing look the same.'
 
 
@@ -49,7 +49,7 @@ HELPS = {
     'THE_DUE_IS_TOO_FAR_AHEAD': FIRST + '. BACKUP_FIRST_DUE_UTC_SECONDS of the observer or a clock is wrong',
     'THE_COORDINATOR_HAS_NO_ROOM_FOR_A_BACKUP_AND_ITS_WAY_BACK': FIRST + '. The volume of the coordinator is nearly full, and give no other command before',
     'THE_COORDINATOR_CANNOT_WRITE': FIRST + '. The volume of the coordinator is full or broken'}
-NOT_READY = 'deploy %(who)s again, then repair reopen. If it does not start again, set its RECONCILE_MODE variable to 1, deploy it, then repair reopen, and see the runbook, would not start again'  # the Ledger may have died in a write of it
+NOT_READY = 'deploy %(who)s again, then repair reopen. If it does not start again, set its RECONCILE_MODE variable to 1, deploy it, then repair reopen, runbook, would not start again'  # the Ledger may have died in a write of it
 EARLIER = 'keep all volumes. The recovery is over and the volume of %(who)s is older. Put back the one that it had then. If that is lost, contact the coordinator of this project'
 HEARD = 'wait, it goes on by itself. Look in Railway whether the service that is named runs. Restart or replace nothing else, and give no command'
 SAME_COMMIT = 'deploy %(who)s again, of the same commit as the others'
@@ -58,7 +58,7 @@ NOT_READ_HERE = BOTH_AGAIN + '. If it comes again, ' + CALL + '. The log of the 
 NOT_UNDERSTOOD = CALL + '. What the coordinator advises could not be read here, its log has it. Give no command before'
 AT_THE_LIMIT = 'At the limit a deployment or restart of any service shuts all five, and nothing opens them again.'
 LARGE_LEDGER = FIRST + ', and deploy no service until then'
-NEW_COORDINATOR = 'keep all volumes. 1. Put the volume of the coordinator back that ran last, deploy it, then repair reopen. 2. If it is gone, recover from the backup, what came after that is given up, runbook, an older volume'
+NEW_COORDINATOR = 'keep all volumes. 1. Put the volume of the coordinator that ran last back, deploy it, then repair reopen. 2. If it is gone, recover from the backup, what came after is lost, runbook, an older volume'
 IF_NEITHER = 'If that does not end open: ' + CALL + '.'
 VOLUMES = FIRST + '. Keep all volumes. Then the newer volume of %(who)s back, or all six of one moment, or the full recovery'
 AGAIN = 'deploy %(who)s again'
@@ -69,6 +69,8 @@ SESSION = 'end the open ssh session of %(who)s or deploy it again'
 NO_RECOVERY = 'no recovery can begin here. Keep all volumes there are. The role recover needs a new empty volume of its own too, beside those of the five. See the runbook, fresh-volume recovery'
 NOTHING_OPENED = 'nothing was opened. '
 OTHER_COPY = 'this copy proves nothing. take the catalog entry before it, it is in the mail BACKUP DONE of the day before, and six new empty volumes'
+SEE_NAMED = NOTHING_OPENED + 'see %s. '
+COPY_BEFORE = 'Take the copy before this one and six new empty volumes, runbook, fresh-volume recovery'
 LOCKED = NOTHING_OPENED + OTHER_COPY + '. see the runbook, fresh-volume recovery'
 SAME_TRIGGER = 'then the same recover-trigger again'
 PUT_RIGHT = NOTHING_OPENED + 'put right%s what is named, then give the same recover-trigger again, or a corrected one for the same copy. tries so far %d'
@@ -114,10 +116,15 @@ WAYS = {
     'PAID_PAGE_UNKNOWN': 'it is paid at Stripe, or can still be, by a page that Finance does not know, so Finance books the money and leaves the invoice open',
     'PAID_INVOICE_UNKNOWN': 'it is paid at Stripe, or can still be, and Finance does not know the invoice',
     'PAID_AND_UNAPPLIED': 'it is paid, and Finance has booked the money to no invoice',
+    'PAID_AND_OPEN_AGAIN': 'it was paid and given back, and Finance has opened it again, but the refund has not gone through: at Stripe the money is with us',
+    'PAID_AND_SHOWN_OPEN': 'it is paid. Finance shows it as open because money for it was given back or disputed before, and does not see that what is here now pays it',
     'PAID_BY_HAND': 'it is paid by hand and still open in Finance, for an entry by hand settles no invoice: ask nobody for this money',
     'OPEN_PAGE_UNKNOWN': 'a page that Finance does not know is open at Stripe and can still be paid'}
 ENDS_UNPAID = 'It ends by itself when the page has ended unpaid, a day after it was made at most'
 ENDS_BY_A_FACT = 'It ends when Finance shows the invoice paid, or when all of the money is back with the client at Stripe; after that he can be asked anew. A void does not end it'
+NOTHING_TO_DO = 'Nothing is to be done, and nothing is to be given back. Finance has no way to show it as paid again, so it stays here and no page is made for it'
+BANK_FIRST = 'He has disputed this payment: give nothing back now, or he may get it twice. The bank decides'
+GIVE_IT_BACK_AGAIN = '. If its line under missing does not end it, give the money back to him once more in the Stripe Dashboard (Payments, this payment, Refund)'
 ENDS_BY_THE_MONEY = 'It ends when all of the money is back with the client at Stripe. Finance books the payment to no invoice when it arrives, and the number of this invoice is never used again'
 IS_SETTLED = 'It is settled by your word: pages are made again, but not for its own invoice, nor for those under stay_held'
 NO_PAGE_AT_ALL = 'Until then no payment page is made for any invoice, for nobody can know which one was made in its place. One that is surely other work: recovery release and its name. '
@@ -131,6 +138,8 @@ NO_VOID = ('This invoice is held: a payment for it may be under way, or be here 
 STAY_HELD = ('look at each. The same work as the payment: void it. Other work: recovery release and its name. Until then no page is made or shown for it. Finance refuses every void while a break stripe_unknown_session is open: before_a_void in the report says how to close it. One that ever had a page cannot be voided: leave it held, '
              'and close a page that is still open in the Stripe Dashboard, for it can be paid until it ends')
 PAID_TWICE = 'this invoice was paid with other money too, so he has paid twice: give him back %d.%02d USD of %s in the Stripe Dashboard (Payments, this payment, Refund). When Finance has booked that, recovery check names the step that closes the break of Finance'
+PAID_TWICE_AGAIN = 'this invoice was paid with other money too, and this payment, which was given back or settled before, is with us again: a refund has failed, or a dispute was won. Give him back %d.%02d USD of %s in the Stripe Dashboard (Payments, this payment, Refund), then recovery check'
+MONEY_OF_A_VOID = 'this invoice is void, and money of a payment for it is with us: it belongs to the client. Give him back %d.%02d USD of %s in the Stripe Dashboard (Payments, this payment, Refund), then recovery check'
 PAID_TWICE_BY_HAND = 'this invoice was paid with other money too, and this payment stands in the books by hand: he has paid twice. Give him back %d.%02d USD of %s in the Stripe Dashboard (Payments, this payment, Refund). Finance then books the payment and the refund by itself, and recovery check names the entries by hand, which are taken back. If you took the entry back instead, the payment is missing again, and its line says what to do'
 PAID_TWICE_NOT_BOOKED = 'this invoice was paid with other money too, so he has paid twice, and this payment is not in the books yet. That comes first: do what its line under missing says. Then recovery check, and this line says how he gets it back'
 PAYS_TWICE_SOON = 'this invoice is paid already, and this payment for it is still under way: he pays twice if it arrives. It cannot be given back before that. Tell him, and look here again'
@@ -141,7 +150,7 @@ THEY_WAIT = '%d clients have asked for their page and were told that we contact 
 SOMEBODY_MAY_WAIT = 'the list of who was told that we contact him could not be read, see the mail WHO WAITS FOR US. '
 SEE_SURPLUS = 'recovery report names each under surplus, and what is to be done with it'
 MAY_BE_THE_SAME_WORK = '%d open invoices may be for the same work as a payment that is settled, see stay_held: look at each. '
-SOMEBODY_PAYS_TWICE = '%d payments are for an invoice that is paid already, see surplus: each says what is to be done. '
+SOMEBODY_PAYS_TWICE = '%d payments are for an invoice that is paid already or void, see surplus: each says what is to be done. '
 BEFORE_A_VOID = ('Finance refuses every void as long as a break stripe_unknown_session is open. Andre closes each of these first, with his approval token: POST /fin/v1/breaks/<name>/resolution with '
                  '{"request_id":"close-<name>","explanation_code":"unknown","evidence":[{"ref":"stripe-dashboard-2026-12-28","sha256":"' + '0123456789abcdef' * 4 + '"}]}. ref says where he has seen the payment, 1 to 128 of these: '
                  'letters, digits, full stop, underline, colon, hyphen, and no blank. sha256 is that of the page that he has kept of it, 64 of 0-9 and a-f. That moves no money. Then the void')
@@ -150,7 +159,11 @@ TAKES_THE_WORD_BACK = 'after this no payment page is made for any invoice again,
 TO_TAKE_IT_BACK = 'To take it back: recovery settled-undo and the payment, which recovery report names. Invoices that may be for the same work stay held by their names: recovery report, stay_held.'
 THEN_WITH_DIGEST = 'read it, and then recovery %s %s %s'
 THE_REST = 'the rest: recovery %s %s from-%d'
-NOT_IN_FORCE_YET = 'it is written down here, but Finance has not answered, so it is not in force yet. It is sent again every few seconds. Give the same command again to see'
+NOT_IN_FORCE_YET = 'it is written down here, but Finance has not answered, so it is not in force yet. It is sent again by itself: every few seconds, and if a backup copies, when that has ended. Give the same command again to see'
+IN_FORCE = 'it is in force. Whether something was ordered while you said it is not known yet: that is asked again by itself, and what was ordered is held then too. Give the same command again to see'
+HELD_TOO = 'it is in force. The invoices under held_too were ordered while you said it, so they are held as well: look at each, as at those under stay_held'
+HALF_WRITTEN = 'the volume of the coordinator has taken only one of the two copies, so this may be in force already. Give the same command again'
+NOT_WRITTEN = 'the volume of the coordinator does not take it. NOTHING WAS DONE. Give the same command again when it can write'
 IT_HAS_CHANGED = 'NOTHING WAS DONE: what is shown has changed since. '
 NOTHING_TO_TAKE_BACK = 'nothing of this name is released or settled; recovery report names what is'
 NOT_BY_A_WORD = 'no word ends the hold of an invoice that Finance knows; recovery report says under pages what does'
@@ -164,6 +177,7 @@ NOT_BY_HAND = '. Book nothing by hand: Finance books it when the event comes'
 BRINGS_IT_TOO = 'the event that is named at %s brings this too: Finance then reads the whole payment. Book nothing by hand' + THEN_CHECK
 BY_HAND = 'book it by one correction, %s, with %s in its notes' + THEN_CHECK
 WHOSE = 'THE-CLIENT-WHO-PAID-IT'
+LOST_FOR_GOOD = 'Finance has closed this dispute as lost and takes no event of it any more, so this is booked by hand: '
 NEVER_BOOKED = 'this payment failed before Finance had booked it, so Finance books nothing of it, and no event brings it'
 IT_STAYS = '. This entry stays, also if the client pays again: Finance then books only the new money'
 MAY_COME_LATER = '. If money of this payment moves again later (a refund, a dispute), Finance books this too: then the daily comparison names the entry, and it is taken back by a correction that reverses it'

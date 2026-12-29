@@ -14,7 +14,7 @@ import threading
 import money_hold
 from advice import CHECK_AGAIN
 from metadata_retirement import read
-from owner_wire import Refused, canonical
+from owner_wire import NoAnswer, Refused, canonical
 from recovery_books import still
 
 CAP = 4 * 1048576
@@ -191,6 +191,9 @@ def install(o):
             raise Refused('the list of held invoices is not whole')
         if money_hold.named(o.root) != whole:
             money_hold.name(o.root, whole)
+            sent['mark'] = o.front.passed
+        if not o.front.since(sent.get('mark', 0)):  # one that was let in by the list before is still with Finance: asked again until it is through
+            raise NoAnswer('a request of before is under way')
         return {'named': body['sha256']}
 
     def dispatch(path, body):

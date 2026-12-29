@@ -2780,10 +2780,10 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                             'deployment would break it. Wait until the last line is none of '
                                                             'these. docs/runbooks/cold-backup.md has the whole way. Folders '
                                                             'named leftovers and given-up in a control folder: delete nothing. '
-                                                            'After the good backup you keep a copy of '
-                                                            '/volume/control/last-good.json of the coordinator outside '
-                                                            'Railway: without it nobody finds the backup in B2, and with that '
-                                                            'volume it would be lost (how: the checklist)']}],
+                                                            'After the good backup you keep the line selection of the mail '
+                                                            'BACKUP DONE outside Railway, beside the password: without it '
+                                                            'nobody finds the backup in B2 when all volumes are lost (how: '
+                                                            'the checklist)']}],
                                                 ['schedule-removal', {'tuple': [{'tuple': []}, '']}],
                                                 ['portal', {'tuple': [{'tuple': ['legal', 'coordinator']}, '']}],
                                                 ['capacity',

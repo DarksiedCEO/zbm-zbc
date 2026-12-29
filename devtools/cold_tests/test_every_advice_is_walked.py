@@ -24,6 +24,8 @@ import coordinator_rearm
 import owner_rearm
 import self_open
 import repair_cli
+import twice
+import owner_wire
 import schedule_state
 import test_a_person_is_told as told
 import test_every_shut_state as shut
@@ -41,7 +43,7 @@ WALKS = {  # advice, or a word of HELPS or TO_DO: where a person walks it to the
     "THE_VOLUME_OF_THE_SERVICE_IS_OLDER_THAN_THE_ONE_IT_LAST_WORKED_ON": HERE + "test_an_older_volume", "MEMBER_SERVICE_TOKEN_MISSING": HERE + "test_a_token_is_missing",
     "THE_COORDINATOR_DOES_NOT_SAY_HOW_FAR_THIS_SERVICE_HAD_COME_REPAIR_REOPEN": HERE + "test_nobody_says_how_far_it_had_come",
     "VOLUMES": HERE + "test_the_volumes_are_not_of_the_last_reopening", "ORIGINAL_STORE_MISSING_RESTORE_REQUIRED": HERE + "test_the_store_is_not_there", "NO_YES": MONEY + "test_finance_holds_nothing_and_nobody_said_yes",
-    **{n: DAYS + "test_all_volumes_are_lost_and_only_the_mail_is_in_hand" for n in ("TOO_OLD", "HOW_OLD", "A_NEWER_ONE", "KEEP_THIS_MAIL")}, "NOT_YET": "test_recovery_operator.Operator.test_how_old_it_is", "NOT_READ": "test_recovery_operator.Operator.test_as_a_person_really_has_it", "MEMORY_GONE": DAYS + "test_both_copies_of_the_memory_are_bad_and_one_is_shut",
+    "NOTHING_TO_DO": DAYS + "test_the_first_refund_fails_after_he_has_paid_again", "GIVE_IT_BACK_AGAIN": DAYS + "test_a_refund_that_failed_after_the_backup", **{n: DAYS + "test_all_volumes_are_lost_and_only_the_mail_is_in_hand" for n in ("TOO_OLD", "HOW_OLD", "A_NEWER_ONE", "KEEP_THIS_MAIL")}, "NOT_YET": "test_recovery_operator.Operator.test_how_old_it_is", "NOT_READ": "test_recovery_operator.Operator.test_as_a_person_really_has_it", "MEMORY_GONE": DAYS + "test_both_copies_of_the_memory_are_bad_and_one_is_shut",
     **{n: MONEY + "test_both_copies_of_the_report_are_gone" for n in ("ONE_COPY", "REPORT_IS_GONE", "MADE_ANEW", "CHECK_MAKES_IT")},
     "LOCKED": RECOVERY + "test_a_copy_that_proves_nothing_and_six_new_volumes",
     # a recovery: the trigger once more, until it is OPEN
@@ -54,7 +56,7 @@ WALKS = {  # advice, or a word of HELPS or TO_DO: where a person walks it to the
     "TAKE_IT_BACK": DAYS + "test_by_hand_while_it_is_on_its_way", "BOOK_NOTHING": DAYS + "test_what_is_on_its_way", "MAY_COME_LATER": DAYS + "test_booked_by_hand_and_given_back_later", "HELD_INVOICES": DAYS + "test_an_invoice_that_finance_does_not_know",
     **{name: DAYS + "test_an_invoice_that_finance_does_not_know" for name in ("NO_PAGE_FOR_ANYBODY", "NO_PAGE_AT_ALL", "IS_SETTLED", "ENDS_BY_THE_MONEY", "SETTLED", "THEN_WITH_DIGEST", "TO_TAKE_IT_BACK", "IS_IT_THE_SAME_WORK", "IS_ONE_OF_THESE_THE_SAME_WORK",
                                                                                     "TAKES_THE_RELEASE_BACK", "TAKES_THE_WORD_BACK", "CONTACT_THEM", "CONTACT_FREE", "NOT_IN_FORCE_YET", "THE_REST", "ITS_INVOICE_IS_LOST", "BEFORE_A_VOID", "LOST_AND_HELD")},
-    "NUMBER_IS_GONE": DAYS + "test_a_lost_invoice_whose_payment_is_still_on_its_way", **{name: DAYS + "test_he_pays_twice" for name in ("PAID_TWICE_BY_HAND", "PAID_TWICE_NOT_BOOKED", "PAID_TWICE", "PAYS_TWICE_SOON", "CLOSE_THE_BREAK", "NOT_BOOKED_YET", "SOMEBODY_PAYS_TWICE")}, **{n: DAYS + "test_the_same_work_is_voided_as_the_mail_says" for n in ("MAY_BE_THE_SAME_WORK", "NOT_ANEW")}, "NEW_COORDINATOR": DAYS + "test_the_volume_of_the_coordinator_alone_is_lost", "NO_VOID": DAYS + "test_a_held_invoice_is_voided_and_ordered_anew", "STAY_HELD": DAYS + "test_an_invoice_that_finance_does_not_know",
+    "NUMBER_IS_GONE": DAYS + "test_a_lost_invoice_whose_payment_is_still_on_its_way", **{name: DAYS + "test_he_pays_twice" for name in ("PAID_TWICE_BY_HAND", "PAID_TWICE_AGAIN", "PAID_TWICE_NOT_BOOKED", "PAID_TWICE", "PAYS_TWICE_SOON", "CLOSE_THE_BREAK", "NOT_BOOKED_YET", "SOMEBODY_PAYS_TWICE")}, **{n: DAYS + "test_the_same_work_is_voided_as_the_mail_says" for n in ("MAY_BE_THE_SAME_WORK", "NOT_ANEW")}, "NEW_COORDINATOR": DAYS + "test_the_volume_of_the_coordinator_alone_is_lost", "NO_VOID": DAYS + "test_a_held_invoice_is_voided_and_ordered_anew", "STAY_HELD": DAYS + "test_an_invoice_that_finance_does_not_know",
 }
 CALLS = {  # these say only: contact the coordinator of this project, or see the recovery; no command of a person ends the state
     "CALL", "FIRST", "NO_BACKUP_YET", "NOT_UNDERSTOOD", "LARGE_LEDGER", "CONTRADICTS", "HELD_BY_NOBODY", "NO_MORE_CLIENTS", "ONLY_WHAT_CANNOT_WAIT", "READS_ITS_LOG", "NOT_SETTLED", "NOBODY_KNOWS",
@@ -63,7 +65,7 @@ CALLS = {  # these say only: contact the coordinator of this project, or see the
 OPEN = {  # all five are open and no money is held: nothing is to be opened by it
     "BOTH_AGAIN", "NOT_READ_HERE", "IS_LACKING", "PUT_BACK", "IF_IT_COMES_AGAIN", "PUT_NO_VOLUME", "WHO_ASKED", "SEE_SURPLUS", "NO_MAIL_NO_BACKUP", "THEY_WAIT", "SOMEBODY_MAY_WAIT", "NOT_HEARD", "TAKE_KEY", "DIFFER", "ONCE", "OWNER_CAPACITY_POLICY_MISMATCH", "LOOK_AT_THE_LOGS", "LOOK_AT_THE_LINE", "MEASURE", "DAMAGED", "NO_ANSWER", "KEEP_VOLUME", "LOOK_AT_THE_BANK", "CLOSE_THE_PAGE", "PAGES_ARE_OPEN", "WAIT", "BACKUP_REFUSED"}
 PARTS = {  # a piece of a sentence, a name, or a table whose entries stand above
-    "DO", "WHOSE", "RIGHTS", "IF_NEITHER", "AT_THE_LIMIT", "OTHER_COPY", "VARIABLE", "ASK_FIRST", "CANNOT_KNOW", "HELPS", "NOTHING_OPENED", "CHECK", "ASK_REPORT", "CHECK_AGAIN", "THEN_CHECK", "NEW_KEY", "BOTH_NEEDED", "WAYS", "ENDS_UNPAID", "ENDS_BY_A_FACT", "IT_HAS_CHANGED", "NOTHING_TO_RELEASE", "NO_SUCH_PAYMENT", "NOT_BY_A_WORD", "NOTHING_TO_TAKE_BACK",
+    "DO", "WHOSE", "RIGHTS", "IF_NEITHER", "AT_THE_LIMIT", "OTHER_COPY", "VARIABLE", "ASK_FIRST", "CANNOT_KNOW", "HELPS", "NOTHING_OPENED", "CHECK", "ASK_REPORT", "CHECK_AGAIN", "THEN_CHECK", "NEW_KEY", "BOTH_NEEDED", "WAYS", "MONEY_OF_A_VOID", "BANK_FIRST", "SEE_NAMED", "COPY_BEFORE", "ENDS_UNPAID", "ENDS_BY_A_FACT", "IT_HAS_CHANGED", "NOTHING_TO_RELEASE", "NO_SUCH_PAYMENT", "NOT_BY_A_WORD", "HALF_WRITTEN", "NOT_WRITTEN", "HELD_TOO", "IN_FORCE", "LOST_FOR_GOOD", "NOTHING_TO_TAKE_BACK",
     "KEY", "NO_RIGHT", "OTHER_KEY", "NO_KEY", "STRIPE_AWAY", "SHORT", "NEWS", "BOOKS", "OWNERS", "VOLUME", "BUSY", "HANGS", "UNKNOWN", "TO_DO", "REFUSED_UNTIL", "SAME_CAUSE", "NOT_NOW"}
 
 
@@ -123,7 +125,7 @@ class Service(five_owners.Owner):
         if self.world.sick.get(self.member) == "away":
             raise Refused("control outcome unavailable")
         if path == "/status" and body.get("inspect") == "log":
-            return {"member": self.member, "boot": self.boot, "compared": {"reaches": log_reconcile.reaches(self, body["known"]), "here": log_reconcile.here(self)}}
+            return {"member": self.member, "boot": self.boot, "compared": log_reconcile.compared(self, body["known"])}
         if path == "/status" and body.get("inspect") == "agrees":  # the marks in the Ledger, as the services write them: here the two agree unless something is wrong with the service
             tips = {m: [7, "x"] for m in MEMBERS if m != "ledger"}
             if self.member == "ledger" and getattr(self, "anchorless", False):
@@ -403,6 +405,53 @@ class Walks(told.Sitting):
         rows, silent, _ = older_volumes.lacking(c, {m: {"phase": "CLOSED" if m == "seo" else "OPEN"} for m in MEMBERS})
         self.assertEqual(silent, [])
         self.assertEqual((asked, [(v["member"], v["lines_here"], v["missing_at_least"]) for v in rows]), (["seo"], [("seo", 0, 1)]))
+
+    def test_a_log_that_cannot_be_read_now_is_not_older(self):
+        """Round 16, item 1. One read that fails says nothing of the volume: it is asked again for a moment. If it goes on, the word is that it could not be compared, nobody is shut for it, and nothing is said of a backup."""
+        self.pair("legal")
+        self.right_volume("legal")
+        known, real, left = condition.log_ends(self.w.c.root), open, [1]
+
+        def flaky(path, *a, **k):
+            if left[0] and str(path).endswith(log_reconcile.LOG["legal"]):
+                left[0] -= 1
+                raise OSError(24, "Too many open files")
+            return real(path, *a, **k)
+        self.w.deploy("legal")
+        clock = NS(monotonic=iter(range(10 ** 6)).__next__, sleep=lambda s: None, strftime=None)
+        with patch.object(log_reconcile, "open", flaky, create=True), patch.object(older_volumes, "time", clock), patch.object(owner_wire, "time", clock):
+            left[0] = 10 ** 6
+            self.assertEqual(self.gives(), word(Refused(older_volumes.SILENT)))
+            self.assertEqual((self.w.owners["ledger"].front.opened, condition.log_ends(self.w.c.root), log_reconcile.reaches(self.w.owners["legal"], known["legal"])), (True, known, None))
+            with self.assertRaisesRegex(Refused, log_reconcile.UNREAD_NOW):
+                self.compares("legal", known)
+            left[0] = 1
+            self.assertIs(self.compares("legal", known), False)
+            left[0] = 1
+            self.assertEqual(self.gives(), "OPENED")
+        memory, bad = self.w.c.root / condition.LOG_ENDS, [2]  # the two copies of what was seen: the same
+
+        def read(path):
+            if bad[0]:
+                bad[0] -= 1
+                raise OSError(24, "Too many open files")
+            return json.loads(path.read_bytes())
+        self.assertEqual(twice.copies(memory.parent, (memory.name,), lambda v: True, read), {memory.name: json.loads(memory.read_bytes())})
+
+    def compares(self, member, known):
+        o = self.w.owners[member]
+        return log_reconcile.older(NS(member=member, boot="b", root=o.root, source=o.source, journal=NS(doc={}), ask_coordinator=lambda q: {"log_end": known[member][:2]}))
+
+    def test_the_marks_of_the_ledger(self):
+        """What agree() says of one service, by how many lines it has where the Ledger vouches for nine. A log without any line is as old as can be (round 16, item 20); one that never wrote, and of which the Ledger knows nothing, is sound. SEO that lacks
+        one line and would not settle it is older, not cut off (item 19, O9)."""
+        for member in ("legal", "seo"):
+            for lines, vouched, wants in ((9, 9, ()), (7, 9, ("older", 2)), (0, 9, ("older", 9)), (0, 0, ()), (0, 1, ("older", 1) if member == "seo" else ("behind",)), (8, 9, ("older", 1) if member == "seo" else ("behind",)), (10, 9, ("ahead",))):
+                tips = {m: {"tip": [9, "x"], "settles": False} for m in MEMBERS} | {member: {"tip": [lines, "x" if lines else ""], "settles": False}}
+                marks = {m: [9, "x"] for m in MEMBERS if m not in ("ledger", member)} | ({member: [vouched, "x"]} if vouched else {})
+                c = NS(clients={m: NS(call=lambda p, b, m=m: {"anchors": marks} if m == "ledger" else tips[m]) for m in MEMBERS})
+                got = older_volumes.agree(c, {m: {"phase": "READY_CLOSED"} for m in MEMBERS})
+                self.assertEqual({k: v for k, v in got.items() if v}, {wants[0]: [(member, wants[1])] if len(wants) > 1 else [member]} if wants else {}, (member, lines, vouched))
 
     def test_no_answer_is_no_good_one(self):
         """Item 53. A volume that could not be compared opens nothing, by itself or by a person, whatever the answer is that is none; it is named, and what was seen stays."""

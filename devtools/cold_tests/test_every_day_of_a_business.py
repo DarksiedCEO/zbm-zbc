@@ -247,6 +247,7 @@ class EveryDay(real.Books):
         self.addCleanup(front.stop)
         front.refuses = lambda method, target: self.owners["finance"].front.refuses(method, target)
         front.reads = lambda method, target, body: self.owners["finance"].front.reads(method, target, body)
+        self.owners["finance"].front.door = front
         front.open()
         r.doors["finance"] = front.ports["finance"]
         return out
@@ -721,6 +722,9 @@ class EveryDay(real.Books):
         self.assertEqual(rows, [(one.payment, one.client, 0)])
         self.closes_as_it_says(do)
         self.assertEqual(named()[0], [])
+        for event in r.ask("stripe", "refund_fails", one.payment, 70000):  # and one of the two refunds fails after all: its break is closed, but the money is with us again (round 16, item 14)
+            r.deliver(event)
+        self.assertEqual(named(), ([(one.payment, one.client, 70000)], advice.PAID_TWICE_AGAIN % (700, 0, one.payment)))
 
     def test_he_pays_twice_and_one_of_them_is_by_hand(self):
         """Item 110. Too late for an event: the payment is booked by hand, and the invoice is still open in Finance. Then he pays it by wire as well. He is named until the payment is back with him; the entries by hand are named by then, and taken back."""
@@ -1437,6 +1441,151 @@ class EveryDay(real.Books):
             buys(r, "buy-2")
         buys(r, "buy-3")
         self.assertEqual(self.answers_for(r.clients[0].invoice), [HELD] * 2)
+
+    def test_a_refund_that_failed_after_the_backup(self):
+        """Round 16, item 12. Paid by debit, given back in full, backed up; then the refund fails at Stripe, and the money is with us again. Finance shows the invoice open, and does not even take the event for a media buy. Nobody is asked for it again
+        until the money is back with him or the invoice is paid."""
+        def order(t, r):
+            one = r.clients[0]
+            if self.kind == "media":
+                start = date.today() + timedelta(days=30)
+                got = r.finance("/fin/v1/media-buys", request_id="buy-1", client_id=one.client, media_type="out_of_home", vendor_ref="vendor-billboard-co", description="Digital billboard, four weeks", flight_start=str(start), flight_end=str(start + timedelta(days=28)),
+                                media_cost="1000.00", display="breakout", legal_ref=one.contract)["invoice"]
+                one.invoice = got["invoice_id"]
+                r.finance(f"/fin/v1/invoices/{one.invoice}/decision", content_sha256=got["content_sha256"], decision="approve")
+            one.session = r.page(one)
+            one.payment, self.cents = r.ask("stripe", "debits", one.session)["payment"], r.ask("stripe", "public", one.session)["amount_total"]
+            for e in r.ask("stripe", "settles", one.payment) + r.ask("stripe", "refunds", one.payment, self.cents):
+                r.deliver(e)
+
+        def fails(t, r):
+            r.ask("stripe", "refund_fails", r.clients[0].payment, self.cents)
+        for self.kind, before in (("media", (pays, order)), ("service", (pays, second_invoice, order))):
+            with self.subTest(self.kind):
+                self.doCleanups()
+                self.setUp()
+                self.lived(1, 0, before, (fails,))
+                s, r = self.recovers(), self.w.real
+                one = r.clients[0]
+                self.assertEqual(self.names(self.opens(s)), [("PAID_AND_OPEN_AGAIN", one.invoice)])
+                self.assertEqual(self.answers_for(one.invoice), [HELD] * 2)
+                c, ask = self.asks(s)
+                for e in r.ask("stripe", "refunds", one.payment, self.cents):  # given back once more, and this time it stays
+                    r.deliver(e)
+                self.assertEqual(self.names(ask("check")["report"]), [])
+
+    def test_the_first_refund_fails_after_he_has_paid_again(self):
+        """Round 16, item 16. Paid by our page, given back, paid again by bank or by a second page; then the first refund fails, and the report says to give that back once more. Finance opens the invoice for that, although the second payment stands: he is
+        not asked again, nobody is sent to give the good payment back, and it holds up nothing."""
+        def back(t, r):
+            one = r.clients[0]
+            for e in r.ask("stripe", "settles", one.payment) + r.ask("stripe", "refunds", one.payment, 120000):
+                r.deliver(e)
+
+        def again(t, r):
+            one = r.clients[0]
+            one.first = one.payment
+            if self.by == "bank":
+                r.ask("finance", "bank_line", "1200.00", one.invoice)
+            else:
+                one.session = r.page(one)
+                debits(t, r)
+                for e in r.ask("stripe", "settles", one.payment):
+                    r.deliver(e)
+        for self.by in ("bank", "page"):
+            with self.subTest(self.by):
+                self.doCleanups()
+                self.setUp()
+                self.lived(1, 0, (debits, back, again), ())
+                s, r = self.recovers(), self.w.real
+                self.opens(s)
+                one = r.clients[0]
+                c, ask = self.asks(s)
+                self.assertEqual(ask("yes", ask("check")["yes_to"]), {"held": False})
+                for e in r.ask("stripe", "refund_fails", one.first, 120000):
+                    r.deliver(e)
+                got = ask("check")["report"]
+                self.assertEqual((got["pages"], [(m["payment"], m["do"]) for m in got["surplus"]]), ([], [(one.first, advice.PAID_TWICE_AGAIN % (1200, 0, one.first))]))
+                for e in r.ask("stripe", "refunds", one.first, 120000):  # as it says
+                    r.deliver(e)
+                self.assertEqual((r.ask("finance", "status_of", one.invoice), self.answers_for(one.invoice)), ("issued", [HELD] * 2))  # before anybody compares again (item 22)
+                got = ask("check")
+                for m in got["report"]["missing"]:  # Finance knows a refund of this payment up to this sum already, and does not book another one by itself
+                    self.assertEqual(self.does(m), "hand")
+                got = ask("check")
+                self.assertEqual((r.ask("finance", "status_of", one.invoice), self.names(got["report"]), got["report"]["surplus"], got["report"]["missing"]), ("issued", [("PAID_AND_SHOWN_OPEN", one.invoice)], [], []))
+                self.assertIn(advice.NOTHING_TO_DO, got["report"]["pages"][0]["do"])
+                self.assertIn("nothing is to be done", got["next"])
+                self.assertNotIn("INVOICES_ARE_HELD", [n["word"] for n in after_recovery.notices(c, {}, int(time.time()))])
+                self.assertEqual((self.answers_for(one.invoice), self.answers_for(r.ordered("other-work", one))), ([HELD] * 2, [False] * 2))
+                self.same_books()
+
+    def test_a_dispute_that_was_lost_and_is_won_after_the_backup(self):
+        """Round 16, item 13. Finance has closed it and refuses every event of it. So it is booked by hand at once, against what the loss was booked to; then nothing is missing, 1300 is empty and the client owes nothing for it. The invoice is open again
+        in Finance and the money is with us: nobody asks him for it."""
+        def lost(t, r):
+            p = r.clients[0].payment
+            for e in r.ask("stripe", "disputes", p) + r.ask("stripe", "dispute_ends", p, False):
+                self.assertEqual(r.deliver(e), 200)
+        self.lived(1, 0, (pays, lost), (lambda t, r: r.ask("stripe", "dispute_ends", r.clients[0].payment, True),))
+        s, r = self.recovers(), self.w.real
+        one = r.clients[0]
+        self.assertEqual(self.names(self.opens(s)), [("PAID_AND_SHOWN_OPEN", one.invoice)])
+        c, ask = self.asks(s)
+        rows = ask("check")["report"]["missing"]
+        self.assertEqual({m["by"] for m in rows}, {"hand"})
+        for m in rows:
+            self.assertTrue(m["do"].startswith(advice.LOST_FOR_GOOD), m["do"])
+            self.does(m)
+        got = ask("check")
+        self.assertEqual((got["report"]["missing"], got["report"]["disagree"]), ([], []))
+        self.assertEqual(ask("yes", got["yes_to"]), {"held": False})
+        self.assertEqual(self.answers_for(one.invoice), [HELD] * 2)
+        balances, t = {}, r.tokens["finance"]
+        journal = json.loads(r.route("finance", "GET", "/fin/v1/journal/zbm/entries", {"Authorization": "Bearer " + t["service"], "X-Andre-Approval-Token": t["andre"], "X-FIN-Caller-Token": t["callers"]["onboarding"]})[1])["entries"]
+        for e in journal:
+            for x in e["lines"]:
+                balances[x["account"]] = balances.get(x["account"], 0) + recovery_books.cents(x["debit"]) - recovery_books.cents(x["credit"])
+        self.assertEqual((balances["1300"], balances["1060"]), (0, got["report"]["stripe_balance_cents"]))
+
+    def test_a_held_draft_is_not_rejected(self):
+        """Round 16, item 5. The backup holds a draft; it was approved, got its page and was paid after that. Finance would let a person reject it, and the same work would be charged again under a new number."""
+        def draft(t, r):
+            one = r.clients[0]
+            if self.kind == "media":
+                start = date.today() + timedelta(days=30)
+                self.draft = r.finance("/fin/v1/media-buys", request_id="buy-1", client_id=one.client, media_type="out_of_home", vendor_ref="vendor-billboard-co", description="Digital billboard, four weeks", flight_start=str(start), flight_end=str(start + timedelta(days=28)),
+                                       media_cost="1000.00", display="breakout", legal_ref=one.contract)["invoice"]
+            else:
+                self.draft = r.finance("/fin/v1/invoices", "onboarding", request_id="order-42", entity="zbm", client_id=one.client, kind="service", lines=[{"line_code": "seo_audit_services", "quantity": 1, "unit_price": "1200.00"}], payment_methods=["ach", "card"], legal_ref=one.contract)["invoice"]
+            one.invoice = self.draft["invoice_id"]
+
+        def approved_and_paid(t, r):
+            r.finance(f"/fin/v1/invoices/{self.draft['invoice_id']}/decision", content_sha256=self.draft["content_sha256"], decision="approve")
+            r.clients[0].session = r.page(r.clients[0])
+            r.clients[0].payment = r.ask("stripe", "debits", r.clients[0].session)["payment"]
+            r.ask("stripe", "settles", r.clients[0].payment)
+        for self.kind in ("media", "service"):
+            with self.subTest(self.kind):
+                self.doCleanups()
+                self.setUp()
+                self.lived(1, 0, (pays, draft), (approved_and_paid,))
+                s, r = self.recovers(), self.w.real
+                one = r.clients[0]
+                self.assertEqual(self.names(self.opens(s)), [("PAID_PAGE_UNKNOWN", one.invoice)])
+                for event in r.ask("stripe", "all_events"):
+                    r.deliver(event)
+                c, ask = self.asks(s)
+                self.assertEqual(ask("yes", ask("check")["yes_to"]), {"held": False})
+
+                def rejects():
+                    return r.finance(f"/fin/v1/invoices/{one.invoice}/decision", content_sha256=self.draft["content_sha256"], decision="reject")["invoice"]["status"]
+                with self.assertRaisesRegex(real_business.No, "409.*A void would not stop that payment"):
+                    rejects()
+                for event in r.ask("stripe", "refunds", one.payment, r.ask("stripe", "public", one.session)["amount_total"]):
+                    r.deliver(event)
+                self.assertEqual(self.names(ask("check")["report"]), [])
+                self.assertEqual(rejects(), "void")
 
     def test_a_lost_invoice_whose_payment_is_still_on_its_way(self):
         """Item 106. The old order given again is refused; the debit arrives and is booked to no invoice, like a card payment; refunded in full, all is free, and the work gets a new number."""

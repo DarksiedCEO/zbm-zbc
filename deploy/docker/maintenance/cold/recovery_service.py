@@ -276,7 +276,9 @@ class Service:
   if self.unwritten:command=advice.UNWRITTEN
   found=self.found_out if state in ('LOCKED','WAIT') and why['word']!=OTHERS and not self.unwritten else None
   if found and found['accept']:command=advice.ACCEPT+found['accept']
-  elif state=='WAIT' and why.get('names'):command=(advice.NOTHING_OPENED+'see %s. %s'%(re.sub('[^A-Za-z0-9 ,._-]','',why['names'][0])[:70],advice.OTHER_COPY if why.get('copy') else advice.SAME_TRIGGER))[:200]
+  elif state=='WAIT' and why.get('names'):
+   named=re.sub('[^A-Za-z0-9 ,._-]','',why['names'][0]);named=named if len(named)<=80 else named[:60].rstrip()+' ... in full in the output'
+   command=advice.SEE_NAMED%named+(advice.COPY_BEFORE if why.get('copy') else advice.SAME_TRIGGER)
   if quiet is not None:who=quiet or None;word='NO_ANSWER_FOR_15_MINUTES_WHILE_RECOVERY_RUNNING';command=HEARD
   shut=state in ('LOCKED','REOPEN') or broke or quiet is not None
   return {'run':co.doc['run'] if co is not None and co.doc else 'cold-'+'0'*32,'kind':'fine' if state=='OPEN' else 'shut' if shut else 'way','word':word[:96],'member':who,'limit':None if shut else WHOLE+LATE if state=='RUNNING' else LATE if state=='CHECKS' else None,'command':command,'open':state=='OPEN','opened':None,'notices':[],'refusal':None}

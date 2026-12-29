@@ -4,11 +4,11 @@ The coordinator keeps on its own volume how far the log of each of the five had 
 before anybody is started: a service that starts writes on its own log and on the Ledger, and a sound one that has written on an older Ledger does not fit the right one any more.
 If the coordinator's own volume is older too, it cannot know it; a person has to (advice.PUT_BACK)."""
 import time
-import advice
+import advice,log_reconcile
 from condition import ends
 from leftover import there
 from owner_wire import MEMBERS,Refused,again
-SILENT='a volume could not be compared with what was seen on it; deploy it again first'
+SILENT=log_reconcile.UNREAD_NOW
 UNREADABLE='what was seen on the volumes cannot be read; recover from the backup'
 def ask(c,m,key,**question):
  """No answer, or one that says nothing: None. It is never taken for a good one."""
@@ -19,7 +19,11 @@ def lacking(c,states):
  known,lost=ends(c.root);out=[];silent=[]
  for m in MEMBERS:
   if m not in known or states[m].get('phase')=='OPEN':continue
-  end,sha,lines,at=known[m];said=ask(c,m,'compared',inspect='log',known=[end,sha])
+  end,sha,lines,at=known[m]
+  for left in (2,1,0): # one read that failed says nothing: it is asked again for a moment
+   said=ask(c,m,'compared',inspect='log',known=[end,sha])
+   if not left or type(said)is not dict or type(said.get('reaches'))is bool:break
+   time.sleep(1)
   if type(said)is not dict or type(said.get('reaches'))is not bool:silent.append(m)
   elif not said['reaches']:
    here=(said.get('here') or [0,None,0])[2] # as many lines are missing at least; a log that went another way may have as many as were seen, and nobody can say how many of them are the same
@@ -36,7 +40,7 @@ def agree(c,states):
   tip=v.get('tip');mark=marks.get(m) or [0,'']
   if not tip:out['silent'].append(m)
   elif tip!=mark and tip[0]>=mark[0]:out['ahead'].append(m)
-  elif 0<tip[0]<mark[0] and states[m].get('phase')!='OPEN':
+  elif tip[0]<mark[0] and states[m].get('phase')!='OPEN':
    n=mark[0]-tip[0] # a list of more than one line needs its exact name, never only the wish to see it
    if n>1 and not states[m].get('names_a_list') or m=='seo' and not v.get('settles'):out['older'].append((m,n))
    elif not v.get('settles'):out['behind'].append(m)

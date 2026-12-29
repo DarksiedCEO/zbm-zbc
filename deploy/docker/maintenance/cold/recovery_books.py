@@ -21,7 +21,7 @@ import json
 import re
 import time
 
-from advice import WHOSE, BEFORE_A_VOID, BOOK_NOTHING, BRINGS_IT_TOO, BY_HAND, CLOSE_THE_PAGE, ENDS_BY_A_FACT, ENDS_UNPAID, ENDS_BY_THE_MONEY, NOT_ANEW, EVENT, ITS_INVOICE_IS_LOST, IT_STAYS, NEVER_BOOKED, LOOK_AT_THE_BANK, MAY_COME_LATER, NO_PAGE_AT_ALL, NOT_BY_HAND, ONE_ENTRY, PAID_TWICE, PAID_TWICE_BY_HAND, PAID_TWICE_NOT_BOOKED, PAYS_TWICE_SOON, THE_BANK_DECIDES, CLOSE_THE_BREAK, NOT_BOOKED_YET, SETTLED, TAKE_IT_BACK, WAYS
+from advice import LOST_FOR_GOOD, WHOSE, GIVE_IT_BACK_AGAIN, BANK_FIRST, NOTHING_TO_DO, MONEY_OF_A_VOID, PAID_TWICE_AGAIN, BEFORE_A_VOID, BOOK_NOTHING, BRINGS_IT_TOO, BY_HAND, CLOSE_THE_PAGE, ENDS_BY_A_FACT, ENDS_UNPAID, ENDS_BY_THE_MONEY, NOT_ANEW, EVENT, ITS_INVOICE_IS_LOST, IT_STAYS, NEVER_BOOKED, LOOK_AT_THE_BANK, MAY_COME_LATER, NO_PAGE_AT_ALL, NOT_BY_HAND, ONE_ENTRY, PAID_TWICE, PAID_TWICE_BY_HAND, PAID_TWICE_NOT_BOOKED, PAYS_TWICE_SOON, THE_BANK_DECIDES, CLOSE_THE_BREAK, NOT_BOOKED_YET, SETTLED, TAKE_IT_BACK, WAYS
 
 STRIPE_BALANCE = '1060'
 PAGES, ROWS = 100, 100  # of one list
@@ -523,7 +523,7 @@ def compare(books, stripe, account, live, now, accepted=None, named=(), works=Fa
     for d in stripe.disputes.values():
         if (known.get(d['id']) or {}).get('status') != d['status'] and not any(m['whose'] == d['id'] for m in (*missing, *ways)):  # it moved without money
             # Stripe can still send what happened since the backup; what is older is only told, or the hold would never end
-            (missing if now - seconds(books.until) < AGAIN and d['created'] >= seconds(books.since) and not decided(books, d['id']) else states).append(
+            (missing if now - seconds(books.until) < AGAIN and d['created'] >= seconds(books.since) and not decided(books, d['id']) and not lost_for_good(books, d['id']) else states).append(
                 {'type': 'dispute', 'what': DISPUTED, 'whose': d['id'], 'fee': False, 'id': d['id'], 'source': None, 'payment': bare(d.get('payment_intent')), 'cents': 0, 'state': d['status'], 'at': d['created'], 'by': 'event',
                  'do': EVENT % f'the newest charge.dispute event of {d["id"]}'})
     for d in sorted(set(known) - set(stripe.disputes)):
@@ -594,6 +594,12 @@ def back_with_him(stripe, payment):
     return back
 
 
+def held_of(stripe, payment):
+    """What of it is with us, in cents."""
+    charge = next(c for c in reversed(list(stripe.charges.values())) if bare(c.get('payment_intent')) == payment)
+    return max(0, charge['amount'] - back_with_him(stripe, payment))
+
+
 def with_us(stripe, payment):
     """Can money of this payment be with us, or still come? None: no. Its own state says it, as Finance's checkout reads it; a state that nobody knows holds. What is back with him in full is not with us."""
     if not payment:
@@ -632,6 +638,10 @@ def pages(books, stripe, missing, now, named=(), works=False, backup_lines=None)
         booked = r and not str(r.get('status')).startswith('unapplied') and r.get('invoice_id')
         return bool(booked) and booked in invoices
 
+    def stands_by_bank(invoice):
+        """A bank line that Finance has booked to this invoice and that nobody has given back."""
+        return any(r.get('invoice_id') == invoice and not r.get('stripe') and r.get('status') == 'matched' for r in books.kept['receipts'].values())
+
     def why(s):
         invoice, payment = s['client_reference_id'], bare(s.get('payment_intent'))
         # a page that is done and names no payment: nobody knows what comes of it
@@ -640,12 +650,19 @@ def pages(books, stripe, missing, now, named=(), works=False, backup_lines=None)
             if not state and s['status'] != 'open' or state and home(payment):
                 return None
             return 'OPEN_PAGE_UNKNOWN' if not state else 'PAID_INVOICE_UNKNOWN' if invoice not in invoices else 'PAID_AND_UNAPPLIED' if receipt else 'PAID_PAGE_UNKNOWN'
-        if (invoices.get(invoice) or {}).get('status') == 'paid' or not state and s['status'] != 'open':
+        if (invoices.get(invoice) or {}).get('status') == 'paid':
+            return None
+        if not state and receipt and receipt.get('invoice_id') == invoice and stands_by_bank(invoice):  # this one was given back, and Finance has opened the invoice for it, although other money pays it (round 16, item 16)
+            return 'PAID_AND_SHOWN_OPEN'
+        if not state and s['status'] != 'open':
             return None
         if not state:
             return None if s['id'] in known else 'OPEN_PAGE_UNKNOWN'
         if receipt:
-            return 'PAID_AND_UNAPPLIED' if receipt.get('status') == 'unapplied' else None  # else it was this invoice's once: a dispute or a failed debit has opened it again
+            # It was this invoice's, and a refund, a dispute or a failed debit has opened it again. The money says whether that is still so, not the receipt (round 16, item 12)
+            if receipt.get('invoice_id') not in (None, invoice):
+                return None
+            return {'unapplied': 'PAID_AND_UNAPPLIED', 'refunded': 'PAID_AND_OPEN_AGAIN'}.get(receipt.get('status'), 'PAID_AND_SHOWN_OPEN')  # given back on purpose, and it failed; or it stands, also after a dispute that was won
         if state == 'succeeded' and payment and payment not in comes:  # it is here, and nothing is missing in the books: somebody has booked it by hand
             return 'PAID_BY_HAND'
         return None if s['id'] in known else 'PAID_PAGE_UNKNOWN'  # its event is still to come, and settles it only if Finance knows the page
@@ -658,12 +675,17 @@ def pages(books, stripe, missing, now, named=(), works=False, backup_lines=None)
         """The open invoices of this client that were made since the loss: one of them may be this very work, ordered anew before anybody read this."""
         return sorted(n for n, i in invoices.items() if n != s['client_reference_id'] and i.get('client_id') == client and i.get('status') not in ('paid', 'void') and since(books.came[('invoices', n)], seconds(books.born.get(n)), backup_lines, s['created']))
 
+    def once_more(payment):
+        if any(d['status'] not in CLOSED for d in stripe.disputes.values() if bare(d.get('payment_intent')) == payment):
+            return '. ' + BANK_FIRST
+        return '' if any(f['status'] == 'pending' for f in stripe.refunds.values() if bare(f.get('payment_intent')) == payment) else GIVE_IT_BACK_AGAIN
+
     def row(s, reason):
         invoice, payment, cents = s['client_reference_id'], bare(s.get('payment_intent')), s.get('amount_total')
         client = (invoices.get(invoice) or {}).get('client_id')
         anew = []
-        do = f'nobody is asked for this money again: {WAYS[reason]}. ' + (ENDS_UNPAID if reason == 'OPEN_PAGE_UNKNOWN' else ENDS_BY_THE_MONEY if lost(s) else ENDS_BY_A_FACT)
-        if not lost(s) and reason != 'OPEN_PAGE_UNKNOWN':
+        do = f'nobody is asked for this money again: {WAYS[reason]}. ' + (ENDS_UNPAID if reason == 'OPEN_PAGE_UNKNOWN' else ENDS_BY_THE_MONEY if lost(s) else NOTHING_TO_DO if reason == 'PAID_AND_SHOWN_OPEN' else ENDS_BY_A_FACT + (once_more(payment) if reason == 'PAID_AND_OPEN_AGAIN' else ''))
+        if not lost(s) and reason not in ('OPEN_PAGE_UNKNOWN', 'PAID_AND_SHOWN_OPEN'):
             anew = made_since(s, client)[:20]
             do += '. ' + NOT_ANEW + (': ' + ', '.join(anew) if anew else '')
         if lost(s):
@@ -720,6 +742,16 @@ def still_released(before, rows):
     return {'released_for': kept, 'released': sorted(n for n, x in kept.items() if standing and standing <= set(x))}
 
 
+TAKEN_BACK = ('refunded', 'charged_back', 'returned')  # receipts of Finance whose money no longer pays their invoice
+
+
+def came_back(books, stripe, payment, receipt):
+    """Andre has closed Finance's break for this payment, and that is his decision. Has Stripe given money of it to us after that: a refund that failed, a dispute that was won?"""
+    closed = [seconds((b.get('resolution') or {}).get('at') or b.get('resolved_at')) for b in books.kept['breaks'].values() if b.get('receipt_id') == receipt and b.get('leg') == 'unapplied_cash' and b.get('status') == 'resolved']
+    whose = {payment} | {n for n, d in stripe.disputes.items() if bare(d.get('payment_intent')) == payment}
+    return bool(closed) and any(t['amount'] > 0 and t['created'] >= max(closed) for n, t in stripe.lines.items() if stripe.about.get(n, (None, None))[0] in (GIVEN_BACK, DISPUTED) and stripe.about[n][1] in whose)
+
+
 def surplus(books, stripe, rows, moving=()):
     """Money for an invoice that was paid with other money: he pays twice. Nobody is asked for more, so nothing is held; but it stays named, from the time when it is still under way until it is back with him AND Finance's break for it
     is closed. A break that is only explained as a matter of timing ends nothing."""
@@ -738,10 +770,18 @@ def surplus(books, stripe, rows, moving=()):
                 left = charge['amount'] - back_with_him(stripe, payment) if charge and state == 'succeeded' else s.get('amount_total')
                 disputed = any(d['status'] not in CLOSED for d in stripe.disputes.values() if bare(d.get('payment_intent')) == payment)
                 out.append({**row, 'left': left, 'do': PAYS_TWICE_SOON if state == 'pending' else THE_BANK_DECIDES if disputed else PAID_TWICE_NOT_BOOKED if payment in moving else PAID_TWICE_BY_HAND % (left // 100, left % 100, payment)})
+        elif r.get('invoice_id') == invoice:  # it was Finance's own payment of this invoice. The money of it is with us, and the invoice is void, or was paid with other money too (round 16, items 12 and 14)
+            others = [n for n, x in books.kept['receipts'].items() if x.get('invoice_id') == invoice and x.get('status') not in TAKEN_BACK]
+            if state and (rec.get('status') == 'void' or rec.get('status') == 'paid' and (r.get('status') in TAKEN_BACK or others and max(others, key=lambda n: books.came[('receipts', n)]) != name)):
+                left = held_of(stripe, payment)
+                disputed = any(d['status'] not in CLOSED for d in stripe.disputes.values() if bare(d.get('payment_intent')) == payment)
+                out.append({**row, 'left': left, 'do': THE_BANK_DECIDES if disputed else (MONEY_OF_A_VOID if rec['status'] == 'void' else PAID_TWICE_AGAIN) % (left // 100, left % 100, payment)})
+        elif row['break'] is None and state and not r.get('invoice_id') and rec.get('status') == 'paid' and came_back(books, stripe, payment, name):
+            left = held_of(stripe, payment)
+            out.append({**row, 'left': left, 'do': PAID_TWICE_AGAIN % (left // 100, left % 100, payment)})
         elif row['break'] and not r.get('invoice_id') and rec.get('status') == 'paid':  # one that Finance does not know was not paid with other money (item 94)
             disputes = [d for d in stripe.disputes.values() if bare(d.get('payment_intent')) == payment]
-            charge = next(c for c in reversed(list(stripe.charges.values())) if bare(c.get('payment_intent')) == payment)
-            left = max(0, charge['amount'] - back_with_him(stripe, payment)) if state else 0
+            left = held_of(stripe, payment) if state else 0
             entry = next((e['entry_id'] for e in reversed(books.journal) if (payment in str(e.get('idempotency_key')) or str(e.get('idempotency_key')) in {'F7l|' + d['id'] for d in disputes}) and any(x['account'] in (STRIPE_BALANCE, '1300') and cents(x['credit']) for x in e['lines']) and e.get('memo_code') != 'F13f'), None)
             out.append({**row, 'left': left, 'do': THE_BANK_DECIDES if any(d['status'] not in CLOSED for d in disputes) else PAID_TWICE % (left // 100, left % 100, payment) if left else NOT_BOOKED_YET if payment in moving else CLOSE_THE_BREAK % (row['break'], row['break'], entry) if entry else NOT_BOOKED_YET})
     return sorted(out, key=lambda x: x['payment'])[:LISTED]
@@ -750,7 +790,7 @@ def surplus(books, stripe, rows, moving=()):
 def is_open(report):
     """What still wants a person, in one place: whoever says that nothing is to be done, or that the watch is over, asks here. -> {what: how many}, only what there is."""
     rows = report.get('pages', ())
-    out = {'lost': sum(map(stands, rows)), 'held': len({p['invoice'] for p in rows}), 'same_work': len(held_by_name(report)), 'twice': len(report.get('surplus', ()))}
+    out = {'lost': sum(map(stands, rows)), 'held': len({p['invoice'] for p in rows if p.get('why') != 'PAID_AND_SHOWN_OPEN'}), 'same_work': len(held_by_name(report)), 'twice': len(report.get('surplus', ()))}
     return {k: n for k, n in out.items() if n}
 
 
@@ -770,7 +810,8 @@ def door(report):
     but for those in ``free``, each released by a person. no_void, buys: the invoices that a payment itself names, and the media buys that end
     in a void of one: a void would let the work be ordered and charged anew while the money is on its way. names holds also what stays held after a word ``settled`` (release.stays). numbers: those of lost invoices, never used again (numbers)."""
     rows, released = report['pages'], set(report.get('released', ()))
-    names, everything = {p['invoice'] for p in rows} | set(held_by_name(report)), any(map(stands, rows)) or bool(report.get('one_copy'))  # an older copy may lack a payment that was lost since
+    # who has paid twice has paid: once the one payment is given back Finance opens his invoice again, and until the next comparison nobody else would hold it (round 16, item 22)
+    names, everything = {p['invoice'] for p in (*rows, *report.get('surplus', ()))} | set(held_by_name(report)), any(map(stands, rows)) or bool(report.get('one_copy'))  # an older copy may lack a payment that was lost since
     named = [p for p in rows if not p.get('settled')]
     return {'no_void': sorted({p['invoice'] for p in named}), 'buys': sorted({p['buy'] for p in named if p.get('buy')}), 'names': sorted(names), 'all': everything, 'free': sorted(released - names) if everything else [], 'numbers': list(report.get('numbers', ()))}
 
@@ -854,6 +895,12 @@ def row_of(stripe, what, whose, fee, line, moved, payment):
     return {'type': 'fee of ' + t['type'] if fee else t['type'], 'what': what, 'whose': whose, 'fee': fee, 'id': line, 'source': bare(t.get('source')), 'payment': payment, 'cents': moved, 'at': t['created']}
 
 
+def lost_for_good(books, dispute):
+    """Finance has closed it as lost, and refuses every event that says otherwise."""
+    d = books.kept['stripe_disputes'].get(dispute) or {}
+    return bool(d.get('finalized')) and d.get('status') == 'lost'
+
+
 def decided(books, dispute):
     """Finance has heard of this dispute and answered with a break for Andre: no other event of it books anything, and none is asked for."""
     return books.heard('charge[.]dispute[.].*', {dispute}, status='dispute_anomaly_break')
@@ -913,6 +960,11 @@ def told(key, line, moved, books, stripe, now, clients):
         heard = books.heard('charge[.]dispute[.]funds_' + ('withdrawn' if t['amount'] < 0 else 'reinstated'), {whose}) or books.heard('charge[.]dispute[.].*', {whose}, at + CLOCKS) or decided(books, whose)
     else:
         heard = heard_of(what, whose, line, moved, books, stripe)
+    if what == DISPUTED and t['amount'] > 0 and lost_for_good(books, whose):
+        # Finance has booked the loss for good and refuses every event of it. What it took from then (F7l) is given back there: 1300 has been empty since (round 16, item 13)
+        took = next((x['account'] for e in books.journal if e.get('idempotency_key') == 'F7l|' + whose for x in e['lines'] if cents(x['debit'])), None)
+        m = row_of(stripe, what, whose, fee, line, moved, payment)
+        return {**m, 'by': 'hand', 'do': LOST_FOR_GOOD + in_two_lines(m if fee else {**m, 'fee': True} if took == '5030' else {**m, 'what': FAILED, 'whose': payment}, clients)}
     if what == DISPUTED and state not in CLOSED and not heard and now - at >= AGAIN:
         return {**on_its_way(kind, what, whose, line, moved, moved, state, at, payment), 'by': 'wait'}
     return advised(row_of(stripe, what, whose, fee, line, moved, payment), event, at, heard, now, clients)

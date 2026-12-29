@@ -148,7 +148,7 @@ def told(root, part, waits=None, check=None, blind=None, first=''):
     settled = lambda p: {**p, 'do': p['do'].split(advice.NO_PAGE_AT_ALL)[0] + advice.IS_SETTLED} if p.get('settled') and p.get('do') else p
     value = {**value, 'held_by_client': by_client, 'pages': list(map(settled, value['pages']))}  # so that letting go is quick
     text, now = canonical(value).decode(), int(time.time())
-    if not waits and not blind and there(root / YES) and not over(root) and now - last(root, now) >= BLIND:
+    if not waits and not blind and there(root / YES) and not over(root, now) and now - last(root, now) >= BLIND:
         blind = UNKNOWN  # whoever asks: an old comparison is no word about today
     return {'sha256': digest(value), 'parts': len(text) // PART + 1, 'text': text[part * PART:(part + 1) * PART], 'held': waits, 'yes_to': yes_to(value), 'last_compared': utc(value.get('compared_at')), 'next': first + next_step(root, value, waits, check, blind)}
 
@@ -265,6 +265,29 @@ def first_question(c):
     return says
 
 
+def on_the_disk(root, value):
+    """The copies that say exactly this."""
+    return [name for name, v in copies_of_the_report(root).items() if v == json.loads(canonical(value))]
+
+
+def look_again(c):
+    """What release.came_between has not come to: an answer was lost, or the program ended. Asked at every look."""
+    try:
+        if report(c.root).get('look_again'):
+            with one_at_a_time(c):
+                if not under_way(c):
+                    begins(c, looks_again)
+    except (Refused, OSError):
+        pass
+
+
+def looks_again(c):
+    try:
+        release.came_between(c)
+    except (Refused, OSError, ValueError, KeyError, TypeError):
+        pass  # the next look asks again
+
+
 def door_asked(c):
     """Before a comparison or a word changes the report: only the report of before tells whether this volume is older than the door. Without an answer nothing is changed (item 124)."""
     with c.__dict__.setdefault('names_lock', threading.RLock()):
@@ -358,6 +381,7 @@ def compare_now(c):
             raise
         before = {'books_until': lost_until(c.root), 'pages': [], 'made_anew': int(time.time()), 'anew': True}  # what cannot be known again counts as held: no word of a person is left
     books, new = judged(c, provider_recovery.transport_from_key(c.stripe_key, wanted['mode']), wanted, newer(c), time.time, SHOW, before['books_until'], before['pages'], before)
+    new.update({'look_again': before['look_again']} if before.get('look_again') else {})
     new.update({'made_anew': before['made_anew']} if before.get('made_anew') and any(map(stands, new['pages'])) else {})
     keep_report(c.root, {**new, 'business': before['business'] if 'business' in before else looked_at(lambda: business(c, books)), **asked_in_vain(c, books.kept)})
     c.compared_with = [boot, books.end]
@@ -415,6 +439,9 @@ def yes(c, name):
             ended = again(lambda: c.clients['finance'].call('/submit', order(c, name, log_end)))
         except NoAnswer:
             raise Refused('Finance does not answer; the yes may still take effect. ' + advice.ASK_REPORT) from None
+        except Refused:
+            (c.root / ASKED).unlink(missing_ok=True)  # it was heard and refused: no answer of it can have been lost (late)
+            raise
         if ended != {'held': False}:
             raise Refused('the hold did not end')
     publish(c.root / YES, canonical(said))
@@ -460,15 +487,15 @@ def last(root, now):
     return 0 if noted < 0 else max([at for at in (noted, given(root)) if at <= now], default=0)
 
 
-def over(root):
-    """Only a comparison ends the watch: a real one, after the time in which an event can still come, that found nothing."""
-    return (watching(root)['over'] or 0) > given(root)
+def over(root, now=None):
+    """Only a comparison ends the watch: a real one, after the time in which an event can still come, that found nothing. A time that lies ahead was written by a wrong clock and ends nothing, as in last."""
+    return given(root) < (watching(root)['over'] or 0) <= (time.time() if now is None else now)
 
 
 def not_compared(c, now):
     """(why, for how many hours), or None. It asks how old the last success is, not whether something failed: so it also sees what hangs, and what nobody began."""
     at = last(c.root, now)
-    return None if now - at < BLIND or over(c.root) else (getattr(c, 'watch_why', None) or (VOLUME if watching(c.root)['compared'] < 0 or not the_yes(c.root)['yes_to'] else UNKNOWN), (now - at) // 3600 if at else 0)
+    return None if now - at < BLIND or over(c.root, now) else (getattr(c, 'watch_why', None) or (VOLUME if watching(c.root)['compared'] < 0 or not the_yes(c.root)['yes_to'] else UNKNOWN), (now - at) // 3600 if at else 0)
 
 
 def compared(c, value, names, now, **more):
@@ -482,7 +509,7 @@ def compared(c, value, names, now, **more):
 
 def watch(c, now):
     """Asked at every look. Once a day it compares, and shuts and holds nothing. Whatever keeps it from that is kept as a reason (not_compared tells it)."""
-    if not there(c.root / YES) or not c.stripe_key or over(c.root):
+    if not there(c.root / YES) or not c.stripe_key or over(c.root, now):
         return
     first, at = watching(c.root)['first'], last(c.root, now)
     if first and 0 <= now - first['at'] < TWICE or not first and now - at < DAY and whole(c.root) or 0 <= now - getattr(c, 'watch_refused', -AGAIN_AFTER) < AGAIN_AFTER:
@@ -540,7 +567,7 @@ def about_names(c, states):
         if there(c.root / RESULT):
             value = report(c.root)
             pages, settled = value['pages'], [p for p in value['pages'] if p.get('settled')]
-            out = add('INVOICES_ARE_HELD', pages, 2 if any(map(stands, pages)) else 0) + add('A_PAYMENT_IS_SETTLED_BY_A_PERSON', settled) + add('INVOICES_MAY_BE_FOR_THE_SAME_WORK', [{'invoice': n, **i} for n, i in held_by_name(value).items()]) + add('MONEY_BELONGS_TO_NO_INVOICE', [{**p, 'cents': p['left']} for p in value.get('surplus', ())])
+            out = add('INVOICES_ARE_HELD', [p for p in pages if p.get('why') != 'PAID_AND_SHOWN_OPEN'], 2 if any(map(stands, pages)) else 0) + add('A_PAYMENT_IS_SETTLED_BY_A_PERSON', settled) + add('INVOICES_MAY_BE_FOR_THE_SAME_WORK', [{'invoice': n, **i} for n, i in held_by_name(value).items()]) + add('MONEY_BELONGS_TO_NO_INVOICE', [{**p, 'cents': p['left']} for p in value.get('surplus', ())])
             if value.get('one_copy'):
                 out.append({'word': ONE_COPY, 'member': 'coordinator', 'what': None, 'used': 0, 'limit': 0})
             if value.get('asked_unread') and not value.get('asked'):
@@ -576,7 +603,7 @@ def about_money(c, states, now):
             return add('NEW_MONEY_IS_HELD', yes_to(value), len(value['missing']), 0 if c.stripe_key else 1)
         if not there(c.root / YES):
             return []
-        if over(c.root):
+        if over(c.root, now):
             return add('THE_WATCH_AFTER_THE_RECOVERY_IS_OVER') if c.stripe_key else []
         seen, why = watching(c.root), not_compared(c, now)
         once = seen['first'] and not 0 <= now - seen['first']['at'] < 2 * AGAIN_AFTER
