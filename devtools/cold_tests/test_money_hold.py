@@ -243,7 +243,7 @@ class Door(unittest.TestCase):
             return c
 
         def names(who=NS()):
-            return recovery_controller.hold_names(who, lambda **b: o.dispatch("/submit", {"member": "finance", "boot": "b", **b}), {"pages": [{"invoice": name, "lost": False}]})
+            return recovery_controller.hold_names(who, lambda **b: o.dispatch("/submit", {"member": "finance", "boot": "b", **b}), recovery_books.door({"pages": [{"invoice": name, "lost": False}]}), None)
         with patch.object(money_hold, "named", wraps=money_hold.named) as reads:
             first = page()
             at_work.wait(5)
@@ -497,11 +497,11 @@ class OpenOwner(unittest.TestCase):
     def test_the_list_of_held_invoices(self):
         """Whole or not at all, in every phase in which it can come; and a yes names the list that stands."""
         o = self.owner(phase="VERIFIED_CLOSED")
-        (o.source / "fin_log.jsonl").write_bytes(b"{}\n")
+        (o.source / "fin_log.jsonl").write_bytes(b'{"data":{}}\n')
         names = ["fin-inv-%026d" % n for n in range(120)]
 
         def tell(which, /, **more):
-            return recovery_controller.hold_names(NS(), lambda **body: o.dispatch("/submit", {"member": "finance", "boot": "b", **body, **more}), rows(which))
+            return recovery_controller.hold_names(NS(), lambda **body: o.dispatch("/submit", {"member": "finance", "boot": "b", **body, **more}), recovery_books.door(rows(which)), recovery_books.end_of(b'{"data":{}}\n'))
 
         def rows(which):
             return {"pages": [{"invoice": n, "lost": n == names[7], "page": "cs_7", "client": None, "cents": 5} for n in which], "released": []}
@@ -518,7 +518,7 @@ class OpenOwner(unittest.TestCase):
         self.assertEqual(money_hold.named(o.root), whole)
         o.dispatch("/submit", {"member": "finance", "boot": "b", "action": "money-hold", "report_sha256": SHA})
         o.phase, o.front.opened = "OPEN", True
-        yes = {"member": "finance", "boot": "b", "action": "money-yes", "report_sha256": SHA, "log_end": "1-" + hashlib.sha256(b"{}").hexdigest()}
+        yes = {"member": "finance", "boot": "b", "action": "money-yes", "report_sha256": SHA, "log_end": "1-" + hashlib.sha256(b'{"data":{}}').hexdigest()}
         with self.assertRaisesRegex(Refused, "held invoices is another one"):
             o.dispatch("/submit", {**yes, "names_sha256": recovery_books.digest(recovery_books.door(rows(names[:2])))})
         tell(names[:3])
@@ -528,7 +528,7 @@ class OpenOwner(unittest.TestCase):
         log = o.source / "fin_log.jsonl"
         invoice = lambda n: canonical({"data": {"ops": [["put", {"coll": "invoices", "id": n, "rec": {}}]]}}) + b"\n"
         log.write_bytes(invoice(names[0]))
-        opens = lambda which, end: recovery_controller.hold_names(NS(), lambda **body: o.dispatch("/submit", {"member": "finance", "boot": "b", **body}), {**rows(which), "read_to": end})
+        opens = lambda which, end: recovery_controller.hold_names(NS(), lambda **body: o.dispatch("/submit", {"member": "finance", "boot": "b", **body}), recovery_books.door(rows(which)), end)
         end, stood = recovery_books.end_of(log.read_bytes()), money_hold.named(o.root)
         log.write_bytes(invoice(names[0]) * 2 + invoice(names[1]))
         with self.assertRaisesRegex(Refused, advice.ORDERED_SINCE):
@@ -575,19 +575,24 @@ class Yes(unittest.TestCase):
             word = {p["page"]: p.get("settled") for p in (before or {}).get("pages", ())}  # as the real one: a word of a person comes from the report of before
             pages = {"pages": [{**p, "settled": p.get("settled") or word.get(p["page"])} for p in self.pages]}
             return NS(end=self.log, kept=release.kept(self.finance_log)), {**self.report(until), **pages, **{k: (before or {}).get(k, {}) if self.pages else {} for k in ("stay_held", "let_go")}, **recovery_books.still_released(before or {}, self.pages)}
-        self.finance_log, self.people = b"", {}
+        self.finance_log, self.people, self.door = b"", {}, money_hold.NOTHING
         self.enterContext(patch.object(recovery_controller, "judged", judged))
         self.enterContext(patch.object(recovery_controller, "observation", lambda co, member, key, sample: self.finance_log if key == "finance-log" else self.people))
         self.enterContext(patch("provider_recovery.transport_from_key", lambda *_: None))
 
     def finance(self, path, body):
         if path == "/status":
-            return {"new_money_held": self.holds, "held_invoices": {"sha256": recovery_books.digest(self.door), "turn": self.door["turn"]} if getattr(self, "door", None) else None}
+            return {"new_money_held": self.holds, "held_invoices": {"sha256": recovery_books.digest(self.door), "turn": self.door["turn"]}}
         if body["action"] == "money-names":
             self.coming = (self.coming if body["part"] else "") + body["text"]  # in parts, as the wire takes it
             if body["part"] < body["parts"] - 1:
                 return {"named": None}
-            self.door = json.loads(self.coming)
+            listed = json.loads(self.coming)
+            if not money_hold.only_shuts(self.door, listed):  # as the real one (recovery_owner.names)
+                self.door = money_hold.joined(self.door, listed)
+                if recovery_books.touched(self.finance_log, body.get("read_to")) != {"made": set(), "money": set(), "nobody": False}:
+                    raise Refused(advice.ORDERED_SINCE)
+            self.door = listed
             self.listed = self.door["names"]
             return {"named": body["sha256"]}
         if self.holds and body["log_end"] != self.log:
@@ -597,7 +602,7 @@ class Yes(unittest.TestCase):
         return {"held": False}
 
     def report(self, until="day 1"):
-        return {"account": "acct_x", "mode": "TEST", "books_until": until, "missing": self.missing, "disagree": self.disagree, "on_its_way": self.ways, "pages": self.pages, "long": "x\"" * 22000, "compared_at": 1900000000}
+        return {"account": "acct_x", "mode": "TEST", "books_until": until, "missing": self.missing, "disagree": self.disagree, "on_its_way": self.ways, "pages": self.pages, "log_end": recovery_books.end_of(getattr(self, "finance_log", b"")), "long": "x\"" * 22000, "compared_at": 1900000000}
 
     def check(self):
         return ask(self.me, ["check"], sleep=lambda _: time.sleep(.001))
@@ -966,7 +971,11 @@ class Yes(unittest.TestCase):
         self.assertEqual((bool(got["pages"][0]["settled"]), got.get("made_anew"), self.door["all"]), (True, None, False))
         # Finance cannot read its own list: that says nothing against this volume
         self.c.door_known, self.c.clients["finance"].call = False, lambda path, body: {"held_invoices": None} if path == "/status" else real(path, body)
-        after_recovery.names_stand(self.c)
+        asks = after_recovery.again
+        with patch.object(after_recovery, "again", lambda ask, *seconds: asks(ask, .1)):
+            after_recovery.names_stand(self.c)
+        self.assertEqual((after_recovery.whole(self.c.root), self.door["all"]), (False, True))  # round 18: unknown is not none
+        after_recovery.compare_now(self.c)
         self.assertTrue(after_recovery.whole(self.c.root))
         # the door has another list, and only the second copy can be read: that one is never put aside
         self.breaks(recovery_controller.REPORTS[0])
@@ -987,10 +996,9 @@ class Yes(unittest.TestCase):
         def call(path, body):
             if away and body.get("action") == "money-names":
                 raise Refused("the list of held invoices is not whole")
-            said = real(path, body)
-            if body.get("action") == "money-names" and between:
+            if body.get("action") == "money-names" and between and after_recovery.report(self.c.root).get("look_again"):  # the list of the word, and not that of its comparison
                 ordered(*between)
-            return said
+            return real(path, body)
         self.c.clients["finance"].call = call
         for late in (False, True):
             ordered("N")
@@ -1001,8 +1009,7 @@ class Yes(unittest.TestCase):
             if late:
                 self.assertEqual(said["state"], "NOT_IN_FORCE_YET")
                 away.clear()
-                after_recovery.names_stand(self.c)
-                after_recovery.look_again(self.c)
+                after_recovery.at_the_look(self.c, {})
                 self.c.check_worker.join(5)
             else:
                 self.assertEqual((said["state"], [i["invoice"] for i in said["held_too"]], said["next"]), ("DONE", [name["M"]], advice.HELD_TOO))
@@ -1027,18 +1034,17 @@ class Yes(unittest.TestCase):
     def looks(self):
         """The look, until nothing is left to be done."""
         for _ in range(4):
-            after_recovery.names_stand(self.c, {"sha256": recovery_books.digest(self.door), "turn": self.door["turn"]})
-            after_recovery.look_again(self.c)
+            after_recovery.at_the_look(self.c, {"sha256": recovery_books.digest(self.door), "turn": self.door["turn"]})
             if getattr(self.c, "check_worker", None):
                 self.c.check_worker.join(5)
 
     def test_the_door_opens_last(self):
         """Round 17, item 1. A word ``settled`` is broken off at each step in turn, and at each the program ends or goes on: whenever the door is open for all, what was ordered in between is held by its name. And the word is never lost (item 14)."""
-        name, seen = {x: "fin-inv-" + x * 26 for x in "ANM"}, set()
+        name, seen, words = {x: "fin-inv-" + x * 26 for x in "ANM"}, set(), []
         self.lost("A")
         keep, real = recovery_controller.keep_report, self.c.clients["finance"].call
         for ends in (False, True):
-            for step in range(9):
+            for step in range(16):
                 self.orders("N")
                 self.check()
                 sha, count = self.word("settled", "pi_A")["sha256"], [0]
@@ -1058,10 +1064,10 @@ class Yes(unittest.TestCase):
                     breaks("after the list")
                     return said
 
-                def kept(root, report):
+                def kept(root, report, *above):
                     self.orders("N", "M")  # after the reading that he was shown
                     breaks("before the report")
-                    said = keep(root, report)
+                    said = keep(root, report, *above)
                     breaks("after the report")
                     return said
                 self.c.clients["finance"].call = call
@@ -1073,11 +1079,12 @@ class Yes(unittest.TestCase):
                     self.c.door_known = False
                 self.looks()
                 got = after_recovery.report(self.c.root)
-                said = step > 0  # before the first writing nothing was done
+                said = bool(got["pages"][0].get("settled"))
+                words.append(said)
                 self.assertEqual((bool(got["pages"][0].get("settled")), got.get("one_copy"), "look_again" in got, self.door["all"], name["M"] in self.door["names"]), (said, None, False, not said, said), (ends, step))
                 if said:
                     self.word("settled-undo", "pi_A", self.word("settled-undo", "pi_A")["sha256"])
-        self.assertEqual(len(seen), 8)
+        self.assertEqual((len(seen), {True, False} - set(words)), (8, set()))
 
     def word_or_not(self, *words):
         try:
@@ -1098,8 +1105,8 @@ class Yes(unittest.TestCase):
             self.assertEqual((after_recovery.report(self.c.root)["stay_held"][m]["for"] if m in after_recovery.report(self.c.root)["stay_held"] else None, self.door["all"]), (["cs_B"], True))
             with self.assertRaisesRegex(Refused, "read once more"):
                 self.word("release", m)
-        self.assertIsNone(self.c.check)
         self.looks()
+        self.assertIsNone(self.c.check)
         self.assertEqual((after_recovery.report(self.c.root)["stay_held"][m]["for"], self.door["all"]), (["cs_A", "cs_B"], False))
         self.assertEqual([p["payment"] for p in self.word("release", m)["shown"]["unexplained"]], ["pi_A", "pi_B"])
 
@@ -1130,16 +1137,17 @@ class Yes(unittest.TestCase):
         call, sent = self.c.clients["finance"].call, []
 
         def refuses(path, body):
-            if "read_to" in body:
+            if "read_to" in body and after_recovery.report(self.c.root).get("read_once_more"):
                 sent.append(body)
                 raise Refused("the list of held invoices is not whole")
             return call(path, body)
         self.c.clients["finance"].call = refuses
         self.assertEqual(self.word("settled", "pi_A", self.word("settled", "pi_A")["sha256"])["state"], "IN_FORCE")
-        after_recovery.names_stand(self.c, {})
-        self.assertEqual((len(sent), self.door["all"], "read_to" in after_recovery.report(self.c.root)), (1, True, True))
+        with self.assertRaisesRegex(Refused, "is not whole"):
+            after_recovery.names_stand(self.c, {})
+        self.assertEqual((len(sent), self.door["all"]), (2, True))
         self.word("settled-undo", "pi_A", self.word("settled-undo", "pi_A")["sha256"])
-        self.assertFalse({"read_to", "look_again"} & set(after_recovery.report(self.c.root)))
+        self.assertFalse({"look_again"} & set(after_recovery.report(self.c.root)))
         self.c.clients["finance"].call = call
         self.word("settled", "pi_A", self.word("settled", "pi_A")["sha256"])
         self.assertEqual((self.c.look_why, self.door["all"]), (None, False))
@@ -1157,12 +1165,10 @@ class Yes(unittest.TestCase):
         sha, real, more = self.word("settled", "pi_A")["sha256"], self.c.clients["finance"].call, iter(("M", "K"))
 
         def call(path, body):
-            if "read_to" in body:
+            if "read_to" in body and after_recovery.report(self.c.root).get("look_again"):
                 x = next(more, None)
                 if x:
                     self.finance_log += recovery_books.json.dumps({"at": "2026-12-01T00:00:00Z", "data": {"ops": [["put", {"coll": "invoices", "id": "fin-inv-" + x * 26, "rec": {"client_id": "acme", "total": "1.00", "status": "issued"}}]]}}).encode() + b"\n"
-                if recovery_books.ordered_since(self.finance_log, body["read_to"]):
-                    raise Refused(advice.ORDERED_SINCE)
             return real(path, body)
         self.c.clients["finance"].call = call
         said = self.word("settled", "pi_A", sha)
@@ -1171,8 +1177,9 @@ class Yes(unittest.TestCase):
         end = recovery_books.end_of(log)
         again = log.splitlines()[0] + b"\n"
         made = log.replace(b"M" * 26, b"Q" * 26).splitlines()[-2] + b"\n"
-        self.assertEqual([recovery_books.ordered_since(x, end) for x in (log, log + again, log + b'{"data":{"ops":[["journal",{}]]}}\n', log + made, log[5:], log + b"{", b"")], [False, False, False, True, True, True, True])
-        self.assertEqual([recovery_books.ordered_since(x, recovery_books.end_of(b"")) for x in (b"", log)], [False, True])
+        nothing = {"made": set(), "money": set(), "nobody": False}
+        self.assertEqual([recovery_books.touched(x, end) != nothing for x in (log, log + again, log + b'{"data":{"ops":[["journal",{}]]}}\n', log + made, log[5:], log + b"{", b"")], [False, False, False, True, True, True, True])
+        self.assertEqual([recovery_books.touched(x, recovery_books.end_of(b"")) != nothing for x in (b"", log)], [False, True])
 
     def pending(self):
         """A word whose second reading has not come."""
@@ -1198,10 +1205,11 @@ class Yes(unittest.TestCase):
         """Round 17, item 11. The look of the coordinator itself, and a comparison in between does not take the task away."""
         for compares in (False, True):
             self.pending()
-            if compares:
-                self.check()
-                self.assertTrue(after_recovery.report(self.c.root)["look_again"])
-            self.assertTrue(self.door["all"])
+            if compares:  # it does the second look itself, before its list is at the door; and what it says to the person is of after that
+                got = self.check()
+                self.assertEqual((self.door["all"], got["yes_to"], self.c.check["yes_to"]), (False, recovery_books.yes_to(after_recovery.report(self.c.root)), got["yes_to"]))
+            else:
+                self.assertTrue(self.door["all"])
             looks = self_open.SelfOpen.__new__(self_open.SelfOpen)
             looks.c, looks.states = self.c, {"finance": {"phase": "OPEN", "held_invoices": {"sha256": recovery_books.digest(self.door), "turn": self.door["turn"]}}}
             with patch.object(self_open, "over", lambda root: True):
@@ -1248,7 +1256,7 @@ class Yes(unittest.TestCase):
             left = [takes]
 
             def publish(path, raw):
-                if path.name in recovery_controller.REPORTS:
+                if path.name in recovery_controller.REPORTS and b'"settled":{"at"' in raw:
                     if not left[0]:
                         raise OSError(28, "No space left on device")
                     left[0] -= 1
@@ -1564,8 +1572,10 @@ class Yes(unittest.TestCase):
         self.assertEqual((look(now + 402 * day), self.listed), ([("THE_WATCH_AFTER_THE_RECOVERY_IS_OVER", None, 0, 0)], []))
 
     def books(self, **invoices):
-        """The log of Finance as it is now."""
-        self.finance_log = b"".join(canonical({"data": {"ops": [["put", {"coll": "invoices", "id": "fin-inv-" + x * 26, "rec": {"client_id": client, "total": total, "status": status, "drafted_at": "2026-12-01T00:00:00Z"}}]]}}) + b"\n" for x, (client, total, status) in invoices.items())
+        """The log of Finance as it is now: it grows. If one is not there any more it is another log."""
+        was, self.in_the_log = getattr(self, "in_the_log", {}), dict(invoices)
+        new = {x: v for x, v in invoices.items() if was.get(x) != v} if set(was) <= set(invoices) else invoices
+        self.finance_log = (self.finance_log if set(was) <= set(invoices) else b"") + b"".join(canonical({"data": {"ops": [["put", {"coll": "invoices", "id": "fin-inv-" + x * 26, "rec": {"client_id": client, "total": total, "status": status, "drafted_at": "2026-12-01T00:00:00Z"}}]]}}) + b"\n" for x, (client, total, status) in new.items())
 
     def word(self, *words):
         return ask(self.me, list(words), sleep=lambda _: time.sleep(.001))
@@ -1607,7 +1617,7 @@ class Yes(unittest.TestCase):
             self.word("release", new)
 
     def test_a_release_and_the_word_about_another_payment(self):
-        """Item 104. A release was given while P was settled, so P was not shown. The word about P is taken back: the release does not answer for it. One that was given while both stood does, and is there again."""
+        """Item 104. A release was given while P was settled, so P was not shown. The word about P is taken back: the release does not answer for it. Nor does one that was given while both stood: he says it again."""
         name = {x: "fin-inv-" + x * 26 for x in "ABNM"}
         self.pages = [{"invoice": name[x], "why": "PAID_INVOICE_UNKNOWN", "page": "cs_" + x, "payment": "pi_" + x, "client": None, "cents": 120000, "lost": True, "made": "d", "created": 9e9} for x in "AB"]
         self.books(N=("acme", "1200.00", "issued"), M=("acme", "1200.00", "issued"))
@@ -1621,9 +1631,10 @@ class Yes(unittest.TestCase):
         says("release", name["N"])
         self.assertEqual(self.door["free"], [name["M"], name["N"]])
         says("settled-undo", "pi_A")
-        self.assertEqual(self.door["free"], [name["M"]])
+        self.assertEqual(self.door["free"], [])  # round 18: to take a word back lets nobody out, also not by a release of before it
         self.check()
-        self.assertEqual(self.door["free"], [name["M"]])
+        self.assertEqual(self.door["free"], [])
+        says("release", name["M"])
         self.assertEqual({p["payment"] for p in self.word("release", name["N"])["shown"]["unexplained"]}, {"pi_A", "pi_B"})
         says("release", name["N"])
         self.assertEqual(self.door["free"], [name["M"], name["N"]])
@@ -1644,6 +1655,7 @@ class Yes(unittest.TestCase):
         self.finance_log += b"".join(canonical({"data": {"ops": [["put", {"coll": "breaks", "id": n, "rec": {"leg": leg, "status": status}}]]}}) + b"\n" for n, leg, status in (("b1", "stripe_unknown_session", "open"), ("b2", "stripe_unknown_session", "resolved"), ("b3", "unapplied_cash", "open")))
         self.assertEqual(self.word("settled", "pi_A")["shown"]["before_a_void"]["breaks"], ["b1"])
         self.books(**{x: ("acme", "1.00", "issued") for x in "BDEFGH"})
+        self.pages[0]["made"] = "e"
         with patch.object(release, "SHOWN", 4):
             again = self.word("settled", "pi_A", shown["sha256"])
         self.assertEqual((again["state"], len(again["shown"]["open_invoices"]), again["shown"]["and_more"], self.door["all"]), ("SHOWN", 4, 2, True))
@@ -1678,7 +1690,7 @@ class Yes(unittest.TestCase):
                 told = {n["word"]: n for n in after_recovery.notices(self.c)}["INVOICES_MAY_BE_FOR_THE_SAME_WORK"]
                 self.assertEqual((told["used"], told["what"].split(",")[0]), (len(wants), names["B"] + " acme 1200.00"))
                 self.assertEqual((self.door["all"], self.door["names"]), (False, held))
-                self.pages = [{**self.pages[0], "settled": {"at": 1}}]
+                self.pages = [dict(self.pages[0])]
                 first = self.check()
                 self.assertEqual(self.door["names"], held)
                 let_go = names[wants[-1]]
@@ -1695,7 +1707,7 @@ class Yes(unittest.TestCase):
                 self.word("settled", "pi_A", shown["sha256"])
                 # a release answers for this payment only, and one that was given before the word for none (item 74)
                 self.word("release", let_go, self.word("release", let_go)["sha256"])
-                self.pages = [{**self.pages[0], "settled": {"at": 1}}, {**self.pages[0], "page": "cs_2", "payment": "pi_2", "settled": None}]
+                self.pages = [dict(self.pages[0]), {**self.pages[0], "page": "cs_2", "payment": "pi_2", "settled": None}]
                 self.check()
                 self.word("release", names["C"], self.word("release", names["C"])["sha256"])
                 self.assertEqual((self.door["all"], names["C"] in self.door["free"]), (True, True))
@@ -1746,8 +1758,9 @@ class Yes(unittest.TestCase):
             sent.append({"member": "finance", "boot": "b", **body})
             return o.dispatch("/submit", sent[-1])
         co = NS()
-        recovery_controller.hold_names(co, ask, first)
-        recovery_controller.hold_names(co, ask, second)
+        (root / "fin_log.jsonl").write_bytes(b"")
+        for which in (first, second):
+            recovery_controller.hold_names(co, ask, recovery_books.door(which), "0-")
         self.assertLess(sent[0]["number"], sent[-1]["number"])
         with self.assertRaisesRegex(Refused, "a later list"):
             o.dispatch("/submit", sent[0])
@@ -1759,8 +1772,8 @@ class Yes(unittest.TestCase):
         self.check()
         inside, order = threading.Event(), []
 
-        def slow(c, ask, report):
-            order.append(len(report["pages"]))
+        def slow(c, ask, listed, read_to):
+            order.append(len(listed["names"]))
             inside.set()
             time.sleep(.2)
         with patch.object(recovery_controller, "hold_names", slow):

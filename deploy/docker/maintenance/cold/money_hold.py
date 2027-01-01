@@ -71,6 +71,18 @@ def waits(control):
 NOTHING = {'no_void': [], 'buys': [], 'names': [], 'all': False, 'free': [], 'numbers': [], 'turn': 0}
 
 
+def joined(old, new):
+    """What either of two lists holds, in every field. It keeps the number of the old one: so a coordinator that starts anew knows that the door has not taken its list yet, and no more."""
+    both = {k: sorted({*old[k], *new[k]}) for k in ('no_void', 'buys', 'names', 'numbers')}
+    free = {n for n in (*old['free'], *new['free']) if not any(v['all'] and n not in v['free'] for v in (old, new))}
+    return {**both, 'all': old['all'] or new['all'], 'free': sorted(free - set(both['names'])), 'turn': old['turn']}
+
+
+def only_shuts(old, new):
+    """Does the new list let nothing go that the old one holds?"""
+    return old is not None and {**joined(old, new), 'turn': new['turn']} == {k: sorted(set(v)) if type(v) is list else v for k, v in new.items()}
+
+
 def fits(v):
     """The list as recovery_books.door makes it."""
     return type(v) is dict and set(v) == set(NOTHING) and type(v['all']) is bool and type(v['turn']) is int and all(type(v[k]) is list and all(type(n) is str for n in v[k]) for k in set(NOTHING) - {'all', 'turn'})
@@ -82,12 +94,16 @@ def name(control, listed):
 
 def named(control):
     """The list of what is held, or None if the volume does not say it."""
-    try:
-        path = Path(control) / NAMED
-        listed = json.loads(read(path, 1048576)) if there(path) else NOTHING
-        return listed if fits(listed) else None
-    except (OSError, ValueError, RuntimeError, TypeError):
-        return None
+    path = Path(control) / NAMED
+    for left in (2, 1, 0):
+        try:
+            listed = json.loads(read(path, 1048576)) if there(path) else NOTHING
+            return listed if fits(listed) else None
+        except (ValueError, RuntimeError, TypeError):
+            return None
+        except OSError:  # one read that failed says nothing about the list (twice.copies)
+            time.sleep(.2 if left else 0)
+    return None
 
 
 def says(control):

@@ -8,6 +8,8 @@ import json
 import os
 import re
 import shutil
+import signal
+import threading
 import time
 import unittest
 import unittest.mock
@@ -757,6 +759,96 @@ class EveryDay(real.Books):
                 got = ask("check")
                 self.assertEqual((got["report"]["pages"], HELD in self.answers_for(one.invoice)), ([], ends == "settles"))  # all that is due is here, and more: nobody is asked for it, also after this word (item 28)
 
+    def one_client(self):
+        """After a recovery and the yes: one client who has paid by card before the backup."""
+        self.lived(1, 0, (pays,), ())
+        s, r = self.recovers(), self.w.real
+        self.opens(s)
+        c, ask = self.asks(s)
+        self.assertEqual(ask("yes", ask("check")["yes_to"]), {"held": False})
+        return r, r.clients[0], c, ask
+
+    def test_a_word_is_about_this_moment(self):
+        """Round 18, item 1. Whatever came since the last comparison is in what he reads; what comes while he says it keeps the name shut; and without a comparison nothing is let out."""
+        r, one, c, ask = self.one_client()
+        one.invoice = r.ordered("order-42", one)
+        r.ask("finance", "bank_line", "500.00", one.invoice)
+        ask("check")
+        r.ask("finance", "bank_line", "300.00", one.invoice, "b")
+        shown = ask("release", one.invoice)
+        self.assertEqual(shown["shown"]["numbers"]["bank"], 80000)
+        c.stripe_key, key = None, c.stripe_key
+        with self.assertRaises(Refused) as no:
+            ask("release", one.invoice, shown["sha256"])
+        self.assertEqual(str(no.exception), (advice.NOTHING_IS_LET_OUT % advice.NO_KEY + advice.GIVE_KEY)[:600])
+        c.stripe_key, real, late = key, recovery_controller.judged, [1]
+
+        def judged(*a):
+            said = real(*a)
+            if late:
+                late.clear()
+                r.ask("finance", "bank_line", "400.00", one.invoice, "c")
+            return said
+        with unittest.mock.patch.object(recovery_controller, "judged", judged):
+            said = ask("release", one.invoice, shown["sha256"])
+        self.assertEqual((said["state"], said["next"], self.answers_for(one.invoice)), ("NOT_IN_FORCE_YET", advice.MONEY_CAME, [HELD] * 2))
+        now = int(time.time())
+        after_recovery.watch(c, now)
+        self.assertFalse(after_recovery.under_way(c))
+        after_recovery.watch(c, now + after_recovery.SOON + 5)  # within minutes, and not tomorrow
+        self.soon(lambda: not after_recovery.under_way(c), 60)
+        said = self.word(ask, "release", one.invoice)
+        self.assertEqual((said["numbers"]["bank"], self.answers_for(one.invoice), "since" in ask("check")["report"]), (120000, [HELD] * 2, False))  # all of it is here now: his word is taken, and nobody is asked
+
+    def test_what_finance_has_not_heard_holds_the_name(self):
+        """Round 18, item 8. Paid by card and by wire. The card payment goes back, and the comparison comes before Finance hears it: shown paid, and held until it has heard, line by line; then it is open, all is here, and nobody gets a page."""
+        for how in ("a refund", "a dispute", "a refund, after a release", "a pair that hides itself"):
+            with self.subTest(how):
+                self.doCleanups()
+                self.setUp()
+                r, one, c, ask = self.one_client()
+                r.ask("finance", "bank_line", "1200.00", one.invoice)
+                ask("check")
+                if "release" in how:
+                    self.word(ask, "release", one.invoice)
+                if how == "a dispute":
+                    self.happens("disputes")
+                    ask("check")
+                    events = r.ask("stripe", "dispute_ends", one.payment, False)
+                else:
+                    events = r.ask("stripe", "refunds", one.payment, 120000)
+                    if "pair" in how:
+                        events = [*events, *r.ask("stripe", "refund_fails", one.payment, 120000), *r.ask("stripe", "refunds", one.payment, 120000)]
+                after_recovery.compare_by_itself(c, int(time.time()))
+                self.assertEqual((r.ask("finance", "status_of", one.invoice), self.answers_for(one.invoice)), ("paid", [HELD] * 2))
+                for event in events:
+                    r.deliver(event)
+                self.assertEqual(self.answers_for(one.invoice), [HELD] * 2)
+                ask("check")
+                self.assertEqual(self.answers_for(one.invoice), [HELD] * 2)
+
+    def test_an_order_that_is_inside_finance(self):
+        """Round 18, item 6. The same work is ordered anew while the word is said, and Finance needs its time for it, for the Ledger is slow: it is held by its name."""
+        r, ask, (payment,), _ = self.two_lost("pays")
+        c, finance, ledger, made = self.w.c, self.owners["finance"], r.on["ledger"].p.pid, []
+        sha, real = ask("settled", payment)["sha256"], money_hold.joined
+
+        def joined(old, new):
+            if not made and after_recovery.report(c.root).get("look_again"):  # the list of the word is at the door, and now it lets the order in
+                os.kill(ledger, signal.SIGSTOP)
+                threading.Timer(3, lambda: os.kill(ledger, signal.SIGCONT)).start()
+                before = finance.front.passed
+                made.append(threading.Thread(target=lambda: made.append(r.ordered("same-work-inside", r.clients[0]))))
+                made[0].start()
+                self.soon(lambda: finance.front.passed > before, 10)
+            return real(old, new)
+        with unittest.mock.patch.object(money_hold, "joined", joined):
+            ask("settled", payment, sha)
+            made[0].join(30)
+            self.soon(lambda: (after_recovery.at_the_look(c, {}), not after_recovery.report(c.root).get("look_again"))[1], 60)
+        listed = money_hold.named(finance.root)
+        self.assertEqual((listed["all"], made[1] in listed["names"], self.answers_for(made[1])), (False, True, [HELD] * 2))
+
     def test_he_pays_twice_and_one_of_them_is_by_hand(self):
         """Item 110. Too late for an event: the payment is booked by hand, and the invoice is still open in Finance. Then he pays it by wire as well. He is named until the payment is back with him; the entries by hand are named by then, and taken back."""
         def page_and_paid(t, r):
@@ -1155,7 +1247,7 @@ class EveryDay(real.Books):
                 late = [n for n in after_recovery.about_names(c, {}) if n["word"] == "THE_SECOND_LOOK_IS_WAITED_FOR"]
             schedule_state.notices(late)
             self.assertEqual([n["what"] for n in late], [after_recovery.OWNERS])
-        after_recovery.look_again(c)
+        after_recovery.at_the_look(c, {})
         self.soon(lambda: not after_recovery.under_way(c), 60)
         later = r.ordered("work-of-later", r.clients[0])
         got = ask("report")["report"]
@@ -1466,15 +1558,16 @@ class EveryDay(real.Books):
         self.assertEqual((shown["state"], ask(what, name, shown["sha256"])["state"]), ("SHOWN", "DONE"))
         return shown["shown"]
 
+    def buys(self, r, number):
+        """A media buy of the first client, and its invoice."""
+        one, start = r.clients[0], date.today() + timedelta(days=30)
+        got = r.finance("/fin/v1/media-buys", request_id=number, client_id=one.client, media_type="out_of_home", vendor_ref="vendor-billboard-co", description="Digital billboard, four weeks", flight_start=str(start), flight_end=str(start + timedelta(days=28)),
+                        media_cost="1000.00", display="breakout", legal_ref=one.contract)
+        one.buy, one.invoice = got["media_buy"]["buy_id"], got["invoice"]["invoice_id"]
+        r.finance(f"/fin/v1/invoices/{one.invoice}/decision", content_sha256=got["invoice"]["content_sha256"], decision="approve")
+
     def test_a_media_buy(self):
         """Items 64, 69 and 106 at the real Finance. The buy was made before the backup, its page and the debit after it: neither the void of its invoice nor the cancel of the buy goes through. Another buy was made after the backup: its number is refused too."""
-        def buys(r, number):
-            one, start = r.clients[0], date.today() + timedelta(days=30)
-            got = r.finance("/fin/v1/media-buys", request_id=number, client_id=one.client, media_type="out_of_home", vendor_ref="vendor-billboard-co", description="Digital billboard, four weeks", flight_start=str(start), flight_end=str(start + timedelta(days=28)),
-                            media_cost="1000.00", display="breakout", legal_ref=one.contract)
-            one.buy, one.invoice = got["media_buy"]["buy_id"], got["invoice"]["invoice_id"]
-            r.finance(f"/fin/v1/invoices/{one.invoice}/decision", content_sha256=got["invoice"]["content_sha256"], decision="approve")
-
         def debit(t, r):
             one = r.clients[0]
             one.session = r.page(one)
@@ -1483,9 +1576,9 @@ class EveryDay(real.Books):
         def after(t, r):
             debit(t, r)
             t.kept = [r.clients[0].buy, r.clients[0].invoice, r.clients[0].payment]
-            buys(r, "buy-2")
+            self.buys(r, "buy-2")
             debit(t, r)
-        self.lived(1, 0, (pays, lambda t, r: buys(r, "buy-1")), (after,))
+        self.lived(1, 0, (pays, lambda t, r: self.buys(r, "buy-1")), (after,))
         s, r = self.recovers(), self.w.real
         self.assertEqual(self.names(self.opens(s)), sorted([("PAID_PAGE_UNKNOWN", self.kept[1]), ("PAID_INVOICE_UNKNOWN", r.clients[0].invoice)]))
         _, ask = self.asks(s)
@@ -1495,9 +1588,38 @@ class EveryDay(real.Books):
             with self.assertRaisesRegex(real_business.No, "409.*A void would not stop that payment"):
                 r.finance(path, **body)
         with self.assertRaisesRegex(real_business.No, "409.*Take a new number"):
-            buys(r, "buy-2")
-        buys(r, "buy-3")
+            self.buys(r, "buy-2")
+        self.buys(r, "buy-3")
         self.assertEqual(self.answers_for(r.clients[0].invoice), [HELD] * 2)
+
+    def test_money_of_a_void_invoice(self):
+        """Round 18, item 12. A media buy is paid, given back and cancelled, which ends its invoice in a void; then the refund fails. The money is with us and is his: the report says what to give back, and when that is done nothing is said any more."""
+        self.lived(1, 0, (pays, lambda t, r: self.buys(r, "buy-1")), ())
+        s, r = self.recovers(), self.w.real
+        self.opens(s)
+        one = r.clients[0]
+        c, ask = self.asks(s)
+        self.assertEqual(ask("yes", ask("check")["yes_to"]), {"held": False})
+        one.session = r.page(one)
+        paid = r.ask("stripe", "debits", one.session)
+        one.payment = paid["payment"]
+        for event in (*paid["events"], *r.ask("stripe", "settles", one.payment)):
+            r.deliver(event)
+        for event in r.ask("stripe", "refunds", one.payment, 115000):
+            r.deliver(event)
+        got = ask("check")["report"]
+        self.assertEqual((got["pages"], got["missing"], r.ask("finance", "status_of", one.invoice)), ([], [], "issued"))
+        r.finance(f"/fin/v1/media-buys/{one.buy}/cancel")
+        self.assertEqual((r.ask("finance", "status_of", one.invoice), ask("check")["report"]["surplus"]), ("void", []))
+        for event in r.ask("stripe", "refund_fails", one.payment, 115000):
+            r.deliver(event)
+        got = ask("check")
+        row, = got["report"]["surplus"]
+        self.assertEqual((row["do"], row["left"]), (advice.ASK_COMPLIANCE % one.client + advice.MONEY_OF_A_VOID % (1150, 0, one.payment), 115000))
+        self.assertEqual([n["word"] for n in after_recovery.about_names(c, {}) if n["word"].startswith("MONEY")], ["MONEY_BELONGS_TO_NO_INVOICE"])
+        for event in r.ask("stripe", "refunds", one.payment, 115000):  # as he is told
+            r.deliver(event)
+        self.assertEqual((ask("check")["report"]["surplus"], [n for n in after_recovery.about_names(c, {}) if n["word"].startswith("MONEY")]), ([], []))
 
     def test_a_refund_that_failed_after_the_backup(self):
         """Round 16, item 12. Paid by debit, given back in full, backed up; then the refund fails at Stripe, and the money is with us again. Finance shows the invoice open, and does not even take the event for a media buy. Nobody is asked for it again

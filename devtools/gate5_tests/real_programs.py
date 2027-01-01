@@ -248,14 +248,23 @@ class Railway:
             p.send_signal(signal.SIGTERM)
             try:
                 p.wait(45)
-            except subprocess.TimeoutExpired:
-                p.kill()
-                p.wait()
+            except subprocess.TimeoutExpired:  # as the platform does it: the whole container, or its program lives on beside the next one, at the same address and volume
+                with contextlib.suppress(OSError, IndexError):  # it has just ended
+                    os.kill(self.process_1(p), signal.SIGKILL)
+                try:
+                    p.wait(20)
+                except subprocess.TimeoutExpired:
+                    p.kill()
+                    p.wait(20)
+
+    @staticmethod
+    def process_1(p):
+        return int(Path("/proc/%d/task/%d/children" % (p.pid, p.pid)).read_text().split()[0])
 
     def kill(self, name):
-        """The whole container at once, as when the memory runs out: no signal that anybody could answer."""
+        """The whole container at once, as when the memory runs out: no signal that anybody could answer. One that has ended by itself before is an error of the walk, and it says so."""
         p = self.running[name]
-        os.kill(int(Path("/proc/%d/task/%d/children" % (p.pid, p.pid)).read_text().split()[0]), signal.SIGKILL)
+        os.kill(self.process_1(p), signal.SIGKILL)
         p.wait(20)
 
     def close(self):
@@ -739,8 +748,11 @@ class Sitting:
         self.seen[step, "the observer tells"] = event in r.said("observer")
         self.seen[step, "the due comes"] = [r.ended("backup-trigger", 5), json.loads(self.control_file("coordinator", "run.json").read_text()).get("schedule")]
         self.seen[step, "reopened"] = self.reopen()
-        for _ in range(1500):
-            r.get("seo", "/health?" + "x" * 400)
+        asked, end = 0, time.monotonic() + 180  # it takes a few seconds; without an end a service that does not answer costs five seconds each time, two hours in all
+        while asked < 1500 and time.monotonic() < end:
+            asked += r.get("seo", "/health?" + "x" * 400)[0] is not None
+        if asked < 1500:
+            self.differs(step, "seo does not answer: only %d of 1500 answers in 180 s" % asked)
         self.seen[step, "seo has printed more than the old limit, and its logs are bounded"] = [f.stat().st_size <= 131072 for f in sorted((r.volume("seo") / "control").glob("child-*.log"))].count(False)
         r.variables["backup-trigger"]["BACKUP_LAUNCH_ENABLED"] = "1"
         self.backup("a backup after it")

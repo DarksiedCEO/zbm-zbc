@@ -4,6 +4,7 @@ from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from urllib.parse import unquote
 from dual_stack import DualStackMixin
 BODY=15;CLOSING=5 # seconds for a whole body; and what a body still gets once the gate closes, which waits longer than both
+LATE=600 # a request that was sent on and brought no whole answer may still be at work in the service: so long it counts as under way (since). Longer than all that one request of Finance can wait for in a row; a test reads its limits
 class Server(DualStackMixin,ThreadingHTTPServer):
  daemon_threads=True
  block_on_close=False
@@ -27,7 +28,7 @@ class Front:
  def __init__(self,targets,*,bind="127.0.0.1",port=0,alive=None):
   # alive: what GET /health answers while this front is closed (200: the supervisor lives, it does not serve); None: 503 like every path.
   self.alive=alive;self.refuses=self.reads=None # reads: (method,path,body) -> the same, for the few answers that need the body; (method,path) -> does it wait for Andre (money_hold)
-  self.targets=dict(targets);self.ports={};self.servers=[];self.threads=[];self.cv=threading.Condition();self.opened=False;self.active=0;self.dispatched=0;self.passed=0;self.passing=set();self.reading=set();self.slots=threading.BoundedSemaphore(8)
+  self.targets=dict(targets);self.ports={};self.servers=[];self.threads=[];self.cv=threading.Condition();self.opened=False;self.active=0;self.dispatched=0;self.passed=0;self.passing={};self.reading=set();self.slots=threading.BoundedSemaphore(8)
   for member,target in self.targets.items():
    handler=self.handler(target);s=Server((bind,port),handler);s.daemon_threads=True;s.block_on_close=False
    t=threading.Thread(target=s.serve_forever,daemon=True);t.start();self.servers.append(s);self.threads.append(t);self.ports[member]=s.server_port
@@ -46,8 +47,8 @@ class Front:
      cut=end
     self.cv.wait(min(cut,end)-now if min(cut,end)>now else .05)
  def since(self,mark):
-  """Is none of the requests still under way that were let in up to this mark? A new list of money_hold is in force only then. Each ends by its own limit."""
-  with self.cv:return not any(n<=mark for n in self.passing)
+  """Is none of the requests still under way that were let in up to this mark? A new list of money_hold is in force only then. Each ends by its own limit; one without a whole answer by LATE."""
+  with self.cv:now=time.monotonic();self.passing={n:end for n,end in self.passing.items() if end is None or end>now};return not any(n<=mark for n in self.passing)
  def open(self):
   with self.cv:
    if self.active:raise RuntimeError('cannot open with retained front request')
@@ -90,7 +91,7 @@ class Front:
     if owner.alive is not None and not owner.opened and self.command=='GET' and self.path=='/health':return self.respond(200,owner.alive)
     if not plain(self.path):return self.respond(400,b'{"error":"This address is not written plainly."}')
     if not owner.slots.acquire(False):return self.respond(503,b'{"error":"temporarily unavailable"}',{'Retry-After':'60'})
-    admitted=False;conn=None;mine=None
+    admitted=False;conn=None;mine=None;sent=False
     try:
      with owner.cv:
       if not owner.opened:return self.respond(503,b'{"error":"We cannot confirm the result right now; retry the same submission later."}',{'Retry-After':'60'})
@@ -102,7 +103,7 @@ class Front:
      if n<0 or n>1048576 or not self.path.startswith('/') or self.path.startswith('//'):raise ValueError('request bounds')
      data=owner.body(self,n,deadline-20+BODY)
      # Asked once, with the whole request in hand and right before it goes on, for the body may have taken its time: whoever changes the list counts who was let in before (since).
-     with owner.cv:owner.passed+=1;mine=owner.passed;owner.passing.add(mine)
+     with owner.cv:owner.passed+=1;mine=owner.passed;owner.passing[mine]=None
      no=owner.refuses(self.command,self.path) if owner.refuses is not None else False
      after,no=(no,False) if callable(no) else (None,no) # it goes on to the service, and its answer is looked at
      if type(no)is tuple:return self.respond(*no) # an answer of its own (money_hold)
@@ -115,7 +116,7 @@ class Front:
      host,port=target if isinstance(target,tuple) else ('127.0.0.1',target)
      conn=http.client.HTTPConnection(host,port,timeout=max(.001,deadline-time.monotonic()));conn.connect();sock=conn.sock
      with owner.cv:owner.dispatched+=1
-     conn.request(self.command,self.path,data,headers);sock.settimeout(max(.001,deadline-time.monotonic()));r=conn.getresponse();cls=[v for k,v in r.getheaders() if k.lower()=='content-length']
+     sent=True;conn.request(self.command,self.path,data,headers);sock.settimeout(max(.001,deadline-time.monotonic()));r=conn.getresponse();cls=[v for k,v in r.getheaders() if k.lower()=='content-length']
      if len(cls)!=1 or r.getheader('Transfer-Encoding'):raise ValueError('response framing')
      wanted=int(cls[0]);out=bytearray()
      if not 0<=wanted<=2097152:raise ValueError('response bounds')
@@ -125,13 +126,16 @@ class Front:
       sock.settimeout(left);chunk=r.read1(min(65536,wanted-len(out)))
       if not chunk:raise ValueError('incomplete response')
       out.extend(chunk)
-     extra={}
+     sent=False;extra={}
      if r.getheader('Retry-After'):extra['Retry-After']=r.getheader('Retry-After')
      self.respond(r.status,after(r.status,bytes(out)) if after else bytes(out),extra)
     except (OSError,ValueError,http.client.HTTPException):self.respond(503,b'{"error":"We cannot confirm the result right now; retry the same submission later."}',{'Retry-After':'60'})
     finally:
      if conn:conn.close()
      if admitted:
-      with owner.cv:owner.active-=1;owner.passing.discard(mine);owner.cv.notify_all()
+      with owner.cv:
+       owner.active-=1;owner.passing.pop(mine,None)
+       if sent:owner.passing[mine]=time.monotonic()+LATE
+       owner.cv.notify_all()
      owner.slots.release()
   return Handler

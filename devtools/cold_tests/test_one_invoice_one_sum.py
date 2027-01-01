@@ -36,6 +36,7 @@ class Life(Company):
 
     def __init__(self, media=False):
         super().__init__(1)  # another client, who has paid once and of whom nothing is ever said
+        self.unbooked = {}
         self.media, self.paid, self.bank, self.blocked, self.heard, self.said = media, {}, [], False, True, []
         self.inv = {'status': 'issued', 'client_id': 'acme', 'total': '1500.00', **({'media_buy_id': 'fin-buy-1', 'kind': 'media_prepayment'} if media else {})}
         self.rcts, self.brks, self.unknown, self.other, self.behind, self.before, self.written, self.keys = {}, {}, 0, 0, False, None, set(), set()
@@ -43,6 +44,15 @@ class Life(Company):
         self.put('invoices', ONE, **self.inv)
 
     # ---- the oracle
+    @property
+    def behind(self):
+        """Is a line of Stripe missing in the books?"""
+        return self.not_heard or any(self.unbooked.values())
+
+    @behind.setter
+    def behind(self, value):
+        self.not_heard = value
+
     def here(self, name):
         p = self.paid[name]
         return (DUE if p['arrived'] else 0) - sum(c for c, how in p['refunds'] if how == 'stands') - sum(c for c, how in p['disputes'] if how in ('open', 'lost', 'won, not here'))
@@ -115,7 +125,9 @@ class Life(Company):
         if self.heard and key not in self.keys:
             self.keys.add(key)
             self.book(key, cents, other)
-        else:  # not heard; or refunded to the same total for the second time, which Finance takes for the same posting
+        elif self.heard:  # refunded to the same total for the second time, which Finance takes for the same posting; if that one fails too, nothing is missing any more
+            self.unbooked[key.split('|')[1]] = self.unbooked.get(key.split('|')[1], 0) + cents
+        else:
             self.behind = True
 
     def refunded(self, prefix, name, cents):
@@ -185,6 +197,7 @@ class Life(Company):
             name = 'p%d' % len(self.paid)
             self.paid[name] = {'arrived': what == 'page', 'under_way': what == 'debit', 'refunds': [], 'disputes': [], 're': [], 'entry': None}
             self.sessions['cs_' + name] = {'id': 'cs_' + name, 'client_reference_id': ONE, 'status': 'complete', 'payment_intent': 'pi_' + name, 'amount_total': DUE, 'created': self.at, 'expires_at': self.at + 86400}
+            self.marks['pi_' + name] = ONE
             self.writes('stripe_sessions', {}, 'cs_' + name, invoice_id=ONE, status='open')
             if what == 'page':
                 self.pay(name, DUE, book=False)
@@ -237,14 +250,18 @@ class Life(Company):
             self.refunded('F7r', name, -cents)
             if self.heard:
                 p.update(entry='je-%d' % self.n, entry_of=len(p['refunds']) - 1)
+            self.charges['ch_' + name]['amount_refunded'] = self.given(name)
             self.given_back(name, rct, matched)
+            self.hears_of('charge.refunded', 'ch_' + name)
             self.opens('brk_f_%s_%d' % (name, len(p['refunds'])), 'stripe_refund', name)
         elif what == 'refund fails':
             n = next(n for n in reversed(range(len(p['refunds']))) if p['refunds'][n][1] in ('stands', 'under way'))
             cents, rid = p['refunds'][n][0], p['re'][n]
             p['refunds'][n] = (cents, 'failed')
+            self.charges['ch_' + name]['amount_refunded'] = self.given(name)
             self.refunds[rid].update(status='failed', failure_balance_transaction=self.txn(cents, 0, rid, 'refund_failure'))
             self.refunded('F7rr', name, cents)
+            self.hears_of('refund.failed', rid)
             if rct.get('status') in ('refunded', 'partially_refunded', 'unapplied') and not self.media:
                 back = self.given(name)
                 self.writes('receipts', self.rcts, 'rct_' + name, status='unapplied' if not rct.get('invoice_id') else 'partially_refunded' if back else 'matched', stripe={**rct['stripe'], 'refunded': '%.2f' % (back / 100)})
@@ -255,6 +272,7 @@ class Life(Company):
             cents = self.here(name) if what == 'dispute' else max(100, self.here(name) // 2)
             p['disputes'].append((cents, 'open'))
             self.dispute(name, cents, book=False)
+            self.charges['ch_' + name]['disputed'] = True
             tid = self.disputes['du_' + name]['balance_transactions'][0]['id']
             self.moves('F7|' + tid, -cents, '1300')
             self.moves('F7f|' + tid, -1500, '5030')
@@ -279,9 +297,10 @@ class Life(Company):
                     self.writes('receipts', self.rcts, 'rct_' + name, stripe={**rct.get('stripe', {}), 'charged_back': '%.2f' % (cents / 100)})
                     if matched and cents + self.given(name) == DUE:
                         self.writes('receipts', self.rcts, 'rct_' + name, status='charged_back')
-                        self.invoice(status='issued')
+                        self.invoice(status='issued', charged_back='%.2f' % (cents / 100))
                         self.flags(status='payment_returned', payment_returned=True)
                     elif matched:
+                        self.invoice(charged_back='%.2f' % (cents / 100))  # svc_stripe.py writes it on the invoice too, and it stays there whatever pays the invoice later
                         self.opens('brk_d_' + name, 'dispute_receivable', name)
                 elif matched and how == 'won':
                     self.flags(payment_disputed=False)
@@ -305,6 +324,11 @@ class Life(Company):
                     self.writes('breaks', self.brks, 'brk_c_' + n, leg='compliance_hold', status='open', receipt_id='rct_' + n, note='SANCTIONS')
             if any(self.bank):
                 self.invoice(held_compliance=self.held('b1'))
+
+    def hears_of(self, kind, thing):
+        if self.heard:
+            self.events_heard = getattr(self, 'events_heard', 0) + 1
+            self.put('stripe_events', 'evt_h%d' % self.events_heard, type=kind, object_id=thing, status='handled', at=self.when())
 
     def given(self, name):
         return sum(c for c, how in self.paid.get(name, {}).get('refunds', ()) if how in ('stands', 'under way'))
@@ -361,7 +385,7 @@ def broken(x, follow=True):
         no('1 a page', 'a page')
     if ONE in got['quiet'] and not only_known:
         no('3 it is held without a word', 'and is no ordinary debit')
-    if only_known and (rows or r.is_open(got)):
+    if only_known and not any(x.unbooked.values()) and (rows or r.is_open(got)):  # a line that Finance will never book is missing: then it may be named
         no('3 not silent', 'an ordinary debit is named')
     if wants == 'free' and (not page or rows):
         no('1 no page', 'he gets no page, or stays named')

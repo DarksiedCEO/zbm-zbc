@@ -114,7 +114,7 @@ class Readings(unittest.TestCase):
             self.assertEqual(recovery_controller.observation(co, "finance", "finance-log", 1), b"x")
             Path(d, "fin_log.jsonl").write_bytes(b"xy")
             self.assertEqual(recovery_controller.observation(co, "finance", "finance-log", 2), b"xy")
-            self.assertEqual(c.call("/submit", {**order, "sample": 1}), {"state": "PAST"})
+            self.assertEqual(c.call("/submit", {**order, "sample": 1}), {"state": "PAST", "newest": 2})
             v = c.call("/status", {**order, "sample": 2, "offset": 0})
             self.assertEqual((v["state"], v["bytes"]), ("DONE", 2))
 

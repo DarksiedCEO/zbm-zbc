@@ -31,6 +31,7 @@ class Company:
         self.sessions = {}  # the pages that clients pay on
         self.intents = {}  # the state of a payment, where its charge does not say it
         self.left_out = {}  # refunds that Stripe has and its list does not
+        self.hidden, self.marks = set(), {}  # names that Stripe has and its lists do not show; payments that Finance's own page has marked with their invoice (stripe_incoming.py)
         for n in range(clients):
             self.pay(f'c{n}')
             self.at += days_apart * DAY
@@ -116,7 +117,9 @@ class Company:
 
     def payment_intents(self):
         of = {c['payment_intent']: 'processing' if c['status'] == 'pending' else 'requires_payment_method' if c['status'] == 'failed' and not c['failure_balance_transaction'] else 'succeeded' for c in self.charges.values() if c.get('payment_intent')}
-        return {pi: {'id': pi, 'status': state, 'created': self.at, 'livemode': False} for pi, state in {**of, **self.intents}.items()}
+        charge = {c['payment_intent']: c for c in self.charges.values() if c.get('payment_intent')}
+        return {pi: {'id': pi, 'status': state, 'created': charge[pi]['created'] if pi in charge else self.at, 'livemode': False, 'latest_charge': charge[pi]['id'] if pi in charge else None, 'amount': charge[pi]['amount'] if pi in charge else 150000,
+                     'metadata': {'invoice_id': self.marks[pi], 'entity': 'zbm'} if pi in self.marks else {}} for pi, state in {**of, **self.intents}.items()}
 
     def answer(self, path, q):
         if path == '/v1/account':
@@ -124,11 +127,12 @@ class Company:
         if path == '/v1/balance':
             net = sum(t['net'] for t in self.txns.values())
             return {'livemode': False, 'available': [{'amount': 0, 'currency': 'usd'}], 'pending': [{'amount': net, 'currency': 'usd'}, {'amount': self.other_money, 'currency': 'eur'}]}
-        if path.startswith('/v1/disputes/'):
-            return self.disputes.get(path[13:])
-        if path.startswith('/v1/refunds/'):
-            return self.refunds.get(path[12:]) or self.left_out.get(path[12:])
-        rows = list(reversed({'/v1/payouts': self.payouts, '/v1/balance_transactions': self.txns, '/v1/charges': self.charges, '/v1/refunds': self.refunds, '/v1/disputes': self.disputes, '/v1/checkout/sessions': self.sessions, '/v1/payment_intents': self.payment_intents()}[path].values()))
+        lists = {'/v1/payouts': self.payouts, '/v1/balance_transactions': self.txns, '/v1/charges': self.charges, '/v1/refunds': self.refunds, '/v1/disputes': self.disputes, '/v1/checkout/sessions': self.sessions, '/v1/payment_intents': self.payment_intents()}
+        if path not in lists:  # one thing by its name
+            kind, _, name = path.rpartition('/')
+            return lists[kind].get(name) or (self.left_out.get(name) if kind == '/v1/refunds' else None)
+        rows = [x for x in reversed(lists[path].values()) if x['id'] not in self.hidden or set(q) & {'payment_intent', 'charge'}]  # asked for what belongs to one payment Stripe says it
+        rows = [x for x in rows if all(r.bare(x.get(k)) == q[k] for k in ('payment_intent', 'charge') if k in q)]
         at = next((n + 1 for n, x in enumerate(rows) if x['id'] == q.get('starting_after')), 0)
         return {'object': 'list', 'data': rows[at:at + int(q['limit'])], 'has_more': at + int(q['limit']) < len(rows)}
 
@@ -1501,7 +1505,7 @@ class EveryCondition(Any):
         for more, names, wants in (({'surplus': [{'invoice': one}]}, [one], {'twice': 1}), ({'stay_held': {other: {'rests': False}}}, [other], {'same_work': 1}), ({'stay_held': {other: {'rests': True}}}, [], {})):
             self.assertEqual((r.door({'pages': [], **more})['names'], r.is_open({'pages': [], **more})), (names, wants))
         # a payment that has succeeded, and Stripe lists no charge of it: it may be with us; and what is held for two pages rests only when the money of both is back (item 19)
-        self.assertEqual(r.with_us(NS(payment_intents={'pi_p': {'status': 'succeeded'}}, charges={}, refunds={}, disputes={}), 'pi_p'), 'pending')
+        self.assertEqual(r.with_us(r.OfPayments(NS(payment_intents={'pi_p': {'status': 'succeeded'}}, charges={}, refunds={}, disputes={}), 0), 'pi_p'), 'pending')
         pages = NS(sessions={'cs_1': {'status': 'expired'}, 'cs_2': {'status': 'open'}}, payment_intents={}, charges={}, refunds={}, disputes={})
         books = NS(kept={'invoices': {other: {'status': 'issued', 'client_id': 'acme', 'total': '1.00'}}})
         self.assertEqual([r.stay_held(books, pages, [], {'stay_held': {other: {'for': which, 'rests': False}}})['stay_held'][other]['rests'] for which in (['cs_1'], ['cs_1', 'cs_2'])], [True, False])

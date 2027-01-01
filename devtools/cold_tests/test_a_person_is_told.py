@@ -6,6 +6,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import sqlite3
 import threading
 import time
@@ -511,6 +512,44 @@ class TheReport(Sitting):
                 self.assertEqual((len(self.taken(*words)), len(self.taken("A PART WAS NOT UNDERSTOOD", "first: " + name, "deploy the observer and the coordinator again"))), (1, 1), [m.text for m in self.mails])
                 self.assertEqual(len(self.taken("A LOOK FAILS")), 1 if well in list(wrong.get("notices", ())) else 0)
                 self.assertEqual(self.standing()["way"], None)
+
+    def test_every_notice_is_a_mail(self):
+        """Round 18, item 13. Each notice that the coordinator can raise, in each of its kinds, is a mail that is really made, with a subject of its own and what is to be done. The observer and its outbox are the real ones."""
+        held, digest = "fin-inv-" + "A" * 26 + " acme 1200.00", "a" * 64
+        rows = {
+            "STORAGE_HALF": ("STORAGE", "no more clients|coordinator", [("bytes", 60, 100)]), "STORAGE_URGENT": ("URGENT STORAGE", "what to do", [("bytes", 90, 100)]), "START_AT_RISK": ("START AT RISK", "what to do", [("bytes", 90, 100)]), "STORAGE_NOT_MEASURED": ("STORAGE", "what to do", [(None, 0, 0)]),
+            "WOULD_NOT_START_AGAIN": ("WOULD NOT START AGAIN", "what to do", [(None, 0, 0), ("a" * 16, 1, 0)]), "NOBODY_KNOWS_WHETHER_IT_WOULD_START_AGAIN": ("NOBODY KNOWS", "what to do", [(None, 0, 0)]),
+            "NEW_MONEY_IS_HELD": ("NEW MONEY IS", "recovery check|recovery yes|recovery report|BACKUP_RECOVERY_STRIPE_KEY", [(digest, 0, 0), (digest, 2, 0), (digest, 0, 1), (None, 0, 0), (None, 0, 2)]), "NEW_MONEY_IS_HELD_BOOKS_AND_STRIPE_DISAGREE": ("NEW MONEY IS HELD", "what to do", [(None, 2, 0)]),
+            "BOOKS_AND_STRIPE_DIFFER": ("BOOKS AND STRIPE DIFFER", "what to do", [(None, 1, 0), (None, 1, 1)]), "NOBODY_COMPARES_BOOKS_AND_STRIPE": ("NOBODY COMPARES", "BACKUP_RECOVERY_STRIPE_KEY", [(None, 3, 0)]), "BOOKS_AND_STRIPE_ARE_NOT_COMPARED": ("BOOKS NOT COMPARED", "what to do", [(advice.KEY, 31, 0)]),
+            "THE_WATCH_AFTER_THE_RECOVERY_IS_OVER": ("RECOVERY IS OVER", "what to do", [(None, 0, 0)]), "INVOICES_ARE_HELD": ("INVOICES ARE HELD", "what to do", [(held, 1, 0), (held, 1, 1), (held, 1, 2)]), "INVOICES_MAY_BE_FOR_THE_SAME_WORK": ("THE SAME WORK", "recovery release", [(held, 1, 0)]),
+            "MONEY_BELONGS_TO_NO_INVOICE": ("PAID TWICE", "what to do", [(held, 1, 0)]), "INVOICES_WHOSE_MONEY_DOES_NOT_ADD_UP": ("LOOK AT THESE INVOICES", "recovery report|recovery release", [(held, 1, 0)]),
+            "THE_SECOND_LOOK_IS_WAITED_FOR": ("NO PAYMENT PAGES", "recovery settled-undo|recovery check|BACKUP_RECOVERY_STRIPE_KEY", [(None, 0, 0), (advice.OWNERS, 0, 0), (None, 0, 1), (advice.NO_KEY, 0, 1)]), "A_PAYMENT_IS_SETTLED_BY_A_PERSON": ("SETTLED BY YOUR WORD", "recovery settled-undo", [(held, 1, 0)]),
+            "CLIENTS_WERE_TOLD_THAT_WE_CONTACT_THEM": ("CONTACT THESE CLIENTS", "what to do", [(held, 1, 0), (held, 1, 1)]), "WHO_ASKED_FOR_A_PAGE_CANNOT_BE_READ": ("WHO WAITS FOR US", "what to do", [(held, 1, 0), (None, 0, 0)]), "PAGES_CAN_STILL_BE_PAID": ("PAGES ARE OPEN", "what to do", [(held, 1, 1_900_000_000)]),
+            "A_PART_OF_ITS_REPORT_WAS_NOT_UNDERSTOOD": ("A PART WAS NOT UNDERSTOOD", "what to do", [("notices", 1, 0)]), "IT_IS_OPEN_ON_AN_OLDER_VOLUME": ("OLDER VOLUME", "what to do", [(None, 0, 0)]), "A_VOLUME_LACKS_WHAT_WAS_SEEN_ON_IT": ("OLDER VOLUME", "what to do", [(None, 3, 1_900_000_000)]),
+            "NOBODY_CAN_READ_WHAT_WAS_SEEN_ON_THE_VOLUMES": ("BOTH COPIES ARE BAD", "put|volume", [(None, 0, 0)]), "ONE_COPY_OF_WHAT_WAS_SEEN_ON_THE_VOLUMES_COULD_NOT_BE_READ": ("A COPY IS BAD", "again", [(None, 0, 0)]), "ONE_COPY_OF_THE_REPORT_COULD_NOT_BE_READ": ("A COPY IS BAD", "recovery check", [(None, 0, 0)]),
+            "THE_DAILY_LOOK_FAILS": ("A LOOK FAILS", "what to do", [(None, 0, 0)]), "APPLICATION_SAYS_ITS_STORE_IS_DAMAGED": ("DAMAGED", "what to do", [(None, 0, 0)]), "APPLICATION_DOES_NOT_ANSWER": ("NO_ANSWER|NO ANSWER", "what to do", [(None, 0, 0)])}
+        self.assertEqual(set(rows), set(schedule_state.NOTICES))
+        reports, texts = [], {}  # as many in one report as have subjects of their own
+        for word, (subject, way, kinds) in rows.items():
+            for kind in kinds:
+                place = next((x for x in reports if not {re.sub("^URGENT |^START AT RISK", "", subject)} & {re.sub("^URGENT |^START AT RISK", "", rows[w][0]) for w, _ in x}), None)
+                place.append((word, kind)) if place is not None else reports.append([(word, kind)])
+        for report in reports:
+            self.begin(due_in=5 * DAY)
+            call = self.w.c.observer.call
+            start = call("/submit", {"action": "state-begin"})["start"]
+            call("/submit", {**FINE, "start": start, "count": 1, "notices": [{"word": word, "member": "finance", "what": what, "used": used, "limit": limit} for word, (what, used, limit) in report]})
+            self.tick(4 * len(report) + 4)
+            for word, (what, _, limit) in report:
+                subject, way, _ = rows[word]
+                with self.subTest(word, what=what, limit=limit):
+                    got = [m for m in self.mails if re.search("ZBM backup: (finance: )?(%s)" % subject, m.subject) and re.search(way, m.text)]
+                    self.assertEqual(len({m.to for m in got}), len(telling.ADDRESSES), [m.subject for m in self.mails])
+                    if what in schedule_state.TO_DO:  # the cause has a way on of its own
+                        self.assertIn(schedule_state.TO_DO[what][:60], got[0].text)
+                    texts.setdefault(word, set()).add(got[0].text)
+        self.assertEqual({w: len(x) for w, x in texts.items()}, {w: len(kinds) for w, (_, _, kinds) in rows.items()})  # each kind says something else
+        self.assertLess(len(reports), 12)
 
     def test_a_log_or_a_memory_that_cannot_be_read(self):
         """Round 17, items 4 and 7. The harmless step comes first, for the disk may only not have answered for a moment; and the same mail says the way that ends if it did not help."""

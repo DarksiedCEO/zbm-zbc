@@ -15,7 +15,7 @@ import money_hold
 from advice import CHECK_AGAIN, ORDERED_SINCE
 from metadata_retirement import read
 from owner_wire import NoAnswer, Refused, canonical
-from recovery_books import ordered_since, still
+from recovery_books import still, touched
 
 CAP = 4 * 1048576
 ABSENT = 'the application does not know it'
@@ -119,7 +119,7 @@ def install(o):
         if (key, sample) in results:
             return {'state': results[key, sample]['state']}
         if sample <= newest.get(key, -1):
-            return {'state': 'PAST'}
+            return {'state': 'PAST', 'newest': newest[key]}
         if any(v['state'] == 'PENDING' for v in results.values()):
             raise Refused('read capacity')
         for old in [k for k in results if k[0] == key]:
@@ -189,13 +189,23 @@ def install(o):
         raw = ''.join(coming[k] for k in sorted(coming)).encode()
         if sorted(coming) != list(range(parts)) or hashlib.sha256(raw).hexdigest() != body['sha256'] or not money_hold.fits(whole := json.loads(raw)):
             raise Refused('the list of held invoices is not whole')
-        if money_hold.named(o.root) != whole:
-            if 'read_to' in body and ordered_since(native(o, 'finance-log'), body['read_to']):  # this list opens the door, and is made of what stood in the log to there
+        old, this = money_hold.named(o.root), [body['sha256'], body.get('read_to')]
+        opens = old != whole and (not money_hold.only_shuts(old, whole) or whole['turn'] < old['turn'])  # a lower number: of an older volume of the coordinator. It shuts, and the number here never falls
+        if old != whole:
+            # What shuts is taken at once. What opens is made of facts, and they have to be those of now. So Finance's log is asked only when every request that was let in before this moment is through
+            shut = whole if not opens else old and money_hold.joined(old, whole)
+            if shut != old:
+                money_hold.name(o.root, shut)
+            if sent.get('this') != this:
+                sent.update(this=this, mark=o.front.passed)
+        if not o.front.since(sent.get('mark', 0)):
+            raise NoAnswer('a request of before is under way')
+        if opens:
+            if old and whole['turn'] < old['turn']:
+                raise Refused(ORDERED_SINCE)
+            if touched(native(o, 'finance-log'), body.get('read_to')) != {'made': set(), 'money': set(), 'nobody': False}:
                 raise Refused(ORDERED_SINCE)
             money_hold.name(o.root, whole)
-            sent['mark'] = o.front.passed
-        if not o.front.since(sent.get('mark', 0)):  # one that was let in by the list before is still with Finance: asked again until it is through
-            raise NoAnswer('a request of before is under way')
         return {'named': body['sha256']}
 
     def dispatch(path, body):

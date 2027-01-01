@@ -96,7 +96,7 @@ class SelfOpen:
  def names(self):
   """A list of held invoices at Finance that is not that of the last comparison is replaced."""
   finance=self.states.get('finance')or{}
-  if 'held_invoices'in finance and finance.get('phase')=='OPEN' and over(self.c.root) and not after_recovery.under_way(self.c):after_recovery.names_stand(self.c,finance['held_invoices'] or {});after_recovery.look_again(self.c);after_recovery.somebody_asked(self.c,finance['held_invoices'] or {})
+  if 'held_invoices'in finance and finance.get('phase')=='OPEN' and over(self.c.root) and not after_recovery.under_way(self.c):after_recovery.at_the_look(self.c,finance['held_invoices'] or {});after_recovery.somebody_asked(self.c,finance['held_invoices'] or {})
  def fallen(self):
   """A service that has been away or shut for a minute although the work that is under way leaves all five open."""
   self.about=None;w=work(self.c);states={}

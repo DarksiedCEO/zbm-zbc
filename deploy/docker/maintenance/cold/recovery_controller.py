@@ -7,7 +7,7 @@ from owner_wire import MEMBERS,canonical,Refused,same,again as asked_again
 from under_way import SILENCE
 from coordinator import START
 from provider_recovery import Patient
-from recovery_books import Books,Stripe,compare,digest,door,yes_to,SHOW,Refused as Refused_books
+from recovery_books import Books,Short,Stripe,compare,digest,door,yes_to,SHOW,Refused as Refused_books
 from contradiction import contradicts
 from leftover import aside,publish
 
@@ -16,7 +16,9 @@ REPORTS=('recovery-report.json','recovery-report-second.json') # the first one i
 def again(ask):return asked_again(ask,SILENCE)
 def observation(co,member,key,sample):
  base={'member':member,'boot':co.doc['boots'][member],'action':'recovery-read','key':key,'sample':sample}
- again(lambda:co.clients[member].call('/submit',base)) # it reads once for a key and a sample, however often it is asked
+ said=again(lambda:co.clients[member].call('/submit',base)) # it reads once for a key and a sample, however often it is asked
+ if said.get('state')=='PAST': # a coordinator of before had a clock that was ahead: its number is no time, and ours is the next one
+  base['sample']=said['newest']+1;again(lambda:co.clients[member].call('/submit',base))
  end=time.monotonic()+SILENCE;raw=bytearray();identity=None # the owner gives a reading 20 s
  while time.monotonic()<end:
   v=again(lambda:co.clients[member].call('/status',dict(base,offset=len(raw))))
@@ -46,7 +48,10 @@ def account(port,scope,seconds=SILENCE):return Stripe(Patient(port,seconds)._cal
 def judged(co,port,scope,sample,clock,accepted,until=None,named=(),before=None):
  """-> (the books, the report). until: of the first comparison; the time that nobody knows begins there, whatever is booked later. A disagreement counts only if it stands: Stripe is read again after a pause."""
  books=books_of(co,sample,accepted==SHOW);books.until=until or books.until
- look=lambda:compare(books,account(port,scope),scope['account'],scope['mode']=='LIVE',int(clock()),accepted,named,accepted==SHOW,before)
+ compared=lambda:compare(books,account(port,scope),scope['account'],scope['mode']=='LIVE',int(clock()),accepted,named,accepted==SHOW,before)
+ def look():
+  try:return compared()
+  except Short:time.sleep(PAUSE);return compared() # a moment later the list may be whole
  try:return books,look()
  except Refused_books as exc:
   if not hasattr(exc,'accept'):raise
@@ -75,11 +80,11 @@ def business(co,books):
   if set(a['reports_of'])-{a['report_sha256']}:look.append({'what':'a report of this audit was made of something else',**name})
   elif a['status']=='completed' and not a['reports_of']:look.append({'what':'this audit is done and has no report yet',**name})
  return {'acceptances':len(books.acceptances()),'audits':len(audits),'to_look_at':look[:400]}
-def hold_names(co,ask,report):
+def hold_names(co,ask,listed,read_to):
  """Finance's door hears which invoices nobody is asked to pay (money_hold). The list is whole or it is not taken; the same list again is the same list. Each sending has a number that only rises, so an order that was on its way
- for long never takes the place of a later one; sender: this program, for another one counts anew."""
+ for long never takes the place of a later one; sender: this program, for another one counts anew. read_to: the line of Finance's log up to which the facts were read that this list is made of; None: it may only shut."""
  co.sender=getattr(co,'sender',None) or secrets.token_hex(8);co.names_sent=max(int(time.time()*1000),getattr(co,'names_sent',0)+1);number=co.names_sent
- more={'read_to':report['read_to']} if report.get('read_to') else {};listed=door(report);sha=digest(listed);text=canonical(listed).decode();parts=[text[n:n+NAMES] for n in range(0,len(text),NAMES)]
+ more={'read_to':read_to} if read_to else {};sha=digest(listed);text=canonical(listed).decode();parts=[text[n:n+NAMES] for n in range(0,len(text),NAMES)]
  for n,part in enumerate(parts):said=ask(action='money-names',sender=co.sender,number=number,sha256=sha,part=n,parts=len(parts),text=part,**more)
  if said!={'named':sha}:raise Refused('the list of held invoices was not taken')
  return sha
@@ -133,7 +138,7 @@ def execute(value,*,restore,coordinator_factory,provider_factory,clock=time.time
   keep_report(co.root,report);sha=yes_to(report)
   # Before anything opens: Finance's own door waits for Andre from its first request on.
   if finance(action='money-hold',report_sha256=sha)!={'held':True}:raise Refused('new money is not held')
-  hold_names(co,finance,report)
+  hold_names(co,finance,door(report),report.get('log_end'))
   money={'yes_to':sha,**{k:len(report[k]) for k in ('missing','states','on_its_way','by_hand','disagree')},**{k:report[k] for k in ('books_until','stripe_lines','stripe_balance_cents','booked_balance_cents')}}
   co.update(phase='RECOVERY_RECONCILED_CLOSED',recovery={'selected_catalog':loc,'provider':money,'applications':{k:report['business'][k] for k in ('acceptances','audits')},'mode':scope['mode'],'operator_cutoff_used':False})
   co.finish_recovery_bootstrap()
