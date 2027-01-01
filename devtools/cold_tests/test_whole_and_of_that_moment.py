@@ -707,6 +707,19 @@ class Unheard(unittest.TestCase):
         self.assertFalse(found, '\n'.join(map(str, found.values())))
         self.assertGreater(opened, 50)
 
+    def test_a_refund_that_somebody_has_booked_by_hand(self):
+        """Nothing is missing then, but its event can still come, and opens the invoice: the hold does not hang on who has booked it."""
+        x = Life()
+        for step in ('debit', 'page', ('settles', 'p0')):
+            x.does(step)
+        x.heard, x.known = False, 'paid'
+        x.does(('refund', 'p1'))
+        x.at += 60
+        x.book('corr|by-hand', -DUE)
+        got = look(x)
+        self.assertEqual((got['missing'], [d['may_come_later'] for d in got['by_hand']], got['unheard']), ([], [True], [ONE]))
+        self.assertIn(ONE, r.door(got)['names'])
+
     def test_a_refund_that_has_no_line_yet(self):
         """It is under way at Stripe and moves no money there yet. When Finance hears it, it opens the invoice."""
         x = Life()

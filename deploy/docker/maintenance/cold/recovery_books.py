@@ -591,6 +591,7 @@ def compare(books, stripe, account, live, now, accepted=None, named=(), works=Fa
         if any(n['cents'] == moved and stripe.lines[line]['created'] <= n['at'] + CLOCKS for n in by_hand for line, moved in rows[:1]):
             missing += [advised(row_of(stripe, PAID_OUT, whose, False, line, moved, None), None, stripe.lines[line]['created'], 0, now, clients) for line, moved in rows]
     hand, nothing = match(by_hand, missing, [w for w in ways if w['differs'] == w['cents']])
+    by_entry = {m['id'] for d in hand for m in d['lines']}
     for d in hand:
         d['may_come_later'] = any(m['payment'] or m['type'] == OLD_ONES for m in d['lines'])  # an event of tomorrow makes Finance read the whole payment, and then this is in the books twice
         coming = [w for w in d.pop('lines') if w in ways]
@@ -628,7 +629,7 @@ def compare(books, stripe, account, live, now, accepted=None, named=(), works=Fa
     report['numbers'] = numbers(books, stripe, now, before, works and not before.get('anew'))
     report['backup_lines'] = before.get('backup_lines') if works else lines  # so far the log of Finance came from the backup: what stands after it was made since the loss
     young = too_young(books, stripe, now, named) if works and not before.get('anew') else ()  # if no report says what was there before, no page is too young
-    added = sums(books, stripe, missing, now, young, {p: n for n, f in before.get('seen', {}).items() for p in f['payments'] if p in stripe.gone})
+    added = sums(books, stripe, missing, now, young, {p: n for n, f in before.get('seen', {}).items() for p in f['payments'] if p in stripe.gone}, by_entry)
     rows, report['looked'] = looked_at(pages(books, stripe, missing, named, added, young, report['backup_lines']), before)
     report['pages'], report['more_held'] = as_many(rows)
     report['log_end'] = books.end
@@ -790,19 +791,19 @@ def too_young(books, stripe, now, named):
     return {n for n, s in stripe.sessions.items() if n not in before and n not in known and (bare(s.get('payment_intent')) or '') not in there and s['created'] > now - READING}
 
 
-def sums(books, stripe, missing, now, young=(), gone=None):
+def sums(books, stripe, missing, now, young=(), gone=None, hand=()):
     """One invoice, one sum (round 17, item 9). For each invoice that a page or a payment at Stripe, or a receipt of Finance, names: how much of its money is here, by Stripe and by the bank, and what can still move. -> {invoice: facts and ``state``}
 
     blocked: Compliance holds it. wait: the bank or Stripe decides. missing: a line of Stripe about it is not in the books; that comes first. free: nothing is here, and Finance shows it open. shown: all is here in one payment, and Finance shows it open.
     twice: he has paid it twice, whole, and Finance has matched the one; the other is a payment at Stripe of which nothing was ever given back or disputed, and Finance's break for it is open. close: what was paid twice is back, and Finance's break is open. silent: Finance shows it paid, and its own numbers say the same. Everything else is LOOK_AT_IT: no page, the
-    numbers, and no advice; for an advice is given only where its way was walked to the end. gone: {payment: invoice} that were seen, and Stripe does not know them any more: money is never gone."""
+    numbers, and no advice; for an advice is given only where its way was walked to the end. gone: {payment: invoice} that were seen, and Stripe does not know them any more: money is never gone. hand: the lines that somebody has booked by hand."""
     invoices, known, moving = {n: x for n, x in books.kept['invoices'].items() if re.fullmatch(OURS, n)}, books.kept['stripe_sessions'], {m['payment'] for m in missing} - {None}
     receipts, turned = {(x.get('stripe') or {}).get('payment_intent'): (n, x) for n, x in books.kept['receipts'].items() if x.get('stripe')}, defaultdict(list)
     out = defaultdict(lambda: {'payments': {}, 'receipts': set(), 'bank': 0, 'by_finance': 0, 'pages': [], 'waits': [], 'known': True, 'held': False, 'breaks': {}, 'own': False})
     paid, of_payment = OfPayments(stripe, now), {}
     for e in books.journal:
         turned[e.get('reverses_entry_id')].append(e)
-    entries = {e['entry_id']: e for e in books.journal}
+    entries, lines = {e['entry_id']: e for e in books.journal}, stripe.movements()
     for s in stripe.sessions.values():
         n, payment = str(s.get('client_reference_id')), bare(s.get('payment_intent'))
         name, x = receipts.get(payment) or (None, {})
@@ -858,8 +859,9 @@ def sums(books, stripe, missing, now, young=(), gone=None):
         f['here'], f['odd'] = f['stripe'] + f['bank'], sorted({p['odd'] for p in f['payments'].values()} - {None})
         f['known'] = f['known'] and not f['bank'] and sum(bool(p['most']) for p in f['payments'].values()) == 1  # and nothing else of it is here or can come
         f['state'] = judged(f, books.kept['receipts'], n)
-        if f['finance'] == 'paid' and f['state'] in ('twice', 'close') and sum(f['payments'][p]['here'] for p in too_much(f, books.kept['receipts'], n)) > max(0, f['here'] - f['due']):
-            f['state'] = LOOK  # whatever else is true: he is never told to give back more than what is here beyond what is due
+        # Something is said about these three, so two things more have to be true: he is never told to give back more than what is here beyond what is due; and nothing of it is still to be heard, for that can turn it again
+        if f['state'] in ('twice', 'close') and sum(f['payments'][p]['here'] for p in too_much(f, books.kept['receipts'], n)) > max(0, f['here'] - f['due']) or f['state'] in ('twice', 'close', 'shown') and unheard(books, stripe, now, f['payments'], (), (), lines, hand):
+            f['state'] = LOOK
     return dict(out)
 
 
@@ -883,7 +885,7 @@ def judged(f, receipts, invoice):
         return 'free'
     if here == due and shows == 'issued' and not f['buy'] and not others and [p['here'] for p in its.values()] == [due] and waiting <= {p['receipt'] for p in its.values()}:
         return 'shown'
-    if shows == 'paid' and not f['buy'] and not others and ours == [due] and [p['here'] for p in more] == [due] and not more[0]['touched'] and waiting == {more[0]['receipt']}:  # a transfer that is one too many has a break of its own, and cannot be given back at Stripe; and a refund that failed is not booked by Finance when it is made again for the same total
+    if shows == 'paid' and not f['buy'] and not others and f['by_finance'] == due and ours == [due] and [p['here'] for p in more] == [due] and not more[0]['touched'] and waiting == {more[0]['receipt']}:  # a transfer that is one too many has a break of its own, and cannot be given back at Stripe; and a refund that failed is not booked by Finance when it is made again for the same total
         return 'twice'
     if shows == 'paid' and here == f['by_finance'] <= due and not others and not (f['buy'] and (type(f['buy']) is str or f['buy'].get('payment_refunded') or f['buy'].get('payment_disputed'))):
         return 'silent' if not waiting else 'close' if waiting <= back else LOOK
@@ -917,10 +919,6 @@ def pages(books, stripe, missing, named, added, young=(), backup_lines=None):
         booked = r and not str(r.get('status')).startswith('unapplied') and r.get('invoice_id')
         return bool(booked) and booked in invoices
 
-    def stands_by_bank(invoice):
-        """A bank line that Finance has booked to this invoice and that nobody has given back."""
-        return any(r.get('invoice_id') == invoice and not r.get('stripe') and r.get('status') == 'matched' for r in books.kept['receipts'].values())
-
     def why(s):
         invoice, payment = s['client_reference_id'], bare(s.get('payment_intent'))
         # a page that is done and names no payment: nobody knows what comes of it
@@ -931,7 +929,7 @@ def pages(books, stripe, missing, named, added, young=(), backup_lines=None):
             return 'OPEN_PAGE_UNKNOWN' if not state else 'PAID_INVOICE_UNKNOWN' if invoice not in invoices else 'PAID_AND_UNAPPLIED' if receipt else 'PAID_PAGE_UNKNOWN'
         if (invoices.get(invoice) or {}).get('status') == 'paid':
             return None
-        if not state and receipt and receipt.get('invoice_id') == invoice and stands_by_bank(invoice):  # this one was given back, and Finance has opened the invoice for it, although other money pays it (round 16, item 16)
+        if not state and receipt and receipt.get('invoice_id') == invoice and added[invoice]['bank'] >= added[invoice]['due']:  # this one was given back, and Finance has opened the invoice for it, although other money pays it (round 16, item 16)
             return 'PAID_AND_SHOWN_OPEN'
         if not state and s['status'] != 'open':
             return None
@@ -1259,12 +1257,12 @@ def heard_of(what, whose, line, moved, books, stripe):
     return books.heard('refund[.].*|charge[.]refund[.].*', {source}, at) or books.heard('charge[.]refunded', names) >= made or books.heard('charge[.]refunded', names, at + CLOCKS)
 
 
-def unheard(books, stripe, now, payments, missing, ways, theirs):
+def unheard(books, stripe, now, payments, missing, ways, theirs, but=()):
     """Does something stand at Stripe about these payments that Finance has not heard? It shows the invoice paid, and opens it at the moment when it hears it: so its name is held until both agree, line by line. By the sums alone a refund that failed and the one
     that was made again hide each other. Nobody has anything to do, and nobody is told. The pair that hides itself can come for as long as Stripe sends an event."""
     if any({m['payment'], m['whose'], bare((stripe.disputes.get(m['whose']) or {}).get('payment_intent'))} & set(payments) for m in (*missing, *(w for w in ways if w['what'] != PAID))):
         return True
-    return any(now - stripe.lines[line]['created'] < AGAIN and not heard_of(GIVEN_BACK, p, line, moved, books, stripe) for p in payments for line, moved in theirs.get((GIVEN_BACK, p, False), ()))
+    return any(line not in but and now - stripe.lines[line]['created'] < AGAIN and not heard_of(GIVEN_BACK, p, line, moved, books, stripe) for p in payments for line, moved in theirs.get((GIVEN_BACK, p, False), ()))
 
 
 def one_way(missing):

@@ -101,10 +101,12 @@ class Life(Company):
         if here == DUE and shows == 'issued' and not self.media and len(its) == 1 and self.here(its[0]) == DUE and set(opens) <= {'brk_' + its[0]}:
             return 'shown open'
         more = [n for n in its if self.rcts['rct_' + n].get('invoice_id') != ONE]
-        if here == 2 * DUE and shows == 'paid' and not self.media and not self.other and len(more) == 1 and self.here(more[0]) == DUE and all(self.here(n) == DUE for n in its) and not self.paid[more[0]]['disputes'] and not self.paid[more[0]]['refunds'] and opens == ['brk_' + more[0]]:
+        over = [n for n in its if n in more or self.rcts['rct_' + n].get('status') in ('refunded', 'charged_back')]  # Finance has no place for it, or has taken it off: if all of that is more than what is too much, nobody can say which one goes back
+        sure = sum(map(self.here, over)) <= max(0, here - DUE)
+        if sure and self.by_finance() == DUE and here == 2 * DUE and shows == 'paid' and not self.media and not self.other and len(more) == 1 and self.here(more[0]) == DUE and all(self.here(n) == DUE for n in its) and not self.paid[more[0]]['disputes'] and not self.paid[more[0]]['refunds'] and opens == ['brk_' + more[0]]:
             return 'twice'  # and this one can be given back at Stripe
         if shows == 'paid' and here == self.by_finance() <= DUE and not (self.media and (self.buy.get('payment_refunded') or self.buy.get('payment_disputed'))):
-            return 'silent' if not opens else 'close' if opens == back else D0
+            return 'silent' if not opens else 'close' if opens == back and sure else D0
         return D0
 
     # ---- what Finance writes
@@ -416,7 +418,7 @@ def broken(x, follow=True):
         no('3 the step that closes the break is not told', str([p['do'][:60] for p in rows]))
     if door['all']:
         no('4 all others are held', 'the pages of all others are held')
-    if follow and wants in ('twice', 'close') and not bad:
+    if follow and x.heard and wants in ('twice', 'close') and not bad:  # what he does is heard, or it is a line of its own under missing
         name = [*told, *('pi_' + x.brks[n]['receipt_id'][4:] for n in x.open_breaks())][0][3:]
         x.does(('refund', name) if wants == 'twice' else ('Andre closes', name))
         bad = [('4 the advice does not end: ' + rule, why) for rule, why in broken(x)] or ([] if x.wants() in ('silent', 'free', 'close') else [('4 the advice does not end: ' + said, x.wants())])
@@ -434,10 +436,10 @@ def live(steps, media, loss):
     return x
 
 
-def history(seed):
+def history(seed, lengths=(2, 9)):
     """-> (steps, media, loss, for each step what is wanted and what is broken): the steps are chosen as they go."""
     dice = random.Random(seed)
-    media, length, after = dice.random() < .25, dice.randint(2, 9), []
+    media, length, after = dice.random() < .25, dice.randint(*lengths), []
     loss, x, steps = dice.choice((99, 99, length - 1, length - 2)), Life(media), []
     for n in range(length):
         if n == loss:
@@ -471,12 +473,51 @@ def shortest(steps, media, loss, rule):
     return steps, media, loss
 
 
+class TheNightRun(unittest.TestCase):
+    """Round 18, item 16. What 50,000 long histories found: the report says something only if it is so, if everything of the invoice was heard, and if it was walked to its end; else the numbers."""
+
+    def after(self, steps, loss=99):
+        x = live(steps, False, loss)
+        got = look(x)
+        self.assertFalse(broken(x))
+        return x, got, [p['why'] for p in got['pages']]
+
+    def test_what_is_not_heard_gives_no_advice(self):
+        """Nothing is missing by the sums, and two things that Finance has not heard hide each other."""
+        for steps, loss in ((['debit', 'page', ('settles', 'p0'), ('refund', 'p1'), ('refund fails', 'p1')], 3), (['page', ('refund', 'p0'), 'page', ('refund fails', 'p0'), 'Andre closes the others', ('refund', 'p1'), ('refund a part', 'p0'), ('refund fails', 'p0')], 6),
+                            (['debit', 'page', ('settles', 'p0'), ('refund', 'p0'), ('refund', 'p1'), ('refund fails', 'p1')], 4)):  # what he had paid twice is back, and its break is open
+            x, got, why = self.after(steps, loss)
+            self.assertEqual((got['missing'], why, advice(got), got['surplus']), ([], [D0], {}, []), steps)
+
+    def test_an_advice_that_does_not_end(self):
+        """He has paid twice, and Finance's own number for the invoice is another one: what is given back leaves a LOOK_AT_IT behind. So it is one from the beginning."""
+        for steps in (['debit', 'page', ('dispute a part', 'p1'), ('lost', 'p1'), 'Andre closes the others', ('settles', 'p0'), ('won', 'p1')], ['debit', 'page', ('refund', 'p1'), 'bank', ('refund fails', 'p1'), 'Andre closes the others', 'bank takes back', ('settles', 'p0')]):
+            _, got, why = self.after(steps)
+            self.assertEqual((why, advice(got)), ([D0], {}), steps)
+
+    def test_money_that_the_bank_took_back_pays_nothing(self):
+        """"it is paid" was said of an invoice whose transfer the bank had taken back, for its receipt still says matched."""
+        _, got, why = self.after(['page', ('refund', 'p0'), 'bank', 'bank takes back', ('refund fails', 'p0'), ('dispute', 'p0'), ('lost', 'p0'), 'debit'])
+        self.assertEqual((why, got['quiet']), ([], [ONE]))
+        got = look(live(['page', ('refund', 'p0'), 'a part by bank', 'debit'], False, 99))
+        self.assertEqual([p['why'] for p in got['pages']], [r.WAITS_ON])  # a part pays it neither
+
+    def test_what_is_booked_by_hand_was_heard_by_somebody(self):
+        """What he had paid twice is given back, Finance has not heard it, and Andre has booked it: the way goes on to the break, and not to a LOOK_AT_IT for a month."""
+        x = live(['debit', 'page', ('settles', 'p0'), ('refund', 'p0')], False, 3)
+        self.assertEqual(len(look(x)['missing']), 1)
+        x.at += 60
+        x.book('corr|by-hand', -DUE, '2070')
+        got = look(x)
+        self.assertEqual((got['missing'], got['pages'], [(p['payment'], p['left']) for p in got['surplus']], got['unheard']), ([], [], [('pi_p0', 0)], [ONE]))
+
+
 class OneSum(unittest.TestCase):
     def test_random_histories(self):
         """Every one is judged after each of its steps. What is broken is told once for each kind, with the shortest history that shows it. Every state of the table is met."""
         found, count, met = {}, {}, {}
-        for seed in range(HISTORIES):
-            steps, media, loss, after = history(seed)
+        for seed in range(2 * HISTORIES):
+            steps, media, loss, after = history(seed, (2, 9) if seed < HISTORIES else (5, 16))
             for n, (kind, bad) in enumerate(after, 1):
                 met[kind] = met.get(kind, 0) + 1
                 for rule, why in bad:
