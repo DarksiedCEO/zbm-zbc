@@ -755,7 +755,7 @@ class EveryDay(real.Books):
                 self.assertEqual((self.names(ask("check")["report"]), self.adds_up(ask), self.answers_for(one.invoice)), ([(recovery_books.LOOK, one.invoice)], (120000, 120000 if ends == "settles" else 0, 50000), [HELD] * 2))
                 self.word(ask, "release", one.invoice)
                 got = ask("check")
-                self.assertEqual((got["report"]["pages"], HELD in self.answers_for(one.invoice)), ([], False))
+                self.assertEqual((got["report"]["pages"], HELD in self.answers_for(one.invoice)), ([], ends == "settles"))  # all that is due is here, and more: nobody is asked for it, also after this word (item 28)
 
     def test_he_pays_twice_and_one_of_them_is_by_hand(self):
         """Item 110. Too late for an event: the payment is booked by hand, and the invoice is still open in Finance. Then he pays it by wire as well. He is named until the payment is back with him; the entries by hand are named by then, and taken back."""

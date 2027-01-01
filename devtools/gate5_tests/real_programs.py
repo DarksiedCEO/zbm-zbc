@@ -18,6 +18,7 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 from pathlib import Path
 
 TESTS = Path(__file__).resolve().parent
@@ -766,11 +767,13 @@ def says_where_it_hangs(r, after=1000):
     """A walk takes nine to ten minutes. One that hangs (seen once, on GitHub, 2026-12-29) ends by itself before its caller gives it up, and says where it stood: every thread, and the last lines of every program."""
     import faulthandler
     time.sleep(after)
-    for log in sorted(r.logs.values(), key=lambda f: f.stat().st_mtime if f.exists() else 0)[-10:]:
-        print("== %s, last written %d s ago" % (log.name, time.time() - log.stat().st_mtime) if log.exists() else "== %s, not there" % log.name, *(log.read_text(errors="replace").splitlines()[-8:] if log.exists() else ()), sep="\n", file=sys.stderr)
-    print("== THE WALK HANGS: it had not ended after %d s" % after, file=sys.stderr, flush=True)
-    faulthandler.dump_traceback(all_threads=True)
-    os._exit(3)
+    try:
+        for log in sorted(list(r.logs.values()), key=lambda f: f.stat().st_mtime if f.exists() else 0)[-10:]:
+            print("== %s, last written %d s ago" % (log.name, time.time() - log.stat().st_mtime) if log.exists() else "== %s, not there" % log.name, *(log.read_text(errors="replace").splitlines()[-8:] if log.exists() else ()), sep="\n", file=sys.stderr)
+    finally:  # also if the logs cannot be read
+        print("== THE WALK HANGS: it had not ended after %d s" % after, file=sys.stderr, flush=True)
+        faulthandler.dump_traceback(all_threads=True)
+        os._exit(3)
 
 
 def walk(names):
@@ -782,6 +785,10 @@ def walk(names):
         try:
             for part in (s.until_the_activations, s.activations, s.control, s.restarts, s.over_the_limit, s.schedule, s.after_a_failed_backup):
                 part()
+        except BaseException:  # said before the closing, which may take longer than the walk is given
+            traceback.print_exc()
+            sys.stderr.flush()
+            raise
         finally:
             r.close()
         print(json.dumps({"found": s.found, "repaired": s.repaired, "ipv6": ipv6(), "ledger": "real" if r.ledger else "stand-in", "trouble": s.trouble, "seen": [[*k, v] for k, v in s.seen.items()]}))
