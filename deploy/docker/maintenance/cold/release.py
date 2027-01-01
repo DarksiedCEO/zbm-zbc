@@ -232,7 +232,7 @@ def works(c, asked):
                     if new:
                         said = {**said, 'held_too': new, 'next': advice.HELD_TOO}
                 except (Refused, OSError) as exc:
-                    c.look_why = after_recovery.reason(exc)
+                    c.look_why = None if str(exc) == advice.ORDERED_SINCE else after_recovery.reason(exc)
                     said = said if undo else {**said, 'state': 'IN_FORCE', 'next': advice.IN_FORCE}  # what shuts is in force
             if what == 'release' and name in after_recovery.report(c.root).get('since', ()):
                 said = {**said, 'state': 'NOT_IN_FORCE_YET', 'next': advice.MONEY_CAME}

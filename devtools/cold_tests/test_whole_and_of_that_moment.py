@@ -29,6 +29,7 @@ import money_hold
 import recovery_books as r
 import recovery_controller
 import release
+import schedule_state
 from owner_wire import Refused, canonical
 from recovery_owner import install
 from test_one_invoice_one_sum import advice as advice_of
@@ -173,6 +174,29 @@ class Whole(unittest.TestCase):
         x.answer = answer
         look(x)
         self.assertTrue(born)
+
+
+class TwoLooks(unittest.TestCase):
+    def test_a_disagreement_after_a_short_list(self):
+        """Checker 22, 5. The list is short at the first look, and whole at the next: a disagreement counts only if it stands at two looks that are whole."""
+        no = r.Refused('books and Stripe disagree')
+        no.accept = 'a' * 64
+        for answers, good in (([r.Short('short; ask again'), no, 'fine'], True), ([r.Short('short; ask again'), no, no], False), ([no, r.Short('short; ask again'), 'fine'], True)):
+            left = list(answers)
+
+            def compare(*a):
+                said = left.pop(0)
+                if isinstance(said, Exception):
+                    raise said
+                return said
+            with patch.object(recovery_controller, 'books_of', lambda *a: NS(until='x')), patch.object(recovery_controller, 'compare', compare), patch.object(recovery_controller, 'account', lambda *a: None), patch.object(recovery_controller.time, 'sleep', lambda n: None):
+                ask = lambda: recovery_controller.judged(None, None, {'account': 'a', 'mode': 'TEST'}, 1, lambda: 1, 'none')[1]
+                if good:
+                    self.assertEqual(ask(), 'fine')
+                else:
+                    with self.assertRaisesRegex(Exception, 'disagree'):
+                        ask()
+            self.assertEqual(left, [])
 
 
 class Shop:
@@ -339,6 +363,12 @@ class OfThatMoment(unittest.TestCase):
         self.assertIn('recovery check, and after that it is in force', said['next'])
         InsideFinance.looks(None, s)
         self.assertTrue(money_hold.named(s.froot)['all'])
+        with patch.object(after_recovery.time, 'time', lambda real=time.time: real() + 700):
+            row, = [n for n in after_recovery.about_names(s.c, {}) if n['word'] == 'THE_SECOND_LOOK_IS_WAITED_FOR']
+        mail = []
+        schedule_state.Schedule.notice(lambda key, epoch, error, *lines, **k: mail.extend(lines), 'x', {**row, 'since': 1})
+        self.assertIn(advice.COMPARES_ANEW, ' '.join(mail))
+        self.assertNotIn('done by itself', ' '.join(mail))
         self.assertEqual((s.compares(), money_hold.named(s.froot)['all']), ('COMPARED', False))
 
     def test_the_second_look_shuts_nobody(self):
@@ -352,6 +382,7 @@ class OfThatMoment(unittest.TestCase):
         s.during = lambda: late and (late.clear(), [s.x.put('receipts', 'rct_' + n[-1], invoice_id=None, reference_token=n, status='unapplied', amount='12.00') for n in (OTHER, LOST)])
         self.assertEqual(s.word('release', LOST, sha)['next'], advice.MONEY_CAME)
         self.assertEqual((after_recovery.report(s.croot)['since'], s.page(OTHER), s.page(LOST)), ([LOST], True, False))
+        self.assertIn(LOST, money_hold.named(s.froot)['no_void'])  # money of it may just have come
 
     def test_the_look_waits_for_nobody(self):
         """Checker 22, 6. It reports to the observer as well: a request that brought no answer does not hold it up."""
