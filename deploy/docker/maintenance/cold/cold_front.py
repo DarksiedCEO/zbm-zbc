@@ -27,7 +27,7 @@ def plain(target):
 class Front:
  def __init__(self,targets,*,bind="127.0.0.1",port=0,alive=None):
   # alive: what GET /health answers while this front is closed (200: the supervisor lives, it does not serve); None: 503 like every path.
-  self.alive=alive;self.refuses=self.reads=None # reads: (method,path,body) -> the same, for the few answers that need the body; (method,path) -> does it wait for Andre (money_hold)
+  self.alive=alive;self.decides=None # (method,path,body,every header Authorization) -> does it wait for Andre (money_hold, money_line)
   self.targets=dict(targets);self.ports={};self.servers=[];self.threads=[];self.cv=threading.Condition();self.opened=False;self.active=0;self.dispatched=0;self.passed=0;self.passing={};self.reading=set();self.slots=threading.BoundedSemaphore(8)
   for member,target in self.targets.items():
    handler=self.handler(target);s=Server((bind,port),handler);s.daemon_threads=True;s.block_on_close=False
@@ -47,7 +47,7 @@ class Front:
      cut=end
     self.cv.wait(min(cut,end)-now if min(cut,end)>now else .05)
  def since(self,mark):
-  """Is none of the requests still under way that were let in up to this mark? A new list of money_hold is in force only then. Each ends by its own limit; one without a whole answer by LATE."""
+  """Is none of the requests still under way that were let in up to this mark? A word that moves the line (money_line) waits for that. Each ends by its own limit; one without a whole answer by LATE."""
   with self.cv:now=time.monotonic();self.passing={n:end for n,end in self.passing.items() if end is None or end>now};return not any(n<=mark for n in self.passing)
  def open(self):
   with self.cv:
@@ -102,16 +102,14 @@ class Front:
      n=int(lengths[0]) if lengths else 0
      if n<0 or n>1048576 or not self.path.startswith('/') or self.path.startswith('//'):raise ValueError('request bounds')
      data=owner.body(self,n,deadline-20+BODY)
-     # Asked once, with the whole request in hand and right before it goes on, for the body may have taken its time: whoever changes the list counts who was let in before (since).
+     # Asked once, with the whole request in hand and right before it goes on, for the body may have taken its time: whoever moves the line counts who was let in before (since).
      with owner.cv:owner.passed+=1;mine=owner.passed;owner.passing[mine]=None
-     no=owner.refuses(self.command,self.path) if owner.refuses is not None else False
+     no=owner.decides(self.command,self.path,data,[v for k,v in self.headers.items() if k.strip().lower()=='authorization']) if owner.decides is not None else False
      after,no=(no,False) if callable(no) else (None,no) # it goes on to the service, and its answer is looked at
-     if type(no)is tuple:return self.respond(*no) # an answer of its own (money_hold)
+     if type(no)is tuple:return self.respond(*no) # an answer of its own
      if no:
       from money_hold import SENTENCE
       return self.respond(503,SENTENCE,{'Retry-After':'3600'})
-     no=owner.reads(self.command,self.path,data) if owner.reads is not None else False
-     if no:return self.respond(*no)
      headers={k:v for k,v in self.headers.items() if k.lower() not in ('host','connection','content-length','transfer-encoding','expect','upgrade','proxy-authorization')};headers['Content-Length']=str(n);headers['Connection']='close'
      host,port=target if isinstance(target,tuple) else ('127.0.0.1',target)
      conn=http.client.HTTPConnection(host,port,timeout=max(.001,deadline-time.monotonic()));conn.connect();sock=conn.sock

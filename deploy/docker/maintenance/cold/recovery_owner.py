@@ -12,14 +12,15 @@ import socket
 import threading
 
 import money_hold
-from advice import CHECK_AGAIN, ORDERED_SINCE
+import money_line
+from advice import CHECK_AGAIN
 from metadata_retirement import read
-from owner_wire import NoAnswer, Refused, canonical
-from recovery_books import still, touched
+from owner_wire import Refused, canonical
+from recovery_books import still
 
 CAP = 4 * 1048576
 ABSENT = 'the application does not know it'
-ACTIONS = ('recovery-source', 'recovery-mode', 'recovery-read', 'money-hold', 'money-yes', 'money-names')
+ACTIONS = ('recovery-source', 'recovery-mode', 'recovery-read', 'money-hold', 'money-yes', 'money-line')
 LIVE = ('finance-log', 'ledger', 'held-asked')
 PIECE = 12288
 PREFIX = {'ledger': 'LEDGER', 'finance': 'FIN', 'legal': 'LEGAL', 'compliance': 'COMPLIANCE', 'seo': 'SEO'}
@@ -90,9 +91,14 @@ def native(o, key):
 
 
 def install(o):
-    before, lock, results, newest, coming, sent = o.dispatch, threading.RLock(), {}, {}, {}, {}  # newest: the last reading of a kind. An order for an earlier one comes late, and begins nothing
+    before, lock, results, newest = o.dispatch, threading.RLock(), {}, {}  # newest: the last reading of a kind. An order for an earlier one comes late, and begins nothing
     if o.member == 'finance':
-        o.front.refuses, o.front.reads = money_hold.refuses(o.root), money_hold.reads(o.root)
+        o.line = line = money_line.Line(o.root, o.source / 'fin_log.jsonl', lambda: o.env['FIN_SERVICE_TOKEN'], o.front)
+
+        def decides(method, target, data=b'', auths=()):
+            said = line.decides(method, target, data, auths)
+            return said if said and not callable(said) else money_hold.waiting(o.root, method, target) or said
+        o.front.decides = decides
 
     def closed(started=True):
         if o.front.opened:
@@ -158,63 +164,43 @@ def install(o):
 
     def money(body):
         yes = body['action'] == 'money-yes'
-        if o.member != 'finance' or set(body) != {'member', 'boot', 'action', 'report_sha256', *(('log_end', 'names_sha256') if yes else ())} or not re.fullmatch('[0-9a-f]{64}', str(body['report_sha256'])):
+        if o.member != 'finance' or set(body) != {'member', 'boot', 'action', 'report_sha256', *(('log_end', 'turn') if yes else ('of',))} or not re.fullmatch('[0-9a-f]{64}', str(body['report_sha256'])):
             raise Refused('money hold context')
+        name = body['report_sha256']
         if not yes:
             closed()
-            money_hold.begin(o.root, body['report_sha256'])
-        elif o.phase == 'OPEN' and money_hold.held(o.root) is not None and not still(native(o, 'finance-log'), body['log_end']):
-            raise Refused('the books of Finance have changed since that check' + CHECK_AGAIN)
-        elif o.phase == 'OPEN' and money_hold.held(o.root) is not None and (money_hold.says(o.root) or {}).get('sha256') != body['names_sha256']:
-            raise Refused('the list of held invoices is another one' + CHECK_AGAIN)
-        elif o.phase != 'OPEN' or not money_hold.end(o.root, body['report_sha256']):
+            line.begins(body['of'])  # before the hold: where there is a hold there is a record
+            money_hold.begin(o.root, name)
+        elif o.phase != 'OPEN':
+            raise Refused('no money hold')
+        elif money_hold.held(o.root) is not None:
+            if not still(native(o, 'finance-log'), body['log_end']):
+                raise Refused('the books of Finance have changed since that check' + CHECK_AGAIN)
+            line.yes(body['turn'], name)  # the line first. Cut off after it the hold stands, and the same yes ends it
+            money_hold.end(o.root, name)
+        elif not money_hold.end(o.root, name):
             raise Refused('no money hold')
         return {'held': money_hold.held(o.root) is not None}
 
-    def names(body):
-        """The whole list, in parts that the wire takes; it counts when the last one is here."""
-        n, parts, part = body.get('part'), body.get('parts'), body.get('text')
-        if o.member != 'finance' or set(body) - {'read_to'} != {'member', 'boot', 'action', 'sender', 'number', 'sha256', 'part', 'parts', 'text'} or type(body['sender']) is not str or type(body['number']) is not int or type(n) is not int or type(parts) is not int or not 0 <= n < parts <= 400 or type(part) is not str or not part:
-            raise Refused('money hold context')
-        if body['sender'] == sent.get('sender') and body['number'] < sent['number']:
-            raise Refused('a later list of held invoices is here')
-        sent.update(sender=body['sender'], number=body['number'])
-        if o.phase != 'OPEN':
-            closed()
-        if n == 0:
-            coming.clear()
-        coming[n] = part
-        if n < parts - 1:
-            return {'named': None}
-        raw = ''.join(coming[k] for k in sorted(coming)).encode()
-        if sorted(coming) != list(range(parts)) or hashlib.sha256(raw).hexdigest() != body['sha256'] or not money_hold.fits(whole := json.loads(raw)):
-            raise Refused('the list of held invoices is not whole')
-        old, this = money_hold.named(o.root), [body['sha256'], body.get('read_to')]
-        opens = old != whole and (not money_hold.only_shuts(old, whole) or whole['turn'] < old['turn'])  # a lower number: of an older volume of the coordinator. It shuts, and the number here never falls
-        if old != whole:
-            # What shuts is taken at once. What opens is made of facts, and they have to be those of now. So Finance's log is asked only when every request that was let in before this moment is through
-            shut = whole if not opens else old and money_hold.joined(old, whole)
-            if shut != old:
-                money_hold.name(o.root, shut)
-            if sent.get('this') != this:
-                sent.update(this=this, mark=o.front.passed)
-        if not o.front.since(sent.get('mark', 0)):
-            raise NoAnswer('a request of before is under way')
-        if opens:
-            if old and whole['turn'] < old['turn']:
-                raise Refused(ORDERED_SINCE)
-            if touched(native(o, 'finance-log'), body.get('read_to')) != {'made': set(), 'money': set(), 'nobody': False}:
-                raise Refused(ORDERED_SINCE)
-            money_hold.name(o.root, whole)
-        return {'named': body['sha256']}
+    def the_line(body):
+        """What a comparison has found, in as many orders as it takes: each only adds. Or a word of a person, in one."""
+        finds, word = {'of', 'above', 'shut', 'numbers'}, {'of', 'do', 'names', 'turn', 'shown', 'read_to', 'invoice'}
+        v = {k: x for k, x in body.items() if k not in ('member', 'boot', 'action')}
+        texts = lambda x: type(x) is list and all(type(n) is str and len(n) <= 300 for n in x)
+        if o.member != 'finance' or set(v) not in (finds, word) or type(v['of']) is not str:
+            raise Refused('money line context')
+        if set(v) == finds:
+            if type(v['above']) is not int or not texts(v['shut']) or not texts(v['numbers']):
+                raise Refused('money line context')
+            return line.finds(v)
+        if o.phase != 'OPEN' or not texts(v['names']) or not v['names'] or type(v['turn']) is not int or v['do'] not in money_line.WORDS:
+            raise Refused('money line context')
+        return line.word(v)
 
     def dispatch(path, body):
         action = body.get('action')
         if path not in ('/submit', '/status') or action not in ACTIONS:
-            said = before(path, body)
-            if type(said) is dict and said.get('held_invoices') and sent.get('mark') and not o.front.since(sent['mark']):  # written down, and a request of before the list is still with Finance
-                return {**said, 'held_invoices': {**said['held_invoices'], 'in_force': False}}
-            return said
+            return before(path, body)
         with lock:
             if body.get('member') != o.member or body.get('boot') != o.boot:
                 raise Refused('recovery boot identity')
@@ -222,8 +208,8 @@ def install(o):
                 raise Refused('recovery path')
             if action == 'recovery-source':
                 return source(body)
-            if action == 'money-names':
-                return names(body)
+            if action == 'money-line':
+                return the_line(body)
             if action in ('money-hold', 'money-yes'):
                 return money(body)
             if action == 'recovery-mode':

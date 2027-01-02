@@ -94,9 +94,9 @@ class SelfOpen:
   self.mute=self.now() if self.mute is None else self.mute
   return 'STAYS_SHUT_'+word(Refused(older_volumes.SILENT)) if self.now()-self.mute>PATIENCE else 'WAITS_FOR_A_VOLUME_TO_BE_COMPARED'
  def names(self):
-  """A list of held invoices at Finance that is not that of the last comparison is replaced."""
+  """Does the record at the door of Finance know what the last comparison has found? And who has asked in vain."""
   finance=self.states.get('finance')or{}
-  if 'held_invoices'in finance and finance.get('phase')=='OPEN' and over(self.c.root) and not after_recovery.under_way(self.c):after_recovery.at_the_look(self.c,finance['held_invoices'] or {});after_recovery.somebody_asked(self.c,finance['held_invoices'] or {})
+  if 'held_invoices'in finance and finance.get('phase')=='OPEN' and over(self.c.root) and not after_recovery.under_way(self.c):after_recovery.at_the_look(self.c,finance['held_invoices']);after_recovery.somebody_asked(self.c,finance['held_invoices'] or {})
  def fallen(self):
   """A service that has been away or shut for a minute although the work that is under way leaves all five open."""
   self.about=None;w=work(self.c);states={}

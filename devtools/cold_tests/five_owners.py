@@ -27,6 +27,7 @@ import distributed_transfer
 import left_in_order as note
 import log_reconcile
 import money_hold
+import money_line
 import original_repair
 import owner
 import owner_rearm
@@ -120,6 +121,7 @@ class Owner:
         self.reconcile = ""  # its variable
         self.relay, self.relay_mode = Authority(TOKEN, member, self.boot, lambda: True, None), "CLOSED"
         self.front = Front()
+        self.line = money_line.Line(self.root, self.source / "fin_log.jsonl", lambda: self.env["FIN_SERVICE_TOKEN"], self.front)
 
     def tell(self):
         pass
@@ -146,7 +148,7 @@ class Owner:
 
     def view(self, operation=None):
         d = self.journal.doc
-        return {"talk": owner_wire.TALK, "log_end": log_reconcile.log_end(self), "new_money_held": self.member == "finance" and money_hold.waits(self.root), "held_invoices": money_hold.says(self.root) if self.member == "finance" else None, "unproved": restore_again.unproved(self.root, d) is not None, "member": self.member, "boot": self.boot, "phase": self.phase, "run": d["run"], "child_pid": 7 if self.child else None, "fenced": self.fenced or self.journal.recovered, "in_doubt": self.fenced, "number": d.get("number", 0), "busy": False,
+        return {"talk": owner_wire.TALK, "log_end": log_reconcile.log_end(self), "new_money_held": self.member == "finance" and money_hold.waits(self.root), "held_invoices": self.line.says() if self.member == "finance" else None, "unproved": restore_again.unproved(self.root, d) is not None, "member": self.member, "boot": self.boot, "phase": self.phase, "run": d["run"], "child_pid": 7 if self.child else None, "fenced": self.fenced or self.journal.recovered, "in_doubt": self.fenced, "number": d.get("number", 0), "busy": False,
                 "left_in_order": self.left_in_order() is not None, "names_a_list": log_reconcile.names(self), "application": self.application.says(), "last_success": d.get("last_success"), "failure": getattr(self, "failure", None), "operations": copy.deepcopy(owner.Owner.visible_operations(self))}
 
     def start(self, initial=False):

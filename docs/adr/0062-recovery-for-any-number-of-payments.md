@@ -36,13 +36,16 @@ The four rules:
 - The comparison goes by the thing and its state at Stripe (2026-12-28): what Finance books later by itself, above all a payout until it arrives, is on its way and never missing. An entry by hand counts with its reversals as one sum, and never for a
   younger movement. What is missing, on its way and in disagreement has to explain the whole difference of the balances.
 - For each missing movement one way is named, never two: its event as long as that can come, a correction only after that. The yes does not end the comparison: for 31 days it is made once a day, and a difference is told.
-- The recovery writes nothing at Stripe, also not a payment page (2026-12-28). It also reads the list of payment pages: an invoice whose payment or page Finance does not know, or cannot settle, is held by its name, and nobody is asked to pay it. While a payment, or a page that can still be paid, stands for an invoice that Finance does not know, no payment page is made for any invoice, except one that a person releases by name; it ends by a fact about the money, or by a person's word about that one payment (`recovery settled`). The names do not refuse
-  the yes; they are part of what it names, and only a fact that a comparison reads ends one. As long as one stands the daily comparison goes on.
+- The recovery writes nothing at Stripe, also not a payment page (2026-12-28).
+- The line (2027-01-01; Andre's yes in chat, to "every invoice from before it needs one command from you before that client can pay online, and new invoices go through on their own"). An invoice that stood in Finance's log before the yes gets a payment page, a void, a cancel or
+  a rejection only by a word of his, one word for one use within an hour (`recovery page`, `recovery void`), for good. While something of it is here or can still come there is no page, for Finance's page asks for the whole sum. What is made after the yes needs no word.
+  While a payment, or a page that can still be paid, stands at Stripe without an invoice in Finance, no page is made for anybody, until he has said whose it is (`recovery settled`); all that was made until that word is then from before. Nothing that a comparison finds ever
+  opens the door: it only adds to what shuts. Finance's owner keeps the record of it, twice; what it cannot read counts as "all by word", never as "there was no recovery". None of this refuses the yes.
 - A watch that cannot look says so, and only a comparison ends it. A yes is a word about one Finance and its log, and Finance's own supervisor checks both.
 - That Stripe keeps balance transactions listed for good: no such promise was found. If one were gone, the sum would not be the
   balance, and nothing opens. A run with Stripe TEST keys has to show the rest.
 
 ## Where
 
-`deploy/docker/maintenance/cold/recovery_books.py`, `money_hold.py`, `after_recovery.py`, `recovery_controller.py`, `recovery_service.py`; the
+`deploy/docker/maintenance/cold/recovery_books.py`, `money_hold.py`, `money_line.py`, `release.py`, `after_recovery.py`, `recovery_controller.py`, `recovery_service.py`; the
 steps are in `docs/runbooks/cold-backup.md`; the proof is `devtools/cold_tests/test_every_day_of_a_business.py`.

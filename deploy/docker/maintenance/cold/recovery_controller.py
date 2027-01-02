@@ -7,11 +7,11 @@ from owner_wire import MEMBERS,canonical,Refused,same,again as asked_again
 from under_way import SILENCE
 from coordinator import START
 from provider_recovery import Patient
-from recovery_books import Books,Short,Stripe,compare,digest,door,yes_to,SHOW,Refused as Refused_books
+from recovery_books import found,Books,Short,Stripe,compare,yes_to,SHOW,Refused as Refused_books
 from contradiction import contradicts
 from leftover import aside,publish
 
-PAUSE=60;NAMES=1500 # characters of the list in one order, which the wire bounds
+PAUSE=60;NAMES=100 # names in one order, which the wire bounds
 REPORTS=('recovery-report.json','recovery-report-second.json') # the first one is written first, so if it can be read it is the newest
 def again(ask):return asked_again(ask,SILENCE)
 def observation(co,member,key,sample):
@@ -80,23 +80,17 @@ def business(co,books):
   if set(a['reports_of'])-{a['report_sha256']}:look.append({'what':'a report of this audit was made of something else',**name})
   elif a['status']=='completed' and not a['reports_of']:look.append({'what':'this audit is done and has no report yet',**name})
  return {'acceptances':len(books.acceptances()),'audits':len(audits),'to_look_at':look[:400]}
-def hold_names(co,ask,listed,read_to):
- """Finance's door hears which invoices nobody is asked to pay (money_hold). The list is whole or it is not taken; the same list again is the same list. Each sending has a number that only rises, so an order that was on its way
- for long never takes the place of a later one; sender: this program, for another one counts anew. read_to: the line of Finance's log up to which the facts were read that this list is made of; None: it may only shut."""
- co.sender=getattr(co,'sender',None) or secrets.token_hex(8);co.names_sent=max(int(time.time()*1000),getattr(co,'names_sent',0)+1);number=co.names_sent
- more={'read_to':read_to} if read_to else {};sha=digest(listed);text=canonical(listed).decode();parts=[text[n:n+NAMES] for n in range(0,len(text),NAMES)]
- for n,part in enumerate(parts):said=ask(action='money-names',sender=co.sender,number=number,sha256=sha,part=n,parts=len(parts),text=part,**more)
- if said!={'named':sha}:raise Refused('the list of held invoices was not taken')
- return sha
-def keep_report(root,report,above=0):
- """The whole report beside the coordinator's journal; the newest one is the one that a yes can name. It holds what a person has said (release, settled), so it is kept twice: cut off anywhere, one copy is whole.
- turn: a number that only rises, with each new list for Finance's door; also when the report is made anew, for it is not less than the time in milliseconds. above: the number that the door has, which a clock that was ahead may have made."""
+def tell_line(ask,of,above,shut,numbers):
+ """Finance's door hears what was found at Stripe without an invoice, and the numbers of lost invoices (money_line). Each order only adds, so as many go as are needed, and any of them may come twice or late. above: the highest turn of its record that was
+ seen here. -> what it says then."""
+ rows=[('shut',n) for n in shut]+[('numbers',n) for n in numbers]
+ for at in range(0,max(1,len(rows)),NAMES):
+  part=rows[at:at+NAMES];said=ask(action='money-line',of=of,above=above,shut=[n for k,n in part if k=='shut'],numbers=[n for k,n in part if k=='numbers'])
+  if type(said)is not dict or said.get('of')!=of or type(said.get('turn'))is not int:raise Refused('what was found was not taken')
+ return said
+def keep_report(root,report):
+ """The whole report beside the coordinator's journal; the newest one is the one that a yes can name. It is kept twice: cut off anywhere, one copy is whole. No word of a person is in it: those stand at the door of Finance."""
  import after_recovery
- from money_hold import NOTHING
- try:was=door(after_recovery.report(root))
- except Refused:was=NOTHING
- report['turn']=was['turn']
- if door(report)!=was or above>was['turn']:report['turn']=max(was['turn'],above,int(time.time()*1000)-1)+1
  raw=canonical(report)
  for name,v in after_recovery.copies_of_the_report(root).items():
   if v is False:aside(root/name,root)
@@ -137,8 +131,8 @@ def execute(value,*,restore,coordinator_factory,provider_factory,clock=time.time
   co.about=None
   keep_report(co.root,report);sha=yes_to(report)
   # Before anything opens: Finance's own door waits for Andre from its first request on.
-  if finance(action='money-hold',report_sha256=sha)!={'held':True}:raise Refused('new money is not held')
-  hold_names(co,finance,door(report),report.get('log_end'))
+  if finance(action='money-hold',report_sha256=sha,of=run)!={'held':True}:raise Refused('new money is not held')
+  tell_line(finance,run,0,**found(report))
   money={'yes_to':sha,**{k:len(report[k]) for k in ('missing','states','on_its_way','by_hand','disagree')},**{k:report[k] for k in ('books_until','stripe_lines','stripe_balance_cents','booked_balance_cents')}}
   co.update(phase='RECOVERY_RECONCILED_CLOSED',recovery={'selected_catalog':loc,'provider':money,'applications':{k:report['business'][k] for k in ('acceptances','audits')},'mode':scope['mode'],'operator_cutoff_used':False})
   co.finish_recovery_bootstrap()

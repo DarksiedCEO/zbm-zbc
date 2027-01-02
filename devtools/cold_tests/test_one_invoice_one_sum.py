@@ -16,9 +16,7 @@ from types import SimpleNamespace as NS
 
 import _runtime_path  # noqa: F401
 import after_recovery
-import owner_wire
 import recovery_books as r
-import recovery_controller
 import release
 from test_recovery_books import Company
 
@@ -375,10 +373,10 @@ def look(x):
 def broken(x, follow=True):
     """The rules, for one moment of one life. -> [(rule and kind, why)]"""
     x.before = got = look(x)
-    door, here, bad, wants, shows = r.door(got), x.sum(), [], x.wants(), x.finance()
+    here, bad, wants, shows = x.sum(), [], x.wants(), x.finance()
     rows, told = [p for p in (*got['pages'], *got['surplus']) if p['invoice'] == ONE], {n: x.here(n[3:]) if c is None else c for n, c in advice(got).items()}
-    page, said = shows == 'issued' and ONE not in door['names'] and not door['all'], state(x)
-    # the ordinary debit: one payment by a page that Finance knows, and nothing else of the invoice is here or can come. Nobody is told; and nobody gets a second page, which the real Finance would make
+    page, said = not release.no_page(got['invoices'][ONE]), state(x)  # he is asked for the whole sum, if Andre gives the word
+    # the ordinary debit: one payment by a page that Finance knows, and nothing else of the invoice is here or can come. Nobody is told
     alive = [n for n, p in x.paid.items() if p['under_way'] or x.here(n)]
     only_known = wants in ('wait', 'missing') and set(x.waits()) <= {'a debit'} and not x.by_bank() and len(alive) == 1 and ('receipts', 'rct_' + alive[0]) not in x.written and ('stripe_sessions', 'cs_' + alive[0]) in x.written and shows == 'issued'
 
@@ -386,8 +384,6 @@ def broken(x, follow=True):
         bad.append((rule + ': ' + said, '%s; %d of %d is here' % (why, here, DUE)))
     if page and wants != 'free' and not (wants == 'missing' and here == 0):  # a debit that has bounced, and Finance has not heard it
         no('1 a page', 'a page')
-    if ONE in got['quiet'] and not only_known:
-        no('3 it is held without a word', 'and is no ordinary debit')
     if only_known and not any(x.unbooked.values()) and (rows or r.is_open(got)):  # a line that Finance will never book is missing: then it may be named
         no('3 not silent', 'an ordinary debit is named')
     if wants == 'free' and (not page or rows):
@@ -417,7 +413,7 @@ def broken(x, follow=True):
             no('3 it does not count as open', 'whoever asks hears that nothing is to be done')
     if wants == 'close' and not any('Andre closes the break' in p['do'] for p in rows):
         no('3 the step that closes the break is not told', str([p['do'][:60] for p in rows]))
-    if door['all']:
+    if r.found(got)['shut']:
         no('4 all others are held', 'the pages of all others are held')
     if follow and x.heard and wants in ('twice', 'close') and not bad:  # what he does is heard, or it is a line of its own under missing
         name = [*told, *('pi_' + x.brks[n]['receipt_id'][4:] for n in x.open_breaks())][0][3:]
@@ -499,7 +495,7 @@ class TheNightRun(unittest.TestCase):
     def test_money_that_the_bank_took_back_pays_nothing(self):
         """"it is paid" was said of an invoice whose transfer the bank had taken back, for its receipt still says matched."""
         _, got, why = self.after(['page', ('refund', 'p0'), 'bank', 'bank takes back', ('refund fails', 'p0'), ('dispute', 'p0'), ('lost', 'p0'), 'debit'])
-        self.assertEqual((why, got['quiet']), ([], [ONE]))
+        self.assertEqual(why, [])
         got = look(live(['page', ('refund', 'p0'), 'a part by bank', 'debit'], False, 99))
         self.assertEqual([p['why'] for p in got['pages']], [r.WAITS_ON])  # a part pays it neither
 
@@ -510,7 +506,7 @@ class TheNightRun(unittest.TestCase):
         x.at += 60
         x.book('corr|by-hand', -DUE, '1100 client:acme')
         got = look(x)
-        self.assertEqual((got['missing'], got['pages'], [(p['payment'], p['left']) for p in got['surplus']], got['unheard']), ([], [], [('pi_p0', 0)], [ONE]))
+        self.assertEqual((got['missing'], got['pages'], [(p['payment'], p['left']) for p in got['surplus']]), ([], [], [('pi_p0', 0)]))
 
 
 class OneSum(unittest.TestCase):
@@ -545,7 +541,7 @@ class OneSum(unittest.TestCase):
         self.assertEqual((x.wants(), broken(x)), (wants, []))
 
     def test_V3_1_a_lost_invoice_holds_everybody_whatever_its_sum_is(self):
-        """Until a person says that it is settled; and that he can say of each payment, also of two, of a part, and of a page that is still open."""
+        """Of each payment, also of two, of a part, and of a page that is still open."""
         for steps in ([P], [P, ('refund a part', 'p0')], [D, P, ('settles', 'p0')], [P, ('dispute', 'p0'), ('won, not here', 'p0')], ['an unknown page']):
             x = Life()
             x.heard, x.known = False, 'issued'
@@ -555,50 +551,13 @@ class OneSum(unittest.TestCase):
             del books.kept['invoices'][ONE]
             again = lambda before: r.compare(books, x.stripe(), 'acct_x', False, x.at + 60, r.SHOW, (before or {}).get('pages', ()), False, before)
             got = again(None)
-            self.assertEqual((r.door(got)['all'], {p['why'] for p in got['pages']} <= {'PAID_INVOICE_UNKNOWN', 'OPEN_PAGE_UNKNOWN'}, advice(got), got['surplus']), (True, True, {}, []), steps)
-            for p in got['pages']:
-                self.assertTrue(r.door(again(got))['all'])
-                p['settled'] = {'at': 1}
-            self.assertEqual((r.door(again(got))['all'], ONE in r.door(again(got))['names']), (False, True), steps)
+            shut = sorted('pi_' + n for n in x.paid) or [got['pages'][0]['page']]
+            self.assertEqual((r.found(got)['shut'], {p['why'] for p in got['pages']} <= {'PAID_INVOICE_UNKNOWN', 'OPEN_PAGE_UNKNOWN'}, advice(got), got['surplus']), (shut, True, {}, []), steps)
+            self.assertEqual(r.found(again(got))['shut'], shut)  # whether a person has settled it the door knows, and not a comparison
 
-    def test_V3_2_a_person_has_looked_at_the_numbers(self):
-        """Money was given back by cheque, or a part is meant so: he releases the invoice, for exactly the numbers that he was shown. Then it is held and named no more, until one of them changes; and he can take it back."""
-        x = Life()
-        for step in (P, ('refund a part', 'p0'), ('dispute', 'p0'), ('lost', 'p0'), ('won', 'p0')):
-            x.does(step)
-        got = look(x)
-        finance = {**x.books().kept, 'born': {}}
-
-        def says(what, value):
-            facts, do = release.about(value, what, ONE, finance)
-            do()
-            return facts
-        self.assertEqual(says('release', got)['numbers'], {'due': DUE, 'stripe': DUE - 50000, 'bank': 0, 'finance': 'issued', 'undecided': [], 'breaks': [], 'missing': False, 'compliance': False})
-        named = lambda value: (ONE in r.door(value)['names'], [p['invoice'] for p in value['pages']], r.is_open(value))
-        self.assertEqual(named(got), (False, [], {}))
-        self.assertEqual(release.about(got, 'release', ONE, finance), (None, None))  # an answer was lost
-        x.before = got
-        later = look(x)
-        self.assertEqual((named(later), r.yes_to(later) == r.yes_to({**later, 'looked': {}})), ((False, [], {}), False))
-        says('release-undo', later)
-        self.assertEqual(named(later), (True, [ONE], {'held': 1}))
-        says('release', later)
-        x.before = later
-        x.does(('refund a part', 'p0'))
-        self.assertEqual(named(look(x)), (True, [ONE], {'held': 1}))
-        # not for what Compliance holds, and not for what is not decided
-        for steps, why in (([P, 'Compliance refuses'], D0), ([P, ('dispute', 'p0'), ('won, not here', 'p0')], r.WAITS_ON)):
-            x = Life()
-            for step in steps:
-                x.does(step)
-            got = look(x)
-            self.assertEqual([p['why'] for p in got['pages']], [why])
-            with self.assertRaisesRegex(owner_wire.Refused, release.advice.NOTHING_TO_RELEASE):
-                release.about(got, 'release', ONE, finance)
-
-    def test_V3_19_the_watch_goes_on_while_a_name_is_held(self):
-        """It is paid, Finance shows it open, and there is nothing to do: but if its money is given back later, only a comparison lets the name go. An ordinary debit counts only as what is on its way."""
-        for steps, ends in (([P, ('dispute', 'p0'), ('lost', 'p0'), ('won', 'p0')], False), ([P, ('refund', 'p0')], True)):
+    def test_V3_19_the_watch_ends_when_nothing_is_to_be_done(self):
+        """It is paid, Finance shows it open, and there is nothing to do. Its page needs a word for good, so nobody has to go on looking."""
+        for steps, ends in (([P, ('dispute', 'p0'), ('lost', 'p0'), ('won', 'p0')], False), ([P, ('refund', 'p0')], True)):  # what was won after it was lost is booked by hand, and may come once more
             x = Life()
             for step in steps:
                 x.does(step)
@@ -611,19 +570,6 @@ class OneSum(unittest.TestCase):
             x.does(step)
         self.assertEqual(r.is_open(look(x)), {'held': 1})
 
-    def test_V3_19_the_end_lets_a_debit_go(self):
-        """After AT_MOST the watch ends also while a debit is under way. Then nobody compares any more, so its name goes from the door at that moment."""
-        x = Life()
-        x.does(D)
-        got = look(x)
-        self.assertEqual((got['quiet'], r.door(got)['names'], got['pages'], r.is_open(got)), ([ONE], [ONE], [], {}))
-        with tempfile.TemporaryDirectory() as root, unittest.mock.patch.object(after_recovery, 'given', lambda root: 0), unittest.mock.patch.object(after_recovery, 'door_hears') as hears:
-            c = NS(root=pathlib.Path(root))
-            recovery_controller.keep_report(c.root, got)
-            for now, wants in ((after_recovery.AT_MOST - 1, [ONE]), (after_recovery.AT_MOST + 1, [])):
-                after_recovery.compared(c, got, [], now)
-                self.assertEqual((after_recovery.report(c.root)['quiet'], hears.call_count), (wants, not wants))
-
     def test_V3_20_money_by_bank_for_a_void_invoice(self):
         """No page is possible, and nothing at Stripe says it: so the numbers are said."""
         x = Life()
@@ -631,10 +577,10 @@ class OneSum(unittest.TestCase):
         x.invoice(status='void')
         got = look(x)
         self.assertEqual([(p['why'], p['lost'], p['facts']['bank'], p['facts']['finance']) for p in got['pages']], [(D0, False, 50000, 'void')])
-        self.assertEqual((r.door(got)['all'], advice(got)), (False, {}))
+        self.assertEqual((r.found(got)['shut'], advice(got)), ([], {}))
 
     def test_what_compliance_holds(self):
-        """By the invoice, by a receipt, by its client: move nothing, and nobody is asked. An old paid invoice of such a client, whose own money is not held, is not named; and a lost invoice goes on holding everybody."""
+        """By the invoice, by a receipt, by its client: move nothing, and nobody is asked. An old paid invoice of such a client, whose own money is not held, is not named. And it gets a page only if nothing of this is so."""
         def judged(**more):
             x = Life()
             for step in more.get('steps', ()):
@@ -642,19 +588,19 @@ class OneSum(unittest.TestCase):
             for coll, key, rec in more['puts']:
                 x.put(coll, key, **rec(x))
             got = look(x)
-            return [(p['why'], 'held by Compliance' in p['do'], 'back' in p['do'].replace('give nothing back', '')) for p in got['pages']], ONE in r.door(got)['names']
+            return [(p['why'], 'held by Compliance' in p['do'], 'back' in p['do'].replace('give nothing back', '')) for p in got['pages']], bool(release.no_page(got['invoices'][ONE]))
         hold, client = {'kind': 'refused', 'sanctions': False}, {'leg': 'compliance_hold', 'kind': 'founder_alert', 'status': 'open', 'subject': 'client:acme'}
-        named, nothing = ([(D0, True, False)], True), ([], False)
-        for steps, puts, wants in (((P,), [('receipts', 'rct_p0', lambda x: {**x.rcts['rct_p0'], 'held_compliance': hold})], named), ((), [('breaks', 'brk_x', lambda x: client)], named), ((P,), [('breaks', 'brk_x', lambda x: client)], nothing),
+        named, paid, nothing = ([(D0, True, False)], True), ([], True), ([], False)
+        for steps, puts, wants in (((P,), [('receipts', 'rct_p0', lambda x: {**x.rcts['rct_p0'], 'held_compliance': hold})], named), ((), [('breaks', 'brk_x', lambda x: client)], named), ((P,), [('breaks', 'brk_x', lambda x: client)], paid),
                                    ((), [('breaks', 'brk_x', lambda x: {**client, 'status': 'resolved'})], nothing), ((), [('breaks', 'brk_x', lambda x: {**client, 'subject': 'client:other'})], nothing),
-                                   (('bank', 'bank takes back'), [('invoices', ONE, lambda x: {**x.inv, 'held_compliance': hold})], nothing), ((), [('invoices', ONE, lambda x: {**x.inv, 'held_compliance': hold})], named)):
+                                   (('bank', 'bank takes back'), [('invoices', ONE, lambda x: {**x.inv, 'held_compliance': hold})], paid), ((), [('invoices', ONE, lambda x: {**x.inv, 'held_compliance': hold})], named)):
             self.assertEqual(judged(steps=steps, puts=puts), wants, (steps, puts[0][:2]))
         x = Life()  # void, and its payment is held
         x.does(P)
         x.put('receipts', 'rct_p0', **{**x.rcts['rct_p0'], 'invoice_id': None, 'status': 'unapplied', 'held_compliance': hold})
         x.invoice(status='void')
         got = look(x)
-        self.assertEqual((r.door(got)['all'], ['held by Compliance' in p['do'] for p in got['pages']], advice(got)), (True, [True], {}))
+        self.assertEqual((bool(r.found(got)['shut']), ['held by Compliance' in p['do'] for p in got['pages']], advice(got)), (True, [True], {}))
 
     def test_a_match_that_is_over(self):
         """A payment that Finance had matched and has taken back again counts as one too many while more than one is here or can come; one that stands matched does not."""
@@ -683,51 +629,6 @@ class OneSum(unittest.TestCase):
             got = look(x)
             self.assertEqual([p['why'] for p in got['pages']], [why])
             self.assertEqual(r.shows(r.sums(x.books(), x.stripe(), got['missing'], x.at)[ONE])['undecided'], says)
-
-    def test_V3_25_a_release_of_an_invoice_that_is_paid_in_full(self):
-        """All that is due is here, or more; Finance shows it open, or paid. A person says that the numbers are right: it is named no more, and nobody is asked for it all the same. What he reads says which of the three it is."""
-        full, part, paid = release.advice.STAYS_AT_THE_DOOR, release.advice.HE_IS_ASKED % '1500.00 USD', release.advice.NAMED_NO_MORE
-        for steps, says, held in ((['a part by bank'] * 3, full, True), (['a part by bank'] * 4, full, True), (['a part by bank'] * 2, part, False), ([D, 'bank', ('settles', 'p0'), ('Andre closes too early', 'p0')], full, True), ([P, ('dispute a part', 'p0'), ('lost', 'p0')], paid, False)):
-            x = Life()
-            for step in steps:
-                x.does(step)
-            finance = {**x.books().kept, 'born': {}}
-            for again in range(2):  # and the next comparison leaves it so
-                got = look(x)
-                if not again:
-                    facts, do = release.about(got, 'release', ONE, finance)
-                    self.assertTrue(facts['read'].endswith(says), facts['read'])
-                    do()
-                    x.before = got
-                self.assertEqual((ONE in r.door(got)['names'], got['pages'], r.is_open(got), got['quiet']), (held, [], {}, []), steps)
-            release.about(got, 'release-undo', ONE, finance)[1]()
-            self.assertEqual((ONE in r.door(got)['names'], len(got['pages'])), (True, 1))
-
-    def test_V3_28_released_and_then_the_matched_payment_is_given_back(self):
-        """By a transfer of another sum and by page: Finance shows it paid, he is owed the transfer, and a person releases it. Then the payment by page is given back, and Finance opens the invoice at once: before anybody compares again nobody may get a page."""
-        x = Life()
-        for step in (*['a part by bank'] * 3, P):
-            x.does(step)
-        got = look(x)
-        self.assertEqual(x.finance(), 'paid')
-        release.about(got, 'release', ONE, {**x.books().kept, 'born': {}})[1]()
-        said = []
-        with tempfile.TemporaryDirectory() as root, unittest.mock.patch.object(after_recovery, 'given', lambda root: 0), unittest.mock.patch.object(after_recovery, 'publish', lambda path, raw: said.append(raw)):
-            after_recovery.compared(NS(root=pathlib.Path(root)), got, [], x.at)  # long after the 31 days
-        self.assertIn(b'"over":null', said[0])
-        x.does(('refund', 'p0'))
-        self.assertEqual((x.finance(), x.sum(), ONE in r.door(got)['names'], got['pages']), ('issued', DUE, True, []))
-        x.before = got
-        self.assertEqual([p['why'] for p in look(x)['pages']], [D0])  # and then the numbers are others: he is named again
-
-    def test_V3_5_more_rows_than_a_report_takes(self):
-        """Every name goes to the door; and a comparison is refused only if more lost invoices stand than it can show."""
-        rows = [{'invoice': 'i%04d' % n, 'lost': n > 440, 'settled': None, 'why': D0, 'page': None, 'payment': None} for n in range(450)]
-        shown, more = r.as_many(rows)
-        got = {'pages': shown, 'more_held': more}
-        self.assertEqual((len(shown), sum(p['lost'] for p in shown), len(more), len(r.door(got)['names']), r.is_open(got)['held'], len(r.door(got)['no_void'])), (400, 9, 50, 450, 450, 450))
-        self.assertEqual(r.as_many(rows[:400]), (rows[:400], []))
-
 
 D, P = 'debit', 'page'
 NAMED = {  # the findings of red team 44, the corrections of checker 21 to version 2, the break that Finance opens for every refund (9 c), and what happens every day

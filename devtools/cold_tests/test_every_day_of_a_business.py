@@ -149,7 +149,7 @@ def all_paid_out(t, r):
     t.happens("pays_out", r.ask("stripe", "balance"))
 
 
-HELD, NO_NEW_MONEY = (409, money_hold.PLEASE), (503, money_hold.SENTENCE)
+HELD, NO_NEW_MONEY = (409, advice.NO_PAGE_YET), (503, money_hold.SENTENCE)
 FEE = by_hand(("5020", None, "10.00", "0.00"), ("1060", None, "0.00", "10.00"))
 TWO_FEES = by_hand(("5020", None, "20.00", "0.00"), ("1060", None, "0.00", "20.00"))
 MONTH, REFUND, PAYOUT = at_stripe("monthly_fee", 1000), at_stripe("refunds", 40000), at_stripe("pays_out", 50000)
@@ -247,8 +247,7 @@ class EveryDay(real.Books):
         out, r = super().opens(s), self.w.real
         front = cold_front.Front({"finance": r.ports["finance"]})
         self.addCleanup(front.stop)
-        front.refuses = lambda method, target: self.owners["finance"].front.refuses(method, target)
-        front.reads = lambda method, target, body: self.owners["finance"].front.reads(method, target, body)
+        front.decides = lambda *what: self.owners["finance"].front.decides(*what)
         self.owners["finance"].front.door = front
         front.open()
         r.doors["finance"] = front.ports["finance"]
@@ -390,7 +389,7 @@ class EveryDay(real.Books):
                 self.assertEqual((got["disagree"], got["missing"], got["surplus"]), ([], [], []))
                 known = not before
                 self.assertEqual((r.ask("finance", "status_of", invoice), self.names(got)), ("paid", []) if known else ("issued", [("PAID_AND_UNAPPLIED", invoice)]))
-                self.assertEqual(self.answers_for(invoice)[0], False if known else HELD)
+                self.refused(ask, "page", invoice, "Finance shows it paid" if known else "are here already")
                 self.same_books()
 
     def does(self, line):
@@ -527,16 +526,16 @@ class EveryDay(real.Books):
         return out
 
     def test_paid_through_a_page_that_finance_does_not_know(self):
-        """R42-NEM-1. Two clients; the page of the first is made and paid after the backup. His money comes into the books, the yes is given, he is not asked again; the other one is. Given back in full, he can be asked anew."""
+        """R42-NEM-1. Two clients; the page of the first is made and paid after the backup. His money comes into the books, the yes is given, he is not asked again; the other one is, by a word. Given back in full, he can be asked anew."""
         def his_page(t, r):
             c = r.clients[0]
             c.session = r.page(c)
         self.lived(2, 0, (second_invoice,), (his_page, and_paid))
         s, r = self.recovers(), self.w.real
-        first, other = r.clients[0].invoice, r.clients[1].invoice
+        first, other = r.clients[0].invoice, r.clients[1]
         report = self.opens(s)
         self.assertEqual((self.names(report), {m["by"] for m in report["missing"]}), ([("PAID_PAGE_UNKNOWN", first)], {"event"}))
-        self.assertEqual((report["pages"][0]["client"], report["pages"][0]["cents"], self.answers_for(first)[1], self.answers_for(other)), ("acme-1", 120000, HELD, [NO_NEW_MONEY, False]))
+        self.assertEqual((report["pages"][0]["client"], report["pages"][0]["cents"], self.answers_for(first), self.answers_for(other.invoice)), ("acme-1", 120000, [HELD] * 2, [HELD] * 2))
         c, ask = self.asks(s)
         with self.assertRaisesRegex(Refused, "still missing"):
             ask("yes", ask("check")["yes_to"])
@@ -544,20 +543,25 @@ class EveryDay(real.Books):
             r.deliver(event)
         got = ask("check")
         self.assertEqual((got["check"]["missing"], self.names(got["report"])), (0, [("PAID_AND_UNAPPLIED", first)]))
+        self.refused(ask, "page", other.invoice, advice.FIRST_THE_YES)
         self.assertEqual(ask("yes", got["yes_to"]), {"held": False})
-        self.assertEqual((self.answers_for(first), self.answers_for(other), self.held()), ([HELD] * 2, [False] * 2, False))
+        self.page_by_word(ask, other)
+        self.refused(ask, "page", first, "1200.00 USD of 1200.00 USD are here already")
+        self.assertEqual((self.answers_for(first), self.held()), ([HELD] * 2, False))
         self.shift += 86400
         self.a_day(c, 10)  # a backup, and a day later
-        self.assertEqual((self.answers_for(first), {n["word"]: n["what"] for n in after_recovery.notices(c, {}, int(time.time()))}),
-                         ([HELD] * 2, {word: first + " acme-1 1200.00" for word in ("INVOICES_ARE_HELD", "CLIENTS_WERE_TOLD_THAT_WE_CONTACT_THEM")}))  # he has asked for his page (item 41)
+        ask("check")
+        self.assertEqual((self.answers_for(first), {n["word"]: n["what"] for n in after_recovery.notices(c, {}, int(time.time())) if n["word"] != "PAGES_CAN_STILL_BE_PAID"}),
+                         ([HELD] * 2, {word: names for word, names in (("INVOICES_ARE_HELD", first + " acme-1 1200.00"), ("CLIENTS_WERE_TOLD_THAT_WE_CONTACT_THEM", ",".join(sorted(f"{i} acme-{n} 1200.00" for n, i in ((1, first), (2, other.invoice)))))) }))
         payment = report["pages"][0]["payment"]
         for event in r.ask("stripe", "refunds", payment, 60000):
             r.deliver(event)
         self.assertEqual(self.names(ask("check")["report"]), [(recovery_books.LOOK, first)])  # a half of it is here: the numbers are said, and no advice
+        self.refused(ask, "page", first, "600.00 USD of 1200.00 USD are here already")
         for event in r.ask("stripe", "refunds", payment, 60000):
             r.deliver(event)
-        self.assertEqual((self.names(ask("check")["report"]), self.answers_for(first)), ([], [False] * 2))
-        r.clients[0].session = r.page(r.clients[0])
+        self.assertEqual((self.names(ask("check")["report"]), self.answers_for(first)), ([], [HELD] * 2))
+        self.page_by_word(ask, r.clients[0])
         and_paid(self, r)
         self.assertEqual((ask("check")["report"]["missing"], self.names(ask("report")["report"])), ([], []))
         self.same_books()
@@ -570,16 +574,21 @@ class EveryDay(real.Books):
                 self.setUp()
                 self.lived(1, 0, (pays, second_invoice), (page_for_it,))
                 s, r = self.recovers(), self.w.real
-                self.assertEqual(self.names(self.opens(s)), [("OPEN_PAGE_UNKNOWN", r.clients[0].invoice)])
+                one = r.clients[0]
+                self.assertEqual(self.names(self.opens(s)), [("OPEN_PAGE_UNKNOWN", one.invoice)])
                 c, ask = self.asks(s)
                 self.assertEqual(ask("yes", ask("check")["yes_to"]), {"held": False})
-                self.assertEqual(self.answers_for(r.clients[0].invoice), [HELD] * 2)
+                self.refused(ask, "page", one.invoice, "a page is not decided")
+                self.refused(ask, "void", one.invoice, "a page is not decided", one.session)
                 if pays_it:
                     and_paid(self, r)
                 else:
-                    r.ask("stripe", "expires", r.clients[0].session)
-                self.assertEqual(self.names(ask("check")["report"]), [("PAID_AND_UNAPPLIED", r.clients[0].invoice)] if pays_it else [])
-                self.assertEqual(self.answers_for(r.clients[0].invoice), ([HELD] if pays_it else [False]) * 2)
+                    r.ask("stripe", "expires", one.session)
+                self.assertEqual(self.names(ask("check")["report"]), [("PAID_AND_UNAPPLIED", one.invoice)] if pays_it else [])
+                if pays_it:
+                    self.refused(ask, "page", one.invoice, "are here already")
+                else:
+                    self.page_by_word(ask, one)
                 self.same_books()
 
     def test_a_page_that_finance_knows_holds_nobody(self):
@@ -595,83 +604,62 @@ class EveryDay(real.Books):
         self.same_books()
 
     def test_an_invoice_that_finance_does_not_know(self):
-        """Made, approved and paid after the backup. It is held by its name before it is there again."""
+        """Made, approved and paid after the backup. Nobody knows for which work the money is: no page for anybody, until a person says whose it is. Then the new ones get theirs by themselves, and those of before by his word."""
         self.lived(2, 0, (pays,), (paid_order,))
         s, r = self.recovers(), self.w.real
         report = self.opens(s)
-        self.assertEqual(self.names(report), [("PAID_INVOICE_UNKNOWN", r.clients[0].invoice)])
-        self.assertTrue(all("only a refund in full or recovery settled ends the hold on all pages" in m["do"] and "have Stripe send" in m["do"] for m in report["missing"]), report["missing"])
+        lost, payment = r.clients[0].invoice, report["pages"][0]["payment"]
+        self.assertEqual(self.names(report), [("PAID_INVOICE_UNKNOWN", lost)])
+        self.assertTrue(all("have Stripe send" in m["do"] for m in report["missing"]), report["missing"])
         for event in r.ask("stripe", "all_events"):
             r.deliver(event)
         c, ask = self.asks(s)
         got = ask("check")
-        self.assertEqual((got["check"]["missing"], self.names(got["report"])), (0, [("PAID_INVOICE_UNKNOWN", r.clients[0].invoice)]))
+        self.assertEqual((got["check"]["missing"], self.names(got["report"])), (0, [("PAID_INVOICE_UNKNOWN", lost)]))
         self.assertEqual(ask("yes", got["yes_to"]), {"held": False})
-        # the usual way after a loss: the work is ordered anew, for the same price or another one. Nobody can know which invoice it is, so nobody is asked for any (item 38)
         anew, less, theirs = r.ordered("typed-anew", r.clients[0]), r.ordered("typed-anew-2", r.clients[0], "1100.00"), r.clients[1]
-        self.assertNotEqual(anew, r.clients[0].invoice)
         theirs.invoice = r.ordered("another-job", theirs)
-        for invoice in (anew, less, theirs.invoice, r.clients[0].invoice):
+        for invoice in (anew, less, theirs.invoice):
             self.assertEqual(self.answers_for(invoice), [HELD] * 2)
         # they are the ones to be contacted, by the look and not only by the next comparison (item 40)
-        after_recovery.somebody_asked(c, money_hold.says(self.owners["finance"].root))
+        after_recovery.somebody_asked(c, self.owners["finance"].line.says())
         c.check_worker.join()
-        told = {n["word"]: n for n in after_recovery.notices(c, {}, int(time.time()))}
-        self.assertEqual(({p["invoice"] for p in ask("report")["report"]["asked"]}, told["INVOICES_ARE_HELD"]["limit"]), ({anew, less, theirs.invoice}, 2))
+        told = {n["word"]: n for n in after_recovery.notices(c, {"finance": {"held_invoices": self.owners["finance"].line.says()}}, int(time.time()))}
+        self.assertEqual(({p["invoice"] for p in ask("report")["report"]["asked"]}, told["A_PAYMENT_HAS_NO_INVOICE"]["used"]), ({anew, less, theirs.invoice}, 1))
         self.assertIn(less + " %s 1100.00" % r.clients[0].client, told["CLIENTS_WERE_TOLD_THAT_WE_CONTACT_THEM"]["what"])
-        # one is other work, and a person says so
-        shown = self.word(ask, "release", theirs.invoice)
-        self.assertEqual((shown["client"], shown["cents"]), (theirs.client, 120000))
-        theirs.session = r.page(theirs)
-        for event in r.ask("stripe", "pays", theirs.session)["events"]:
-            r.deliver(event)
-        self.assertEqual([self.answers_for(i) for i in (anew, less)], [[HELD] * 2] * 2)
-        # the old order again, for whomever: its number is gone for good (item 106)
-        for client in r.clients:
+        for client in r.clients:  # the old order again, for whomever: its number is gone for good (item 106)
             self.gone_for_good("order-42", client)
-        self.assertEqual(self.names(ask("check")["report"]), [("PAID_INVOICE_UNKNOWN", r.clients[0].invoice)])
-        # the released one goes back, and comes again; a person who releases the wrong one can take it back
-        self.word(ask, "release", anew)
-        self.assertEqual(self.answers_for(anew), [False] * 2)
-        self.word(ask, "release-undo", anew)
-        self.assertEqual(self.answers_for(anew), [HELD] * 2)
-        # a person's word about this one payment: he sees every open invoice first. The name of the lost one stays held, through a backup and a comparison
+        self.refused(ask, "page", less, advice.FIRST_SETTLED, payment)
         # one of the open ones is the same work: it is voided first, as what is shown says
-        before = ask("settled", got["report"]["pages"][0]["payment"])["shown"]["before_a_void"]
-        self.assertEqual((len(before["breaks"]), before, "see before_a_void" in ask("report")["report"]["pages"][0]["do"]), (1, ask("check")["report"]["before_a_void"], True))
-        with self.assertRaisesRegex(real_business.No, "409.*before any invoice void"):
+        before = ask("settled", payment)["shown"]["before_a_void"]
+        self.assertEqual((len(before["breaks"]), before), (1, ask("check")["report"]["before_a_void"]))
+
+        def void():
             r.finance(f"/fin/v1/invoices/{anew}/void", content_sha256=r.ask("finance", "content_of", anew), reason="duplicate_invoice")
+        with self.assertRaisesRegex(real_business.No, "409.*before any invoice void"):
+            void()
         self.closes_the_breaks(before)  # item 61
-        r.finance(f"/fin/v1/invoices/{anew}/void", content_sha256=r.ask("finance", "content_of", anew), reason="duplicate_invoice")  # 200
+        void()
         self.assertEqual((r.ask("finance", "status_of", anew), ask("check")["report"]["before_a_void"]), ("void", None))
-        # a second disaster after that: the coordinator's volume is a new one, and nobody has the earlier report
-        self.assertEqual(self.fresh(c), ([("PAID_INVOICE_UNKNOWN", r.clients[0].invoice, True)], True))
-        # item 60: one for the same work was released by mistake, and has a page. Finance voids it no more, so it stays held after the word, until he lets it go
-        twice, client = r.ordered("typed-twice", r.clients[0]), NS(**vars(r.clients[0]))
-        client.invoice = twice
-        self.word(ask, "release", twice)
-        r.page(client)
-        self.word(ask, "release-undo", twice)
-        with self.assertRaisesRegex(real_business.No, "409.*Checkout history"):
-            r.finance(f"/fin/v1/invoices/{twice}/void", content_sha256=r.ask("finance", "content_of", twice), reason="duplicate_invoice")
-        shown = self.word(ask, "settled", got["report"]["pages"][0]["payment"])
-        self.assertEqual((sorted(i["invoice"] for i in shown["stay_held"]), [self.answers_for(i) for i in (twice, less, theirs.invoice)]), (sorted([twice, less]), [[HELD] * 2, [HELD] * 2, [False] * 2]))  # theirs is paid
-        ask("check")
-        for i in (twice, less):  # made since the loss (item 66)
-            self.assertEqual(self.answers_for(i), [HELD] * 2)
-            self.word(ask, "release", i)
-            self.assertEqual(self.answers_for(i), [False] * 2)
-        self.assertIn(less, {i["invoice"] for i in shown["open_invoices"]})
-        self.assertEqual([self.answers_for(i) for i in (less, r.clients[0].invoice)], [[False] * 2, [HELD] * 2])
+        self.assertEqual(self.fresh(c), ([("PAID_INVOICE_UNKNOWN", lost, True)], True))  # a second disaster after that: nobody has the earlier report
+        shown = self.word(ask, "settled", payment)
+        self.assertEqual({i["invoice"] for i in shown["open_invoices"]}, {less, theirs.invoice})
+        later = r.ordered("work-of-later", theirs)
+        self.assertEqual([self.answers_for(i) for i in (less, theirs.invoice, later)], [[HELD] * 2, [HELD] * 2, [False] * 2])
+        self.page_by_word(ask, theirs)
+        and_paid(self, NS(clients=[theirs], ask=r.ask, deliver=r.deliver))
         self.shift += 86400
         self.a_day(c, 10)
-        self.assertEqual((self.names(ask("check")["report"]), self.answers_for(r.clients[0].invoice)), ([("PAID_INVOICE_UNKNOWN", r.clients[0].invoice)], [HELD] * 2))
-        self.word(ask, "settled-undo", got["report"]["pages"][0]["payment"])
-        self.assertEqual([self.answers_for(i) for i in (less, r.ordered("yet-another", theirs))], [[HELD] * 2] * 2)  # he let it go for the settled payment, and that word is taken back
-        # all of the money is back with him: a fact, and it ends by itself
-        for event in r.ask("stripe", "refunds", got["report"]["pages"][0]["payment"], 120000):
+        self.assertEqual((self.names(ask("check")["report"]), self.answers_for(later)), ([("PAID_INVOICE_UNKNOWN", lost)], [False] * 2))
+        self.word(ask, "settled-undo", payment)
+        self.assertEqual(self.answers_for(later), [HELD] * 2)
+        # all of the money is back with him: that opens nothing by itself, and his word works all the same
+        for event in r.ask("stripe", "refunds", payment, 120000):
             r.deliver(event)
-        self.assertEqual((self.names(ask("check")["report"]), self.answers_for(less)), ([], [False] * 2))
+        got = ask("check")
+        self.assertEqual((self.names(got["report"]), got["report"]["shut"], self.answers_for(later)), ([], [payment], [HELD] * 2))
+        self.assertEqual(self.word(ask, "settled", payment)["read"], advice.IT_IS_GONE)
+        self.assertEqual([self.answers_for(i) for i in (later, r.ordered("of-tomorrow", theirs))], [[HELD] * 2, [False] * 2])
         self.gone_for_good("order-42", theirs)  # also now
         self.same_books()
 
@@ -683,7 +671,7 @@ class EveryDay(real.Books):
     def fresh(self, c):
         """What a recovery finds without the report of this one. -> (its pages, whether every page is refused)."""
         got = recovery_controller.judged(c, provider_recovery.transport_from_key(c.stripe_key, "TEST"), after_recovery.scope(c.root), after_recovery.newer(c), time.time, "none")[1]
-        return [(p["why"], p["invoice"], p["lost"]) for p in got["pages"]], recovery_books.door(got)["all"]
+        return [(p["why"], p["invoice"], p["lost"]) for p in got["pages"]], bool(recovery_books.found(got)["shut"])
 
     def test_clients_whose_invoices_alternate(self):
         """Item 83. Each client has paid two invoices, and by their names they alternate: A, B, A. Until now every walk with two clients had one paid invoice of each in the backup, and a second one only when there was one client.
@@ -783,7 +771,7 @@ class EveryDay(real.Books):
         return tuple(row["facts"][k] for k in ("due", "stripe", "bank"))
 
     def test_a_part_by_bank_and_the_whole_by_page(self):
-        """Round 17, items 9 and 18. Finance books a transfer of another sum to nobody. Nobody asks him for the whole while it is here, whatever becomes of his debit; the numbers are said; and a person who knows better lets the invoice go, for these numbers."""
+        """Round 17, items 9 and 18. New business: Finance books a transfer of another sum to nobody. The numbers are said, whatever becomes of his debit, and no door stands before it (FINANCE-BEFORE-FIRST-CLIENT.md)."""
         for ends in ("bounces", "settles"):
             with self.subTest(ends):
                 self.doCleanups()
@@ -797,14 +785,11 @@ class EveryDay(real.Books):
                 one.invoice = r.ordered("order-42", one)
                 one.session = r.page(one)
                 one.payment = r.ask("stripe", "debits", one.session)["payment"]
-                self.assertEqual((self.names(ask("check")["report"]), self.answers_for(one.invoice), after_recovery.notices(c, {}, int(time.time()))), ([], [HELD] * 2, []))  # the ordinary debit: quietly
+                self.assertEqual((self.names(ask("check")["report"]), after_recovery.notices(c, {}, int(time.time()))), ([], []))  # the ordinary debit: quietly
                 r.ask("finance", "bank_line", "500.00", one.invoice)
-                self.assertEqual((self.names(ask("check")["report"]), self.answers_for(one.invoice)), ([(recovery_books.WAITS_ON, one.invoice)], [HELD] * 2))
+                self.assertEqual(self.names(ask("check")["report"]), [(recovery_books.WAITS_ON, one.invoice)])
                 self.happens(ends)
-                self.assertEqual((self.names(ask("check")["report"]), self.adds_up(ask), self.answers_for(one.invoice)), ([(recovery_books.LOOK, one.invoice)], (120000, 120000 if ends == "settles" else 0, 50000), [HELD] * 2))
-                self.word(ask, "release", one.invoice)
-                got = ask("check")
-                self.assertEqual((got["report"]["pages"], HELD in self.answers_for(one.invoice)), ([], ends == "settles"))  # all that is due is here, and more: nobody is asked for it, also after this word (item 28)
+                self.assertEqual((self.names(ask("check")["report"]), self.adds_up(ask), self.answers_for(one.invoice)), ([(recovery_books.LOOK, one.invoice)], (120000, 120000 if ends == "settles" else 0, 50000), [False] * 2))
 
     def one_client(self):
         """After a recovery and the yes: one client who has paid by card before the backup."""
@@ -815,90 +800,48 @@ class EveryDay(real.Books):
         self.assertEqual(ask("yes", ask("check")["yes_to"]), {"held": False})
         return r, r.clients[0], c, ask
 
-    def test_a_word_is_about_this_moment(self):
-        """Round 18, item 1. Whatever came since the last comparison is in what he reads; what comes while he says it keeps the name shut; and without a comparison nothing is let out."""
-        r, one, c, ask = self.one_client()
-        one.invoice = r.ordered("order-42", one)
-        r.ask("finance", "bank_line", "500.00", one.invoice)
-        ask("check")
-        r.ask("finance", "bank_line", "300.00", one.invoice, "b")
-        shown = ask("release", one.invoice)
-        self.assertEqual(shown["shown"]["numbers"]["bank"], 80000)
-        c.stripe_key, key = None, c.stripe_key
-        with self.assertRaises(Refused) as no:
-            ask("release", one.invoice, shown["sha256"])
-        self.assertEqual(str(no.exception), (advice.NOTHING_IS_LET_OUT % advice.NO_KEY + advice.GIVE_KEY)[:600])
-        c.stripe_key, real, late = key, recovery_controller.judged, [1]
-
-        def judged(*a):
-            said = real(*a)
-            if late:
-                late.clear()
-                r.ask("finance", "bank_line", "400.00", one.invoice, "c")
-            return said
-        with unittest.mock.patch.object(recovery_controller, "judged", judged):
-            said = ask("release", one.invoice, shown["sha256"])
-        self.assertEqual((said["state"], said["next"], self.answers_for(one.invoice)), ("NOT_IN_FORCE_YET", advice.MONEY_CAME, [HELD] * 2))
-        now = int(time.time())
-        after_recovery.watch(c, now)
-        self.assertFalse(after_recovery.under_way(c))
-        after_recovery.watch(c, now + after_recovery.SOON + 5)  # within minutes, and not tomorrow
-        self.soon(lambda: not after_recovery.under_way(c), 60)
-        said = self.word(ask, "release", one.invoice)
-        self.assertEqual((said["numbers"]["bank"], self.answers_for(one.invoice), "since" in ask("check")["report"]), (120000, [HELD] * 2, False))  # all of it is here now: his word is taken, and nobody is asked
-        c.stripe_key = None  # R46-NEM-1: he gives it again to see whether it is done, and nothing can be compared: it stands, and that is what he hears
-        said = ask("release", one.invoice)
-        self.assertEqual((said["state"], said["already"], said["next"]), ("DONE", "already done", advice.STANDS_UNCOMPARED % advice.NO_KEY + advice.GIVE_KEY))
-        c.stripe_key = key
-
     def test_what_finance_has_not_heard_holds_the_name(self):
-        """Round 18, item 8. Paid by card and by wire. The card payment goes back, and the comparison comes before Finance hears it: shown paid, and held until it has heard, line by line; then it is open, all is here, and nobody gets a page."""
-        for how in ("a refund", "a dispute", "a refund, after a release", "a pair that hides itself"):
+        """Round 18, item 8. An old invoice, paid by card and by wire. The card payment goes back, and his word comes before Finance hears it: refused until it has heard, line by line; then it is open, all is here by wire, and there is no page either."""
+        for how in ("a refund", "a dispute", "a pair that hides itself"):
             with self.subTest(how):
                 self.doCleanups()
                 self.setUp()
                 r, one, c, ask = self.one_client()
                 r.ask("finance", "bank_line", "1200.00", one.invoice)
-                ask("check")
-                if "release" in how:
-                    self.word(ask, "release", one.invoice)
+                self.refused(ask, "page", one.invoice, "Finance shows it paid")
                 if how == "a dispute":
                     self.happens("disputes")
-                    ask("check")
+                    self.refused(ask, "page", one.invoice, "Finance shows it paid")
                     events = r.ask("stripe", "dispute_ends", one.payment, False)
                 else:
                     events = r.ask("stripe", "refunds", one.payment, 120000)
                     if "pair" in how:
                         events = [*events, *r.ask("stripe", "refund_fails", one.payment, 120000), *r.ask("stripe", "refunds", one.payment, 120000)]
-                after_recovery.compare_by_itself(c, int(time.time()))
-                self.assertEqual((r.ask("finance", "status_of", one.invoice), self.answers_for(one.invoice)), ("paid", [HELD] * 2))
+                self.refused(ask, "page", one.invoice, "Finance shows it paid", *([] if "pair" in how else [advice.ITS_LINE_FIRST]))
                 for event in events:
                     r.deliver(event)
-                self.assertEqual(self.answers_for(one.invoice), [HELD] * 2)
-                ask("check")
+                self.refused(ask, "page", one.invoice, "1200.00 USD are here already")
                 self.assertEqual(self.answers_for(one.invoice), [HELD] * 2)
 
     def test_an_order_that_is_inside_finance(self):
-        """Round 18, item 6. The same work is ordered anew while the word is said, and Finance needs its time for it, for the Ledger is slow: it is held by its name."""
+        """Red test 16. The same work is ordered anew while the word is said, and Finance needs its time for it, for the Ledger is slow: the word waits until it is through, and then that invoice is one of before."""
         r, ask, (payment,), _ = self.two_lost("pays")
-        c, finance, ledger, made = self.w.c, self.owners["finance"], r.on["ledger"].p.pid, []
-        sha, real = ask("settled", payment)["sha256"], money_hold.joined
-
-        def joined(old, new):
-            if not made and after_recovery.report(c.root).get("look_again"):  # the list of the word is at the door, and now it lets the order in
-                os.kill(ledger, signal.SIGSTOP)
-                threading.Timer(3, lambda: os.kill(ledger, signal.SIGCONT)).start()
-                before = finance.front.passed
-                made.append(threading.Thread(target=lambda: made.append(r.ordered("same-work-inside", r.clients[0]))))
-                made[0].start()
-                self.soon(lambda: finance.front.passed > before, 10)
-            return real(old, new)
-        with unittest.mock.patch.object(money_hold, "joined", joined):
+        finance, ledger, made = self.owners["finance"], r.on["ledger"].p.pid, []
+        sha = ask("settled", payment)["sha256"]
+        os.kill(ledger, signal.SIGSTOP)
+        try:
+            before = finance.front.passed
+            order = threading.Thread(target=lambda: made.append(r.ordered("same-work-inside", r.clients[0])))
+            order.start()
+            self.soon(lambda: finance.front.passed > before, 10)
+            threading.Timer(3, lambda: os.kill(ledger, signal.SIGCONT)).start()
+            started = time.monotonic()
             ask("settled", payment, sha)
-            made[0].join(30)
-            self.soon(lambda: (after_recovery.at_the_look(c, {}), not after_recovery.report(c.root).get("look_again"))[1], 60)
-        listed = money_hold.named(finance.root)
-        self.assertEqual((listed["all"], made[1] in listed["names"], self.answers_for(made[1])), (False, True, [HELD] * 2))
+        finally:
+            os.kill(ledger, signal.SIGCONT)
+        order.join(30)
+        self.assertGreater(time.monotonic() - started, 2)
+        self.assertEqual((self.answers_for(made[0]), self.answers_for(r.ordered("work-of-later", r.clients[1]))), ([HELD] * 2, [False] * 2))
 
     def test_he_pays_twice_and_one_of_them_is_by_hand(self):
         """Item 110. Too late for an event: the payment is booked by hand, and the invoice is still open in Finance. Then he pays it by wire as well. He is named until the payment is back with him; the entries by hand are named by then, and taken back."""
@@ -1014,7 +957,7 @@ class EveryDay(real.Books):
                 self.same_books()
 
     def test_a_lost_order_that_is_given_back_is_not_paid_twice(self):
-        """Item 94. Finance does not know the invoice; its money goes back in full, by a refund or by a dispute that we lose. That is the end of it, and no word of an invoice that was paid with other money."""
+        """Item 94. Finance does not know the invoice; its money goes back in full, by a refund or by a dispute that we lose. No word of an invoice that was paid with other money; and pages are made again when a person has said so."""
         for how in ((("refunds", 120000),), (("disputes",), ("dispute_ends", False))):
             with self.subTest(how):
                 self.doCleanups()
@@ -1029,14 +972,17 @@ class EveryDay(real.Books):
                 for thing in how:
                     self.happens(*thing)
                 got = ask("check")
-                self.assertEqual((got["report"]["surplus"], got["report"]["pages"], after_recovery.notices(c, {}, int(time.time()))), ([], [], []))
-                self.assertIn("nothing is to be done", got["next"])
+                self.assertEqual((got["report"]["surplus"], got["report"]["pages"], [n["word"] for n in after_recovery.notices(c, {}, int(time.time()))]), ([], [], ["A_PAYMENT_HAS_NO_INVOICE"]))
+                self.assertNotIn("nothing is to be done", got["next"])
+                self.word(ask, "settled", r.clients[0].payment)
+                got = ask("check")
+                self.assertEqual((after_recovery.notices(c, {}, int(time.time())), "nothing is to be done" in got["next"]), ([], True))
                 self.same_books()
 
     def test_the_number_of_a_lost_order_is_used_again(self):
         """Items 91, 103 and 106. After the loss the numbers begin again, and order-42 would be an order of ANOTHER client. It is refused, before the yes and after it, after the word, and after the money is back; so the money of the one never lands on the invoice of the
-        other. Nobody knows whose the lost payment is: all that was made since the loss stays held after the word."""
-        self.lived(2, 0, (lambda t, r: setattr(t, "first", [c.invoice for c in r.clients]),), (order_unheard,))
+        other. Nobody knows whose the lost payment is: all that was made before the word waits for one of its own."""
+        self.lived(2, 0, (), (order_unheard,))
         s, r = self.recovers(), self.w.real
         self.opens(s)
         one, other = r.clients
@@ -1048,22 +994,16 @@ class EveryDay(real.Books):
         self.assertEqual(ask("yes", ask("check")["yes_to"]), {"held": False})
         self.gone_for_good("order-42", other)
         anew, theirs = r.ordered("typed-anew", one), r.ordered("order-43", other)
-        self.assertEqual({i["invoice"] for i in self.says(ask, "settled", one.payment)["stay_held"]}, {anew, theirs, *self.first})  # the two of the first minutes were made less than ten minutes before the lost page: the safe side of the only two clocks
-        self.assertEqual([self.answers_for(n) for n in (anew, theirs)], [[HELD] * 2] * 2)
+        self.word(ask, "settled", one.payment)
+        self.assertEqual([self.answers_for(n) for n in (anew, theirs, r.ordered("order-44", other))], [[HELD] * 2, [HELD] * 2, [False] * 2])
         self.gone_for_good("order-42", other)
         for event in r.ask("stripe", "refunds", one.payment, 120000):
             r.deliver(event)
         self.assertEqual(ask("check")["report"]["pages"], [])
         self.gone_for_good("order-42", other)
 
-    def says(self, ask, *words):
-        """What it shows, and then done with the digest of exactly that."""
-        got = ask(*words)
-        self.assertEqual((got["state"], ask(*words, got["sha256"])["state"]), ("SHOWN", "DONE"))
-        return got["shown"]
-
     def test_the_report_is_gone_after_the_yes(self):
-        """Item 95. Both copies are torn, or away: one check makes it anew. What a person had said is held again until he says it again, and then all is as before."""
+        """Item 95. Both copies are torn, or away: one check makes it anew. What a person had said stands at the door, and is not lost with it."""
         for how in ("torn", "away"):
             with self.subTest(how):
                 self.doCleanups()
@@ -1075,21 +1015,15 @@ class EveryDay(real.Books):
                     r.deliver(event)
                 c, ask = self.asks(s)
                 self.assertEqual(ask("yes", ask("check")["yes_to"]), {"held": False})
-                payment, anew = r.clients[0].payment, r.ordered("typed-anew", r.clients[0])
-
-                def person():
-                    self.says(ask, "settled", payment)
-                    self.assertEqual(self.answers_for(anew), [HELD] * 2)
-                    self.says(ask, "release", anew)
-                    self.assertEqual(self.answers_for(anew), [False] * 2)
-                person()
+                payment = r.clients[0].payment
+                self.word(ask, "settled", payment)
+                later = r.ordered("work-of-later", r.clients[0])
                 for name in recovery_controller.REPORTS:
                     (c.root / name).write_bytes(b'{"account"') if how == "torn" else (c.root / name).unlink()
-                self.assertEqual(ask("report")["next"], advice.REPORT_IS_GONE)
+                self.assertEqual((ask("report")["next"], self.answers_for(later)), (advice.REPORT_IS_GONE, [False] * 2))
                 got = ask("check")
-                self.assertEqual((got["check"]["state"], got["report"]["books_until"], got["next"].startswith(advice.MADE_ANEW)), ("COMPARED", until, True))
-                self.assertEqual(self.answers_for(anew), [HELD] * 2)
-                person()
+                self.assertEqual((got["check"]["state"], got["report"]["books_until"], [bool(p["settled"]) for p in got["report"]["pages"]], got["report"]["shut"]), ("COMPARED", until, [True], []))
+                self.assertEqual(self.answers_for(later), [False] * 2)
                 self.same_books()
 
     def test_killed_after_a_recovery(self):
@@ -1108,47 +1042,8 @@ class EveryDay(real.Books):
         self.shift += 86400
         self.a_day(s.co, 10)
 
-    def test_a_release_is_for_the_payments_of_that_moment(self):
-        """Item 92. P is given back, and only Q stands when the invoice typed anew for the work of P is released. The refund of P fails: P is here again, and nobody has answered for it. So it is, too, if it was released while both stood."""
-        def two(t, r):
-            one = r.clients[0]
-            t.payments = []
-            for n in range(2):
-                one.invoice = r.ordered("lost-%d" % n, one)
-                one.session = r.page(one)
-                t.payments.append(r.ask("stripe", "pays", one.session)["payment"])
-        for both in (False, True):
-            with self.subTest(both=both):
-                self.doCleanups()
-                self.setUp()
-                self.lived(1, 0, (pays,), (two,))
-                s, r = self.recovers(), self.w.real
-                self.opens(s)
-                for event in r.ask("stripe", "all_events"):
-                    r.deliver(event)
-                _, ask = self.asks(s)
-                self.assertEqual(ask("yes", ask("check")["yes_to"]), {"held": False})
-                p, q = self.payments
-                anew = r.ordered("typed-anew", r.clients[0])
-
-                def money(thing):
-                    for event in r.ask("stripe", thing, p, 120000):
-                        r.deliver(event)
-                    return ask("check")["report"]["released"]
-                if both:
-                    self.assertEqual({x["payment"] for x in self.says(ask, "release", anew)["unexplained"]}, {p, q})
-                    self.assertEqual(money("refunds"), [anew])
-                else:
-                    self.assertEqual(money("refunds"), [])
-                    self.assertEqual([x["payment"] for x in self.says(ask, "release", anew)["unexplained"]], [q])
-                self.assertEqual(self.answers_for(anew), [False] * 2)
-                self.assertEqual(money("refund_fails"), [])
-                self.assertEqual(self.answers_for(anew), [HELD] * 2)
-                self.assertEqual({x["payment"] for x in self.says(ask, "release", anew)["unexplained"]}, {p, q})
-                self.assertEqual(self.answers_for(anew), [False] * 2)
-
     def two_lost(self, *how):
-        """Orders of one client that were paid after the backup, each in its way. -> how to ask, their payments, and one typed anew for the same work that was released by mistake and got its page."""
+        """Orders of one client that were paid after the backup, each in its way. -> how to ask, their payments, and one typed anew for the same work."""
         def after(t, r):
             c, self.orders_lost = r.clients[0], []
             for n, way in enumerate(how):
@@ -1163,65 +1058,7 @@ class EveryDay(real.Books):
             r.deliver(event)
         c, ask = self.asks(s)
         self.assertEqual(ask("yes", ask("check")["yes_to"]), {"held": False})
-        twice = r.ordered("typed-twice", r.clients[0])
-        self.word(ask, "release", twice)
-        r.page(NS(**{**vars(r.clients[0]), "invoice": twice}))
-        return r, ask, self.orders_lost, twice
-
-    def test_an_entry_hangs_on_no_payment(self):
-        """Item 74. It was released before the word, and that is no answer to it. Two payments are settled and the second goes back: the first still stands. Then the first goes back too, and that refund fails (66, 48)."""
-        r, ask, (first, second), twice = self.two_lost("pays", "pays")
-        self.assertEqual(self.answers_for(twice), [False] * 2)
-        for payment in (first, second):
-            self.assertIn(twice, [i["invoice"] for i in self.word(ask, "settled", payment)["stay_held"]])
-        self.assertEqual(self.answers_for(twice), [HELD] * 2)
-        for event in r.ask("stripe", "refunds", second, 120000):
-            r.deliver(event)
-        self.assertEqual((len(ask("check")["report"]["pages"]), self.answers_for(twice)), (1, [HELD] * 2))
-        for event in r.ask("stripe", "refunds", first, 120000):
-            r.deliver(event)
-        self.assertEqual((ask("check")["report"]["pages"], self.answers_for(twice)), ([], [False] * 2))
-        for event in r.ask("stripe", "refund_fails", first, 120000):
-            r.deliver(event)
-        ask("check")
-        self.assertEqual(self.answers_for(twice), [HELD] * 2)
-
-    def test_settled_and_nobody_knows_whose_it_was(self):
-        """Item 84. Whatever was made since the loss stays held, whoever it belongs to."""
-        r, ask, (payment,), twice = self.two_lost("pays")
-        one, theirs = r.clients
-        anew, other = r.ordered("typed-anew", one), r.ordered("their-next", theirs)
-        self.assertIsNone(ask("report")["report"]["pages"][0]["client"])
-        self.assertIn(advice.NO_PAGE_AT_ALL, ask("report")["report"]["pages"][0]["do"])
-        self.assertEqual({i["invoice"] for i in self.word(ask, "settled", payment)["stay_held"]}, {twice, anew, other})
-        do = ask("report")["report"]["pages"][0]["do"]  # item 111
-        self.assertEqual((advice.NO_PAGE_AT_ALL in do, do.endswith(advice.IS_SETTLED)), (False, True))
-        self.assertEqual([self.answers_for(i) for i in (twice, anew, other)], [[HELD] * 2] * 3)
-
-    def test_the_same_work_is_voided_as_the_mail_says(self):
-        """Item 80. Settled, and Finance has heard of the lost page: it refuses every void until its break is closed. The mail, the report and its first line say so as long as anything is held for it, and what they say ends open."""
-        r, ask, (payment,), twice = self.two_lost("pays")
-        one = r.clients[0]
-        anew = r.ordered("typed-anew", one)
-        self.word(ask, "settled", payment)
-        got = ask("check")
-        self.assertIn("2 open invoices may be for the same work", got["next"])
-        self.assertNotIn("nothing", got["next"].replace("nothing was charged", ""))
-        notice = next(n for n in after_recovery.notices(self.w.c, {}, int(time.time())) if n["word"] == "INVOICES_MAY_BE_FOR_THE_SAME_WORK")
-        told = []
-        schedule_state.Schedule.notice(lambda key, epoch, error, *lines, **k: told.extend(lines), "x", {**notice, "since": 1})
-        self.assertIn("before_a_void in the report says how", told[-1])
-
-        def void():
-            r.finance(f"/fin/v1/invoices/{anew}/void", content_sha256=r.ask("finance", "content_of", anew), reason="duplicate_invoice")
-        with self.assertRaisesRegex(real_business.No, "409"):
-            void()
-        self.closes_the_breaks(got["report"]["before_a_void"])
-        void()
-        got = ask("check")
-        self.assertEqual((list(got["report"]["stay_held"]), got["report"]["before_a_void"]), ([twice], None))
-        self.word(ask, "release", twice)
-        self.assertEqual(ask("check")["report"]["stay_held"], {})
+        return r, ask, self.orders_lost, r.ordered("typed-twice", r.clients[0])
 
     def closes_the_breaks(self, before):
         """Exactly what the text says (item 61)."""
@@ -1233,93 +1070,70 @@ class EveryDay(real.Books):
             self.assertEqual(status, 200, raw)
 
     def test_who_asked_cannot_be_read(self):
-        """The table of item 82, its last reader. He was told that we contact him, and the list of it is broken: one mail names whoever is held, for he may be the one."""
+        """The table of item 82, its last reader. He was told that we contact him, and the list of it is broken: one mail names whoever has something to pay, for he may be the one."""
         r, ask, (payment,), twice = self.two_lost("pays")
-        c, anew = self.w.c, r.ordered("typed-anew", r.clients[0])
-        self.assertEqual(self.answers_for(anew), [HELD] * 2)
+        c = self.w.c
+        self.assertEqual(self.answers_for(twice), [HELD] * 2)
         (self.owners["finance"].root / money_hold.ASKED).write_bytes(b"{")
         got = ask("check")["report"]
-        self.assertEqual(([p["invoice"] for p in got["asked"]], got["asked_unread"]), ([anew], True))
+        self.assertEqual(([p["invoice"] for p in got["asked"]], got["asked_unread"]), ([twice], True))
         self.assertIn("WHO_ASKED_FOR_A_PAGE_CANNOT_BE_READ", [n["word"] for n in after_recovery.notices(c, {}, int(time.time()))])
-        self.assertEqual(self.answers_for(anew), [HELD] * 2)  # he asks again: written down anew, and the broken one is kept beside
+        self.assertEqual(self.answers_for(twice), [HELD] * 2)  # he asks again: written down anew, and the broken one is kept beside
         got = ask("check")["report"]
-        self.assertEqual(([p["invoice"] for p in got["asked"]], got["asked_unread"]), ([anew], False))
+        self.assertEqual(([p["invoice"] for p in got["asked"]], got["asked_unread"]), ([twice], False))
 
     def test_he_waits_for_our_word(self):
-        """Item 99. He asked for his page and heard that we contact him. Then the page that held his invoice ends unpaid, and nothing is held any more: that is not "nothing is to be done". And if the list is broken by then, that is told."""
-        def order(t, r):
-            r.clients[0].invoice = r.ordered("order-42", r.clients[0])
-        self.lived(1, 0, (pays, order), (page_for_it,))
+        """Item 99. He asked for his page and heard that we contact him. That is not "nothing is to be done", until he has it. And if the list is broken by then, that is told."""
+        self.lived(1, 0, (pays, second_invoice), ())
         s, r = self.recovers(), self.w.real
         self.opens(s)
-        c, ask = self.asks(s)
+        one, (c, ask) = r.clients[0], self.asks(s)
         self.assertEqual(ask("yes", ask("check")["yes_to"]), {"held": False})
-        self.assertEqual(self.answers_for(r.clients[0].invoice), [HELD] * 2)
-        r.ask("stripe", "expires", r.clients[0].session)
+        self.assertIn("nothing is to be done", ask("check")["next"])
+        self.assertEqual(self.answers_for(one.invoice), [HELD] * 2)
 
         def told():
             got = ask("check")
             return got["next"], [(n["word"], n["what"]) for n in after_recovery.notices(c, {}, int(time.time()))]
         says, mails = told()
         self.assertEqual(([w for w, _ in mails], advice.THEY_WAIT % 1 in says, "nothing is to be done" in says), (["CLIENTS_WERE_TOLD_THAT_WE_CONTACT_THEM"], True, False))
+        self.word(ask, "page", one.invoice)
+        one.session = r.page(one)
+        self.assertEqual([w for w, _ in told()[1]], [])
         (self.owners["finance"].root / money_hold.ASKED).write_bytes(b"{")
+        and_paid(self, r)
         says, mails = told()
         self.assertEqual((mails, advice.SOMEBODY_MAY_WAIT in says, "nothing is to be done" in says), ([("WHO_ASKED_FOR_A_PAGE_CANNOT_BE_READ", None)], True, False))
         schedule_state.notices(after_recovery.notices(c, {}, int(time.time())))
-        self.assertEqual(self.answers_for(r.clients[0].invoice), [False] * 2)
         (self.owners["finance"].root / money_hold.ASKED).unlink()
         self.assertIn("nothing is to be done", told()[0])
 
     def test_settled_and_then_booked(self):
-        """Items 74 and 106. The debit arrives after a person has settled it. Finance books it to no invoice; what he has not released stays held, and nobody is told that anybody has paid twice."""
+        """Items 74 and 106. The debit arrives after a person has settled it. Finance books it to no invoice; nobody is told that anybody has paid twice, and it shuts nothing anew."""
         r, ask, (payment,), twice = self.two_lost("debits")
         self.word(ask, "settled", payment)
+        later = r.ordered("work-of-later", r.clients[1])
         for event in r.ask("stripe", "settles", payment):
             r.deliver(event)
         got = ask("check")["report"]
-        self.assertEqual((self.names(got), got["surplus"], got["missing"], self.answers_for(twice)), ([("PAID_INVOICE_UNKNOWN", r.clients[0].invoice)], [], [], [HELD] * 2))
-        self.word(ask, "release", twice)
-        ask("check")
-        self.assertEqual(self.answers_for(twice), [False] * 2)
-        self.same_books()
-
-    def test_the_door_opens_last(self):
-        """Round 17, items 1 and 2. While a word is said the same work is ordered anew, and Finance cannot be read once more. Until that is done nobody gets a page; then the new one is held by its name, and only what is ordered later is free."""
-        r, ask, (payment,), twice = self.two_lost("pays")
-        c, sha = self.w.c, ask("settled", payment)["sha256"]
-        with unittest.mock.patch.object(release, "came_between", side_effect=Refused("public recovery must stay closed")):
-            self.assertEqual(ask("settled", payment, sha)["next"], advice.IN_FORCE)
-            anew = r.ordered("same-work-anew", r.clients[0])
-            self.assertEqual([self.answers_for(n) for n in (anew, twice)], [[HELD] * 2] * 2)
-            with self.assertRaisesRegex(Refused, "read once more"):
-                ask("release", anew)
-            self.assertIn(advice.SECOND_LOOK, ask("report")["next"])
-            with unittest.mock.patch.object(time, "time", lambda real=time.time: real() + 700):
-                late = [n for n in after_recovery.about_names(c, {}) if n["word"] == "THE_SECOND_LOOK_IS_WAITED_FOR"]
-            schedule_state.notices(late)
-            self.assertEqual([n["what"] for n in late], [after_recovery.OWNERS])
-        after_recovery.at_the_look(c, {})
-        self.soon(lambda: not after_recovery.under_way(c), 60)
-        later = r.ordered("work-of-later", r.clients[0])
-        got = ask("report")["report"]
-        self.assertEqual((sorted(got["stay_held"]), "look_again" in got, [self.answers_for(n) for n in (anew, twice, later)]), (sorted([anew, twice]), False, [[HELD] * 2] * 2 + [[False] * 2]))
-        self.assertEqual([len(got["stay_held"][n]["pages"]) for n in (anew, twice)], [0, 1])  # the page that he has, and that can be paid at Stripe
+        self.assertEqual((self.names(got), got["surplus"], got["missing"], got["shut"]), ([("PAID_INVOICE_UNKNOWN", r.clients[0].invoice)], [], [], []))
+        self.assertEqual([self.answers_for(i) for i in (twice, later)], [[HELD] * 2, [False] * 2])
         self.same_books()
 
     def test_an_older_volume_of_the_coordinator_after_a_word_was_taken_back(self):
-        """Items 121 and 123. An invoice was released, and the release taken back; then the coordinator is deployed on its volume of between the two. Whoever sends a list to the door first, the look, the daily comparison or a person: the invoice stays held."""
+        """Items 121 and 123. A payment was settled, and that word taken back; then the coordinator is deployed on its volume of between the two. Whoever speaks to the door first, the look, the daily comparison or a person: it stays shut."""
         for who, hours in (("look", 0), ("watch", 25), ("check", 0), ("settled-undo", 0)):
             with self.subTest(who):
                 self.doCleanups()
                 self.setUp()
                 r, ask, (payment,), twice = self.two_lost("debits")
                 self.word(ask, "settled", payment)
-                self.word(ask, "release", twice)
-                self.assertNotIn(HELD, self.answers_for(twice))
+                later = r.ordered("work-of-later", r.clients[1])
+                self.assertEqual(self.answers_for(later), [False] * 2)
                 recover, keep, s = self.base / "recover", self.base / "keep", self.s
                 shutil.copytree(recover, keep)
-                self.word(ask, "release-undo", twice)
-                self.assertEqual(self.answers_for(twice), [HELD] * 2)
+                self.word(ask, "settled-undo", payment)
+                self.assertEqual(self.answers_for(later), [HELD] * 2)
                 close = s.close
 
                 def put_back():
@@ -1334,23 +1148,23 @@ class EveryDay(real.Books):
                 if who == "check":
                     ask("check")
                 elif who == "settled-undo":
-                    with self.assertRaisesRegex(Refused, "one of the two copies"):
-                        ask("settled-undo", payment)
-                self.assertEqual(self.answers_for(twice), [HELD] * 2)
+                    self.assertEqual(ask("settled-undo", payment)["already"], "already done")
+                self.assertEqual(self.answers_for(later), [HELD] * 2)
                 look = self_open.SelfOpen(c, now=lambda hours=hours: time.time() + hours * 3600)
                 for _ in range(12):
                     look.look()
-                    self.assertEqual(self.answers_for(twice), [HELD] * 2)
+                    self.assertEqual(self.answers_for(later), [HELD] * 2)
                     time.sleep(.2)
                 self.soon(lambda c=c: not after_recovery.under_way(c), 60)
                 got = ask("check")["report"]
-                self.assertEqual((got["released"], got["let_go"], [p["settled"] for p in got["pages"] if p["lost"]], self.answers_for(twice)), ([], {}, [None], [HELD] * 2))
+                self.assertEqual((got["shut"], [p["settled"] for p in got["pages"] if p["lost"]], self.answers_for(later)), ([payment], [None], [HELD] * 2))
 
     def test_the_door_is_silent_once_after_a_restart(self):
         """Item 124. Nothing was put back. Two lost payments are settled, one is refunded since; the coordinator is deployed again, its daily comparison is due, and Finance does not answer the first question. What the person said stands."""
         r, ask, payments, _ = self.two_lost("pays", "pays")
         for payment in payments:
             self.word(ask, "settled", payment)
+        later = r.ordered("work-of-later", r.clients[1])
         for event in r.ask("stripe", "refunds", payments[1], 120000):
             r.deliver(event)
         c = self.its_place(self.s, self.w.c, "recover")
@@ -1358,14 +1172,14 @@ class EveryDay(real.Books):
         real, silent = c.clients["finance"].call, iter((True,))
 
         def call(path, body):
-            if path == "/status" and not getattr(c, "door_known", False) and next(silent, False):
+            if body.get("action") == "money-line" and next(silent, False):
                 raise NoAnswer("TimeoutError")
             return real(path, body)
         c.clients["finance"].call = call
         look = self_open.SelfOpen(c, now=lambda: time.time() + 25 * 3600)
-        self.soon(lambda: look.look() == "FINE" and getattr(c, "door_known", False) and not after_recovery.under_way(c) and getattr(c, "compared_with", None), 60)
+        self.soon(lambda: look.look() == "FINE" and getattr(c, "door_told", None) and not after_recovery.under_way(c) and getattr(c, "compared_with", None), 60)
         got = after_recovery.report(c.root)
-        self.assertEqual((next(silent, None), got.get("made_anew"), all(p["settled"] for p in got["pages"] if p["lost"]), recovery_books.door(got)["all"]), (None, None, True, False))
+        self.assertEqual((next(silent, None), got.get("made_anew"), all(p["settled"] for p in got["pages"] if p["lost"]), got["shut"], self.answers_for(later)), (None, None, True, [], [False] * 2))
 
     def test_the_volume_of_the_coordinator_alone_is_lost(self):
         """Item 81. A coordinator on an empty volume opens no business that is there already, and so it makes no backup: the volumes do not fit, and the mail says whom to call. What Finance's door holds stays as it is. The way on is the
@@ -1373,8 +1187,7 @@ class EveryDay(real.Books):
         r, ask, (payment,), twice = self.two_lost("debits")
         one = r.clients[0]
         self.backup()
-        root = self.owners["finance"].root
-        before = money_hold.named(root)
+        before = self.owners["finance"].line.record()
         self.ends(self.s)
         self.s = None
         shutil.rmtree(self.base / "recover")
@@ -1390,13 +1203,13 @@ class EveryDay(real.Books):
             with contextlib.redirect_stdout(io.StringIO()), self.assertRaisesRegex(Refused, "THE_VOLUMES_DO_NOT_FIT_TOGETHER_CONTACT_THE_COORDINATOR"):
                 repair_cli.operator_reopen(self.client)
         look.look()
-        self.assertEqual((c.front.opened, money_hold.named(root), self.told()["trouble"]["command"]), (False, before, advice.NEW_COORDINATOR))
+        self.assertEqual((c.front.opened, self.owners["finance"].line.record(), self.told()["trouble"]["command"]), (False, before, advice.NEW_COORDINATOR))
         letter = next(x for x in self.observer.schedule.troubles(int(time.time()) + 3600) if x["error"] == "LOCKED")["lines"]
         self.assertIn(advice.IF_NEITHER, letter)
         self.assertNotIn(advice.PUT_BACK, letter)
         report, c, ask = self.lost_again(backup=False)
         self.assertEqual([(p["why"], p["invoice"], p["lost"]) for p in report["pages"]], [("PAID_INVOICE_UNKNOWN", one.invoice, True)])
-        self.assertEqual((report["numbers"], self.answers_for(twice)[1]), ([one.invoice], HELD))
+        self.assertEqual((report["numbers"], self.answers_for(twice)), ([one.invoice], [HELD] * 2))
 
     def test_the_right_volumes_are_back_or_gone_for_good(self):
         """Item 57. An older volume of one service, of two, of the Ledger with one: refused, however often it is tried, and one mail. Way 1: the right ones are put back after the refused tries, and all open. Way 2, the mail's own words: they are gone, the recovery from the
@@ -1511,8 +1324,11 @@ class EveryDay(real.Books):
 
     def test_all_lost_again_before_the_next_backup(self):
         """The table of readers, last line: coordinator and Finance are lost together. That is a recovery from the backup of before, whose catalog knows nothing of the first one. What was made again since is not in it, so it is lost by the plain fact."""
-        r, ask, _, twice = self.two_lost("debits")
-        one = r.clients[0]
+        r, ask, (payment,), twice = self.two_lost("debits")
+        one = NS(**vars(r.clients[0]))
+        self.word(ask, "settled", payment)
+        self.word(ask, "page", twice)
+        r.page(NS(**{**vars(one), "invoice": twice}))
         report, c, ask = self.lost_again(backup=False)
         self.assertEqual([(p["why"], p["invoice"], p["lost"]) for p in report["pages"]], [("OPEN_PAGE_UNKNOWN", twice, True), ("PAID_INVOICE_UNKNOWN", one.invoice, True)])
         self.assertEqual(ask("yes", ask("check")["yes_to"]), {"held": False})
@@ -1536,7 +1352,7 @@ class EveryDay(real.Books):
         return report, *self.asks(s)
 
     def test_three_losses(self):
-        """Items 59, 68, 70 and 106. Each recovery finds the lost page again from the books and Stripe alone, and the number stays refused; what was typed anew is in the later backups, and is held."""
+        """Items 59, 68, 70 and 106. Each recovery finds the lost page again from the books and Stripe alone, and the number stays refused; what was typed anew is in the later backups, and is from before."""
         def lost_debit(t, r):
             c = r.clients[0]
             c.invoice = r.ordered("order-42", c)
@@ -1555,11 +1371,13 @@ class EveryDay(real.Books):
             self.assertEqual(ask("yes", ask("check")["yes_to"]), {"held": False})
             self.assertEqual(self.answers_for(anew), [HELD] * 2)
             self.gone_for_good("order-42", r.clients[1])
-        self.assertEqual([i["invoice"] for i in self.word(ask, "settled", one.payment)["stay_held"]], [anew])  # it was made after the first loss, and is in the backup of the last one
+            self.word(ask, "settled", one.payment)  # in the next life it is asked again
+            self.assertEqual(self.answers_for(anew), [HELD] * 2)
+        self.word(ask, "page", anew)
 
     def test_a_held_invoice_is_voided_and_ordered_anew(self):
-        """Item 59. The backup has the invoice; its page and the debit came after it. Finance would let a person void it before the event comes: the door does not (items 64, 67 e: at once, with no comparison between). Were it voided all the same, the money has no home, and
-        the new one is not asked for."""
+        """Item 59. The backup has the invoice; its page and the debit came after it. Finance would let a person void it before the event comes: the door does not, and his word for it is refused, too. Were it voided all the same, the money has no home, and there is no page for
+        anybody until he has said whose it is."""
         def order(t, r):
             r.clients[0].invoice = r.ordered("order-42", r.clients[0])
 
@@ -1573,35 +1391,32 @@ class EveryDay(real.Books):
         self.assertEqual([(p["why"], p["lost"]) for p in self.opens(s)["pages"]], [("PAID_PAGE_UNKNOWN", False)])
         c, ask = self.asks(s)
         self.assertEqual(ask("yes", ask("check")["yes_to"]), {"held": False})
-        def voids():
-            r.finance(f"/fin/v1/invoices/{one.invoice}/void", content_sha256=r.ask("finance", "content_of", one.invoice), reason="duplicate_invoice")
-        first = r.ordered("typed-first", one)  # item 88: anew before he has read it. The row names it, and so do the words that the void gets
-        with self.assertRaisesRegex(real_business.No, "409.*A void would not stop that payment.*Do not order this work anew"):
+
+        def voids(name=one.invoice):
+            r.finance(f"/fin/v1/invoices/{name}/void", content_sha256=r.ask("finance", "content_of", name), reason="duplicate_invoice")
+        with self.assertRaisesRegex(real_business.No, "409.*recovery void"):
             voids()
-        do = ask("check")["report"]["pages"][0]["do"]
-        self.assertTrue(do.endswith("do not send its page: " + first), do)
+        self.refused(ask, "void", one.invoice, "not decided: wait")
+        first = r.ordered("typed-first", one)
         self.assertEqual(r.ask("finance", "status_of", one.invoice), "issued")
         # item 100: the new one is to be voided, and what stands before that is named too
-        def void_first():
-            r.finance(f"/fin/v1/invoices/{first}/void", content_sha256=r.ask("finance", "content_of", first), reason="duplicate_invoice")
         for event in r.ask("stripe", "all_events"):  # Finance hears of the page that it does not know, and opens its break
             r.deliver(event)
         with self.assertRaisesRegex(real_business.No, "409.*before any invoice void"):
-            void_first()
+            voids(first)
         self.closes_the_breaks(ask("check")["report"]["before_a_void"])
-        void_first()
-        got = ask("check")["report"]
-        self.assertEqual((got["pages"][0]["anew"], got["before_a_void"]), ([], None))
+        voids(first)
+        self.assertIsNone(ask("check")["report"]["before_a_void"])
         door = r.doors.pop("finance")  # past the door
         voids()
         r.doors["finance"] = door
         anew = r.ordered("typed-anew", one)
+        self.assertEqual(self.answers_for(anew), [False] * 2)
         self.assertEqual([(p["why"], p["lost"]) for p in ask("check")["report"]["pages"]], [("PAID_PAGE_UNKNOWN", True)])
         self.assertEqual((self.answers_for(anew), self.fresh(c)), ([HELD] * 2, ([("PAID_PAGE_UNKNOWN", one.invoice, True)], True)))
         self.word(ask, "settled", one.payment)  # a person knows what it is, and still has to look at what was typed anew
-        self.assertEqual(self.answers_for(anew), [HELD] * 2)
-        self.word(ask, "release", anew)
-        self.assertEqual(self.answers_for(anew), [False] * 2)
+        one.invoice = anew
+        self.page_by_word(ask, one)
 
     def word(self, ask, what, name):
         """A person reads what is shown and says it. -> what was shown."""
@@ -1618,7 +1433,7 @@ class EveryDay(real.Books):
         r.finance(f"/fin/v1/invoices/{one.invoice}/decision", content_sha256=got["invoice"]["content_sha256"], decision="approve")
 
     def test_a_media_buy(self):
-        """Items 64, 69 and 106 at the real Finance. The buy was made before the backup, its page and the debit after it: neither the void of its invoice nor the cancel of the buy goes through. Another buy was made after the backup: its number is refused too."""
+        """Items 64, 69 and 106 at the real Finance. The buy was made before the backup, its page and the debit after it: neither the void of its invoice nor the cancel of the buy goes through, also by a word. Another buy was made after the backup: its number is refused too."""
         def debit(t, r):
             one = r.clients[0]
             one.session = r.page(one)
@@ -1635,9 +1450,10 @@ class EveryDay(real.Books):
         _, ask = self.asks(s)
         self.assertEqual(ask("yes", ask("check")["yes_to"]), {"held": False})
         buy, invoice, _ = self.kept
-        for path, body in ((f"/fin/v1/invoices/{invoice}/void", {"content_sha256": r.ask("finance", "content_of", invoice), "reason": "duplicate_invoice"}), (f"/fin/v1/media-buys/{buy}/cancel", {"reason": "client_request"})):
-            with self.assertRaisesRegex(real_business.No, "409.*A void would not stop that payment"):
+        for path, body in ((f"/fin/v1/invoices/{invoice}/void", {"content_sha256": r.ask("finance", "content_of", invoice), "reason": "duplicate_invoice"}), (f"/fin/v1/media-buys/{buy}/cancel", {})):
+            with self.assertRaisesRegex(real_business.No, "409.*recovery void"):
                 r.finance(path, **body)
+        self.refused(ask, "void", invoice, "not decided: wait")
         with self.assertRaisesRegex(real_business.No, "409.*Take a new number"):
             self.buys(r, "buy-2")
         self.buys(r, "buy-3")
@@ -1651,7 +1467,7 @@ class EveryDay(real.Books):
         one = r.clients[0]
         c, ask = self.asks(s)
         self.assertEqual(ask("yes", ask("check")["yes_to"]), {"held": False})
-        one.session = r.page(one)
+        self.page_by_word(ask, one)
         paid = r.ask("stripe", "debits", one.session)
         one.payment = paid["payment"]
         for event in (*paid["events"], *r.ask("stripe", "settles", one.payment)):
@@ -1660,6 +1476,7 @@ class EveryDay(real.Books):
             r.deliver(event)
         got = ask("check")["report"]
         self.assertEqual((got["pages"], got["missing"], r.ask("finance", "status_of", one.invoice)), ([], [], "issued"))
+        self.word(ask, "void", one.invoice)
         r.finance(f"/fin/v1/media-buys/{one.buy}/cancel")
         self.assertEqual((r.ask("finance", "status_of", one.invoice), ask("check")["report"]["surplus"]), ("void", []))
         for event in r.ask("stripe", "refund_fails", one.payment, 115000):
@@ -1698,8 +1515,8 @@ class EveryDay(real.Books):
                 s, r = self.recovers(), self.w.real
                 one = r.clients[0]
                 self.assertEqual(self.names(self.opens(s)), [("PAID_AND_OPEN_AGAIN", one.invoice)])
-                self.assertEqual(self.answers_for(one.invoice), [HELD] * 2)
                 c, ask = self.asks(s)
+                self.refused(ask, "page", one.invoice, advice.FIRST_THE_YES)
                 for e in r.ask("stripe", "refunds", one.payment, self.cents):  # given back once more, and this time it stays
                     r.deliver(e)
                 self.assertEqual(self.names(ask("check")["report"]), [])
@@ -1748,12 +1565,8 @@ class EveryDay(real.Books):
                 self.assertIn(advice.THEY_WAIT % 1, got["next"])  # he has asked for his page above, and was told that we contact him
                 money = [n for n in after_recovery.notices(c, {}, int(time.time())) if n["word"] in ("INVOICES_ARE_HELD", "INVOICES_WHOSE_MONEY_DOES_NOT_ADD_UP")]
                 self.assertEqual([(n["word"], n["what"]) for n in money], [("INVOICES_WHOSE_MONEY_DOES_NOT_ADD_UP", one.invoice + " acme-1 1200.00")])
+                self.refused(ask, "page", one.invoice, "1200.00 USD of 1200.00 USD are here already")  # the row names him, and nobody asks him a second time
                 self.assertEqual((self.answers_for(one.invoice), self.answers_for(r.ordered("other-work", one))), ([HELD] * 2, [False] * 2))
-                self.assertIn(advice.STAYS_AT_THE_DOOR, self.word(ask, "release", one.invoice)["read"])  # the row itself names this word. It is named no more; and nobody asks him a second time, for all is here (item 25)
-                for _ in range(2):
-                    got = ask("check")
-                    self.assertEqual((got["report"]["pages"], self.answers_for(one.invoice)), ([], [HELD] * 2))
-                    self.assertNotIn("INVOICES_WHOSE_MONEY_DOES_NOT_ADD_UP", [n["word"] for n in after_recovery.notices(c, {}, int(time.time()))])
                 self.same_books()
 
     def test_a_dispute_that_was_lost_and_is_won_after_the_backup(self):
@@ -1810,10 +1623,6 @@ class EveryDay(real.Books):
         got = ask("check")
         row, = got["report"]["pages"]
         self.assertEqual((got["report"]["missing"], got["report"]["surplus"], row["why"], {k: row["facts"][k] for k in ("due", "stripe", "bank")}, len(row["facts"]["breaks"])), ([], [], recovery_books.LOOK, {"due": 120000, "stripe": 0, "bank": 120000}, 2))  # Finance has it as lost and as given back, and says in a break of its own that this is more than he paid
-        self.word(ask, "release", one.invoice)  # the coordinator of this project has looked at it
-        got = ask("check")
-        self.assertEqual((got["report"]["pages"], got["report"]["surplus"]), ([], []))
-        self.assertIn("nothing is to be done", got["next"])
         balances = self.balances_of_finance()
         self.assertEqual([balances.get(n, 0) for n in ("1100", "1300", "2070")] + [balances["1060"]], [0, 0, 0, got["report"]["stripe_balance_cents"]])
         self.same_books()
@@ -1861,11 +1670,13 @@ class EveryDay(real.Books):
 
                 def rejects():
                     return r.finance(f"/fin/v1/invoices/{one.invoice}/decision", content_sha256=self.draft["content_sha256"], decision="reject")["invoice"]["status"]
-                with self.assertRaisesRegex(real_business.No, "409.*A void would not stop that payment"):
+                self.refused(ask, "void", one.invoice, "are here already")
+                with self.assertRaisesRegex(real_business.No, "409.*recovery void"):
                     rejects()
                 for event in r.ask("stripe", "refunds", one.payment, r.ask("stripe", "public", one.session)["amount_total"]):
                     r.deliver(event)
                 self.assertEqual(self.names(ask("check")["report"]), [])
+                self.word(ask, "void", one.invoice)
                 self.assertEqual(rejects(), "void")
 
     def test_a_lost_invoice_whose_payment_is_still_on_its_way(self):
@@ -1883,8 +1694,7 @@ class EveryDay(real.Books):
         c, ask = self.asks(s)
         self.assertEqual(ask("yes", ask("check")["yes_to"]), {"held": False})
         self.gone_for_good("order-42", one)
-        with self.assertRaisesRegex(Refused, "does not know this invoice"):
-            ask("release", one.invoice)
+        self.refused(ask, "page", one.invoice, "does not know this invoice")
         anew = r.ordered("typed-anew", one)
         self.assertEqual((self.fresh(c), self.answers_for(anew)), (([("PAID_INVOICE_UNKNOWN", one.invoice, True)], True), [HELD] * 2))
         for event in r.ask("stripe", "settles", one.payment):
@@ -1892,7 +1702,9 @@ class EveryDay(real.Books):
         self.assertEqual((self.names(ask("check")["report"]), self.answers_for(anew)), ([("PAID_INVOICE_UNKNOWN", one.invoice)], [HELD] * 2))
         for event in r.ask("stripe", "refunds", one.payment, 120000):
             r.deliver(event)
-        self.assertEqual((self.names(ask("check")["report"]), self.answers_for(anew)), ([], [False] * 2))
+        self.assertEqual((self.names(ask("check")["report"]), self.answers_for(anew)), ([], [HELD] * 2))
+        self.word(ask, "settled", one.payment)
+        self.assertEqual(self.answers_for(r.ordered("work-of-later", one)), [False] * 2)
         self.gone_for_good("order-42", one)
         self.same_books()
 
@@ -1963,7 +1775,7 @@ class EveryDay(real.Books):
         self.assertEqual([m["cents"] for m in self.opens(s)["missing"]], [-40000, 120000, -3510])
         c = self.its_place(s, s.co, "recover")
         c.stripe_key = "_".join(("sk", "test", "x"))
-        door = self.owners["finance"].front.refuses
+        door = lambda method, path: self.owners["finance"].front.decides(method, path, b'{"request_id": "x"}', [])  # noqa: E731
         ask = lambda *words: recovery_operator.ask(self.client, words, sleep=lambda n: time.sleep(.05))  # noqa: E731
         first = ask("check")
         self.assertEqual((first["held"], first["check"]["missing"], first["next"]), (True, 3, "do what stands at each line under missing, then recovery check"))
@@ -1992,6 +1804,134 @@ class EveryDay(real.Books):
         self.client.call("/submit", {**whole.ORDER, "scope": {**whole.SCOPE, "accepted": told["report"]["accepted"]}})
         self.soon(lambda: not s.worker.is_alive(), 200)
         self.assertEqual(len(self.opens(s)["disagree"]), 1)
+
+    def refused(self, ask, what, name, *why):
+        """His word is not taken, and all the reasons are said."""
+        with self.assertRaises(Refused) as no:
+            ask(what, name)
+        for x in why:
+            self.assertIn(x, str(no.exception))
+
+    def page_by_word(self, ask, one):
+        """One word, one page, over the whole sum; and then the word is used up."""
+        r = self.w.real
+        self.assertEqual(self.answers_for(one.invoice), [HELD] * 2)
+        shown = self.word(ask, "page", one.invoice)
+        one.session = r.page(one)
+        self.assertEqual((r.ask("stripe", "public", one.session)["amount_total"], self.answers_for(one.invoice)), (shown["cents"], [HELD] * 2))
+        return shown
+
+    def test_a_part_by_bank_is_given_back_and_then_he_gets_his_page(self):
+        """Red test 37. Finance books a transfer of another sum to nobody. As long as it is here there is no page, also not by his word; he does what the refusal says, and the same word gives the page over the whole sum."""
+        self.lived(1, 0, (pays, second_invoice), ())
+        s, r = self.recovers(), self.w.real
+        self.opens(s)
+        one, (c, ask) = r.clients[0], self.asks(s)
+        self.assertEqual(ask("yes", ask("check")["yes_to"]), {"held": False})
+        shown = ask("page", one.invoice)
+        r.ask("finance", "bank_line", "500.00", one.invoice)
+        self.refused(ask, "page", one.invoice, "500.00 USD of 1200.00 USD are here already")
+        with self.assertRaises(Refused):
+            ask("page", one.invoice, shown["sha256"])
+        self.assertEqual(self.answers_for(one.invoice), [HELD] * 2)
+        with self.assertRaises(Refused) as no:
+            ask("page", one.invoice)
+        entry = re.search("reverses_entry_id ([^ ,.;]+)", str(no.exception))[1]
+        r.ask("finance", "reverses", entry)
+        self.page_by_word(ask, one)
+        and_paid(self, r)
+        self.assertEqual((ask("check")["report"]["missing"], r.ask("finance", "status_of", one.invoice)), ([], "paid"))
+        self.same_books()
+
+    def test_what_was_made_before_waits_for_a_word_and_new_business_does_not(self):
+        """Red tests 8, 9, 10, 20 and 30 at the real Finance. An issued invoice and a draft of before: page, void, rejection and cancel only by a word; the approval of the draft needs none, and it stays one of before. What is ordered after the yes needs none at all. After a second
+        loss all of that is from before."""
+        def draft(t, r):
+            one = r.clients[0]
+            t.draft = r.finance("/fin/v1/invoices", "onboarding", request_id="order-41", entity="zbm", client_id=one.client, kind="service", lines=[{"line_code": "seo_audit_services", "quantity": 1, "unit_price": "1200.00"}], payment_methods=["ach", "card"], legal_ref=one.contract)["invoice"]
+            self.buys(r, "buy-1")
+            t.old = r.ask("finance", "invoice", r.clients[1].client, r.clients[1].contract)["invoice_id"]
+        self.lived(2, 0, (pays, draft), ())
+        s, r = self.recovers(), self.w.real
+        self.opens(s)
+        one, two = r.clients
+        buy, of_buy, old = one.buy, one.invoice, self.old
+        c, ask = self.asks(s)
+        self.assertEqual(ask("yes", ask("check")["yes_to"]), {"held": False})
+
+        def ends(invoice, how):
+            """The three ways that end in a void."""
+            content = {"content_sha256": r.ask("finance", "content_of", invoice)}
+            return {"void": lambda: r.finance(f"/fin/v1/invoices/{invoice}/void", reason="duplicate_invoice", **content), "reject": lambda: r.finance(f"/fin/v1/invoices/{invoice}/decision", decision="reject", **content),
+                    "cancel": lambda: r.finance(f"/fin/v1/media-buys/{buy}/cancel")}[how]
+        name = self.draft["invoice_id"]
+        for invoice, how in ((old, "void"), (name, "reject"), (of_buy, "void"), (of_buy, "cancel")):
+            with self.subTest(how), self.assertRaisesRegex(real_business.No, "409.*recovery void"):
+                ends(invoice, how)()
+        r.finance(f"/fin/v1/invoices/{name}/decision", content_sha256=self.draft["content_sha256"], decision="approve")
+        self.assertEqual((r.ask("finance", "status_of", name), [self.answers_for(n) for n in (old, name, of_buy)]), ("issued", [[HELD] * 2] * 3))
+        # one word, one page; its answer may be lost: the same open page is handed out by the next word, and no second one is made
+        one.invoice, two.invoice = name, old
+        self.page_by_word(ask, one)
+        first = one.session
+        self.page_by_word(ask, one)
+        self.assertEqual(one.session, first)
+        self.refused(ask, "void", name, first)
+        self.word(ask, "void", of_buy)
+        ends(of_buy, "cancel")()
+        self.word(ask, "void", old)
+        with self.assertRaisesRegex(real_business.No, "409"):  # the word was for a void, and not for a page
+            r.page(two)
+        ends(old, "void")()
+        self.assertEqual([r.ask("finance", "status_of", n) for n in (of_buy, old)], ["void"] * 2)
+        # new business, by itself
+        fresh, other = r.ordered("order-50", one), r.ordered("order-51", two)
+        self.assertEqual([self.answers_for(n) for n in (fresh, other)], [[False] * 2] * 2)
+        two.invoice = other
+        two.session = r.page(two)
+        ends(fresh, "void")()
+        report, c, ask = self.lost_again()
+        self.assertEqual(ask("yes", ask("check")["yes_to"]), {"held": False})
+        self.assertEqual(self.answers_for(other), [HELD] * 2)
+        self.assertEqual(self.answers_for(r.ordered("order-52", one)), [False] * 2)
+
+    def test_two_payments_without_an_invoice(self):
+        """Item 84. Nobody knows whose they were. Each has a word of its own, and until the last one there is no page for anybody; a refund that fails after that asks nobody anew, for the payment is settled."""
+        r, ask, (first, second), twice = self.two_lost("pays", "pays")
+        report = ask("report")["report"]
+        self.assertTrue(all(p["client"] is None and advice.NO_PAGE_AT_ALL in p["do"] for p in report["pages"]))
+        self.word(ask, "settled", second)
+        between = r.ordered("between-them", r.clients[1])
+        self.assertEqual([self.answers_for(i) for i in (twice, between)], [[HELD] * 2] * 2)
+        self.word(ask, "settled", first)
+        later = r.ordered("their-next", r.clients[1])
+        self.assertEqual([self.answers_for(i) for i in (twice, between, later)], [[HELD] * 2, [HELD] * 2, [False] * 2])
+        do = [p["do"] for p in ask("report")["report"]["pages"]]  # item 111
+        self.assertTrue(all(advice.NO_PAGE_AT_ALL not in x and x.endswith(advice.IS_SETTLED) for x in do), do)
+        for event in (*r.ask("stripe", "refunds", first, 120000), *r.ask("stripe", "refund_fails", first, 120000)):
+            r.deliver(event)
+        self.assertEqual((ask("check")["report"]["shut"], self.answers_for(later)), ([], [False] * 2))
+
+    def test_the_same_work_is_voided_as_it_says(self):
+        """Item 80. Settled, and Finance has heard of the lost page: it refuses every void until its break is closed. What is shown says so, and what it says ends with the void."""
+        r, ask, (payment,), twice = self.two_lost("pays")
+        self.word(ask, "settled", payment)
+        before = ask("check")["report"]["before_a_void"]
+
+        def void():
+            r.finance(f"/fin/v1/invoices/{twice}/void", content_sha256=r.ask("finance", "content_of", twice), reason="duplicate_invoice")
+        with self.assertRaisesRegex(real_business.No, "409.*recovery void"):
+            void()
+        self.word(ask, "void", twice)
+        with self.assertRaisesRegex(real_business.No, "409.*before any invoice void"):
+            void()
+        shown = ask("void", twice)["shown"]
+        self.assertIn("Finance said 409", shown["last"])
+        self.closes_the_breaks(before)
+        self.word(ask, "void", twice)
+        void()
+        got = ask("check")
+        self.assertEqual((r.ask("finance", "status_of", twice), got["report"]["before_a_void"], "nothing is to be done" in got["next"]), ("void", None, True))
 
 
 if __name__ == "__main__":

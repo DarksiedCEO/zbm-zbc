@@ -11,31 +11,30 @@ import re
 import threading
 import time
 
-from leftover import aside, publish, there
+from leftover import publish, there
 from metadata_retirement import read
 from owner_wire import NoAnswer, Refused, again, canonical, decode
-from recovery_books import LOOK, SHOW, Refused as Refused_books, digest, door, held_by_name, is_open, nothing_to_do, stands, yes_to
+from recovery_books import LOOK, SHOW, Refused as Refused_books, digest, found, is_open, name_of, nothing_to_do, stands, yes_to
 import advice
 import release
 import twice
-from money_hold import NOTHING, UNREAD
+from money_hold import UNREAD
 from advice import BOOKS, BUSY, HANGS, KEY, NEWS, NO_KEY, NO_RIGHT, OTHER_KEY, OWNERS, SHORT, STRIPE_AWAY, TO_DO, UNKNOWN, VOLUME
 from telling import when
 
 YES = 'recovery-yes.json'
 ASKED = 'recovery-yes-asked.json'  # Finance was asked to end the hold; whether it did, it says itself
 WATCH = 'recovery-watch.json'
-ONE_COPY = 'ONE_COPY_OF_THE_REPORT_COULD_NOT_BE_READ'
+DOOR = 'recovery-door.json'  # the record at the door of Finance (money_line), as far as it was seen here: of which recovery, and its highest turn
 YES_WITHIN = 3600  # seconds
 DAY = 86400
 WATCHED = 31 * DAY  # after the yes. Stripe keeps an event for 30 days, and so long somebody can have it sent again; a day for the clocks
 AT_MOST = 90 * DAY  # as long as something is on its way
 TWICE = 900  # between the two looks that a difference has to stand
 AGAIN_AFTER = 3600  # a comparison that was refused
-SOON = 600  # money moved between a comparison and its list: who stays held for that waits no day for the next one
+SOON = 600  # so long the door of Finance may not have heard what was found, before it is told
 BLIND = 30 * 3600  # without a real comparison: it was due after 24 hours, and refused or not begun for six more
 PART = 6000  # characters of the report in one answer, which the wire bounds
-KINDS = ('recovery_report', 'recovery_check', 'recovery_yes', 'recovery_release')
 
 
 def copies_of_the_report(root):
@@ -43,21 +42,11 @@ def copies_of_the_report(root):
     return twice.copies(root, REPORTS, lambda v: type(v) is dict and {'missing', 'disagree', 'pages', 'books_until'} <= set(v), lambda path: json.loads(read(path, 2 * 1048576)))
 
 
-def whole(root):
-    return len(twice.good(copies_of_the_report(root))) == 2
-
-
 def report(root):
-    """The newest one that can be read. None: that is told as what it is, and never that there was no recovery, while another record of this volume knows of one. If only one can be read it may be one step older than the other was (item 107): it
-    holds what it holds, but no word of a person in it counts, also not after a comparison: he may have taken it back since (item 113). He says it again."""
+    """The newest one that can be read. None: that is told as what it is, and never that there was no recovery, while another record of this volume knows of one."""
     good = twice.good(copies_of_the_report(root))
-    if len(good) == 2:
-        return good[0]
     if good:
-        v, let_go = good[0], good[0].get('let_go', {})
-        held = {n: {**i, 'for': sorted({*i['for'], *let_go.get(n, ())}), 'rests': False} for n, i in v.get('stay_held', {}).items()}
-        held.update({n: {'for': x, 'client': None, 'cents': None, 'rests': False} for n, x in let_go.items() if n not in held})
-        return {**v, 'one_copy': True, 'released': [], 'released_for': {}, 'let_go': {}, 'stay_held': held, 'looked': {}, 'pages': [{**p, 'settled': None} for p in (*v['pages'], *v.get('looked', {}).values())]}
+        return good[0]
     if is_gone(root):
         raise Refused(advice.REPORT_IS_GONE)
     raise Refused('there is no report of a recovery here')
@@ -118,10 +107,6 @@ def next_step(root, value, waits, check=None, blind=None):
     """What a person reads first: it says what the comparison says, and nothing else is ever a reason for a yes. blind: why the watch cannot look."""
     if value.get('refused'):
         return advice.ACCEPT + value['accepted']
-    if value.get('one_copy'):
-        return advice.ONE_COPY
-    if value.get('made_anew'):
-        return advice.MADE_ANEW + next_step(root, {k: v for k, v in value.items() if k != 'made_anew'}, waits, check, blind)
     if (check or {}).get('state') == 'REFUSED':
         return 'the last comparison was refused: ' + check['why'] + '. what stands here is older' + advice.CHECK_AGAIN
     free = '' if waits else 'new money is not held. '
@@ -133,21 +118,19 @@ def next_step(root, value, waits, check=None, blind=None):
         return free + advice.EACH_LINE
     now = is_open(value)
     if waits:
-        return (advice.NO_PAGE_FOR_ANYBODY if 'lost' in now else '') + (advice.SECOND_LOOK if 'look' in now else '') + (advice.PAGES_ARE_OPEN % len(value['open_pages']) if value.get('open_pages') else '') + advice.YES_TO + yes_to(value)
-    for what, text in (('lost', advice.NO_PAGE_FOR_ANYBODY), ('held', '%d invoices are held by their names, see pages: nobody is asked to pay them. '), ('same_work', advice.MAY_BE_THE_SAME_WORK), ('twice', advice.SOMEBODY_PAYS_TWICE), ('look', advice.SECOND_LOOK)):
+        return (advice.NO_PAGE_FOR_ANYBODY if 'lost' in now else '') + (advice.PAGES_ARE_OPEN % len(value['open_pages']) if value.get('open_pages') else '') + advice.YES_TO + yes_to(value)
+    free += advice.THE_LINE_IS_BAD if value.get('door_is_good') is False else ''
+    for what, text in (('lost', advice.NO_PAGE_FOR_ANYBODY), ('held', advice.LOOK_AT_PAGES), ('twice', advice.SOMEBODY_PAYS_TWICE)):
         free += (text % now[what] if '%d' in text else text) if what in now else ''
     waiting = advice.THEY_WAIT % len({p['client'] for p in value['asked']}) if value.get('asked') else advice.SOMEBODY_MAY_WAIT if value.get('asked_unread') else ''
     free += waiting
-    return free.strip() if blind else free + ('' if now or waiting else 'nothing is to be done. ') + 'last compared ' + utc(value.get('compared_at'))
+    return free.strip() if blind else free + ('' if now or waiting or value.get('door_is_good') is False else 'nothing is to be done. ') + 'last compared ' + utc(value.get('compared_at'))
 
 
 def told(root, part, waits=None, check=None, blind=None, first=''):
     value, waits = report(root), held(root) if waits is None else waits
-    by_client = {}
-    for n, i in sorted(held_by_name(value).items(), key=lambda x: -(x[1]['cents'] or 0)):
-        by_client.setdefault(str(i['client']), []).append({'invoice': n, 'cents': i['cents']})
     settled = lambda p: {**p, 'do': p['do'].split(advice.NO_PAGE_AT_ALL)[0] + advice.IS_SETTLED} if p.get('settled') and p.get('do') else p
-    value = {**value, 'held_by_client': by_client, 'pages': list(map(settled, value['pages']))}  # so that letting go is quick
+    value = {**value, 'pages': list(map(settled, value['pages']))}
     text, now = canonical(value).decode(), int(time.time())
     if not waits and not blind and there(root / YES) and not over(root, now) and now - last(root, now) >= BLIND:
         blind = UNKNOWN  # whoever asks: an old comparison is no word about today
@@ -238,106 +221,68 @@ def finance_holds(c, seconds=30):
     return said[0] if said else None
 
 
-def listed(c):
-    return door(report(c.root))  # a report without them is none: from an empty list Finance would let every name go
+def of(root):
+    """The recovery that stands here, as the record at the door of Finance names it."""
+    from recovery_service import SELECTION
+    return decode(read(root / SELECTION))['selection']['locator']['set_id']
 
 
-def names_stand(c, says=None, seconds=30):
-    """The door of Finance has the list of the last comparison. Sent after each one, and again whenever its status shows another list: an answer was lost, or a volume of Finance was put back. What shuts is in force at once. What opens is taken only if nothing
-    has moved in Finance's log since it was read; else ORDERED_SINCE, and release.came_between reads it once more. seconds: how long it is asked; the look asks once, for it comes again in a moment, and the observer waits for it."""
-    from recovery_controller import hold_names
-    with c.__dict__.setdefault('names_lock', threading.RLock()):  # the look and a person's command: the report is read under it, so the later one never sends what the other has replaced
-        ask = {'member': 'finance', 'boot': c.doc['boots']['finance']}
-        first, value, now = first_question(c, seconds), report(c.root), listed(c)
-        if first or says is None or says.get('sha256') != digest(now) or not says.get('in_force', True):  # the first time it is sent whatever stands there: only then the door says whether a request of before is still under way
-            hold_names(c, lambda **more: again(lambda: c.clients['finance'].call('/submit', {**ask, **more}), seconds), now, None if value.get('one_copy') else value.get('log_end'))
-        c.at_door, c.differs = now, None
-
-
-def first_question(c, seconds=30):
-    """The first time after a start the door is asked for its list, whoever wants to send one (item 123). -> what it says, once."""
-    from recovery_controller import REPORTS
-    if getattr(c, 'door_known', False):
-        return None
-    unread = []
-
-    def ask():
-        said = c.clients['finance'].call('/status', {'member': 'finance', 'boot': 'discover'})
-        unread[:] = [1] * ('held_invoices' in said and said['held_invoices'] is None)
-        if unread:
-            raise NoAnswer('it cannot read its own list')
-        return said
+def seen(root):
+    """The highest turn of the record at the door that was seen here. Nobody knows: 0, and then only the door itself can tell that its record is an older one."""
     try:
-        says = again(ask, seconds).get('held_invoices') or {}
-    except NoAnswer:
-        if not unread:
-            raise
-        c.unread = getattr(c, 'unread', None) or time.monotonic()
-        if not seconds and time.monotonic() - c.unread < 30:
-            raise
-        says = {}  # unknown is not none: as if it held another one
-    c.door_turn = says.get('turn', 0)
-    if whole(c.root) and (unread or says.get('sha256') not in (None, digest(NOTHING), digest(listed(c))) and says.get('turn', listed(c)['turn']) >= listed(c)['turn']):  # without a report there is nothing to lay beside it, and only a comparison makes one: that must not end here
-        # It holds another list than the report makes, and no earlier one, which would only not have heard the last word yet: this volume may be older than the door (item 121). So the report counts as one copy: all is held until a new comparison, and a person says his words again.
-        aside(c.root / REPORTS[1], c.root)
-    c.door_known = True
-    return says
+        v = decode(read(root / DOOR)) if there(root / DOOR) else {}
+        return v['turn'] if v.get('of') == of(root) else 0
+    except (Refused, OSError, ValueError, KeyError, TypeError):
+        return 0
 
 
-def on_the_disk(root, value):
-    """The copies that say exactly this."""
-    return [name for name, v in copies_of_the_report(root).items() if v == json.loads(canonical(value))]
+def counted(c, turn):
+    if turn > seen(c.root):
+        publish(c.root / DOOR, canonical({'of': of(c.root), 'turn': turn}))
+
+
+def tell_door(c, seconds=30):
+    """The door of Finance hears what the last comparison has found (money_line): it only adds. Sent after each comparison, before each word, and by the look if its record is not there or is an older one. -> what it says; and the report says it too."""
+    from recovery_controller import tell_line
+    with c.__dict__.setdefault('names_lock', threading.RLock()):  # the look and a person's command
+        ask, value = {'member': 'finance', 'boot': c.doc['boots']['finance']}, report(c.root)
+        says = tell_line(lambda **more: again(lambda: c.clients['finance'].call('/submit', {**ask, **more}), seconds), of(c.root), seen(c.root), **found(value))
+        counted(c, says['turn'])
+        marked(c, says)
+        c.door_told, c.door_why, c.door_since = digest(found(value)), None, None
+        return says
+
+
+def marked(c, says):
+    """What stands at the door stands in the report: which payments shut it, and which of them a person has settled."""
+    from recovery_controller import keep_report
+    value = report(c.root)
+    new = {**value, 'shut': says['shut'], 'door_is_good': says['good'], 'pages': [{**p, 'settled': {'at': says['settled'][name_of(p)]} if name_of(p) in says['settled'] else None} if p['lost'] else p for p in value['pages']]}
+    if new != value:
+        keep_report(c.root, new)
+
+
+def door_hears(c, seconds=30):
+    try:
+        return tell_door(c, seconds)
+    except (Refused, OSError, ValueError, KeyError, TypeError) as exc:  # the look tries on, every few seconds, and after a while that is told
+        c.door_told, c.door_why, c.door_since = None, reason(exc), getattr(c, 'door_since', None) or time.time()
 
 
 def at_the_look(c, says):
-    """Asked at every look: does the door hold what the report says? If Finance has to be read once more for it (a word ``settled``; or something moved there since the comparison), that is done, as work."""
-    late, c.differs = False, getattr(c, 'differs', None) or time.time()
+    """Asked at every look. says: the record at the door, by the status of Finance; None: it has none, although there was a recovery."""
     try:
-        names_stand(c, says, 0)
-    except Refused as exc:
-        if str(exc) != advice.ORDERED_SINCE:
-            raise
-        late = True
-    try:
-        value = report(c.root)
-        if (late or value.get('look_again')) and not value.get('one_copy') and not getattr(c, 'stuck', False):
-            with one_at_a_time(c):
-                if not under_way(c):
-                    begins(c, looks_again)
-    except (Refused, OSError):
-        pass
+        if says and says['of'] == of(c.root):
+            counted(c, says['turn'])
+        if not says or says['of'] != of(c.root) or says['turn'] < seen(c.root) or getattr(c, 'door_told', None) != digest(found(value := report(c.root))) or value.get('door_is_good') != says['good']:
+            door_hears(c, 0)
+    except (Refused, OSError, ValueError, KeyError, TypeError):
+        pass  # without a report there is nothing to send, and only a comparison makes one
 
 
-def looks_again(c):
-    try:
-        if release.came_between(c) and (getattr(c, 'check', None) or {}).get('state') != 'RUNNING':
-            c.check = None  # a yes names what stands now
-    except (Refused, OSError, ValueError, KeyError, TypeError) as exc:
-        c.look_why = None if str(exc) == advice.ORDERED_SINCE else reason(exc)  # the next look asks again; the mail says it after a while
-
-
-def door_asked(c):
-    """Before a comparison or a word changes the report: only the report of before tells whether this volume is older than the door. Without an answer nothing is changed (item 124)."""
-    with c.__dict__.setdefault('names_lock', threading.RLock()):
-        try:
-            first_question(c)
-        except (Refused, OSError):
-            raise Refused(DOOR_SILENT) from None
-
-
-def door_hears(c):
-    try:
-        names_stand(c)
-        late = bool(report(c.root).get('look_again'))
-    except Refused as exc:  # the look sends it again every few seconds, and tells it if that goes on (self_open.beside)
-        late = str(exc) == advice.ORDERED_SINCE
-    if late:
-        looks_again(c)
-
-
-def order(c, name, log_end):
+def order(c, name, log_end, turn):
     """log_end: the last line of the log of Finance that the check has read. Finance itself lays it against what it has at that moment (still): a change in between is seen by nobody else."""
-    return {'member': 'finance', 'boot': c.doc['boots']['finance'], 'action': 'money-yes', 'report_sha256': name, 'log_end': log_end, 'names_sha256': digest(listed(c))}
+    return {'member': 'finance', 'boot': c.doc['boots']['finance'], 'action': 'money-yes', 'report_sha256': name, 'log_end': log_end, 'turn': turn}
 
 
 def late(c):
@@ -348,11 +293,11 @@ def late(c):
         return False
     try:
         asked = decode(read(c.root / ASKED))
-        asked['yes_to'], asked['log_end'], asked['at']
+        asked['yes_to'], asked['log_end'], asked['turn'], asked['at']
     except (Refused, OSError, ValueError, KeyError, TypeError):
         return False  # nobody knows of a yes: then it is told that Finance holds nothing without one
     try:
-        c.clients['finance'].call('/submit', order(c, asked['yes_to'], asked['log_end']))
+        c.clients['finance'].call('/submit', order(c, asked['yes_to'], asked['log_end'], asked['turn']))
     except Refused as exc:
         if str(exc) == 'no money hold':
             return False
@@ -366,15 +311,13 @@ def newer(c):
     return c.reading
 
 
-def asked_in_vain(c, finance, value=None):
-    """Who asked for a page and was told that we contact him: by the door of Finance, with client and sum by its books. Not whose ordinary debit is under way (quietly): he is named when it has failed and he is to pay after all."""
+def asked_in_vain(c, finance):
+    """Who asked for a page and was told that we contact him: by the door of Finance, with client and sum by its books."""
     from recovery_controller import observation
-    asked, quiet = observation(c, 'finance', 'held-asked', newer(c)), set((value or report(c.root)).get('quiet', ()))
-    if asked is None:  # there is a list, and it cannot be read. Whoever is held may have asked
-        held_now = door(report(c.root))
-        names = {*held_now['names'], *(set(finance['invoices']) - set(held_now['free']) if held_now['all'] else ())}  # while no page is made for any invoice, everybody may have heard it
-        return {'asked': release.who(dict.fromkeys(names - quiet, (None, None)), finance), 'asked_sha256': UNREAD, 'asked_unread': True}
-    return {'asked': release.who({n: x for n, x in asked.items() if n not in quiet}, finance), 'asked_sha256': digest(sorted(asked)) if asked else None, 'asked_unread': False}
+    asked = observation(c, 'finance', 'held-asked', newer(c))
+    if asked is None:  # there is a list, and it cannot be read: everybody who has something to pay may have asked
+        return {'asked': release.who(dict.fromkeys(finance['invoices'], (None, None)), finance), 'asked_sha256': UNREAD, 'asked_unread': True}
+    return {'asked': release.who(asked, finance), 'asked_sha256': digest(sorted(asked)) if asked else None, 'asked_unread': False}
 
 
 def somebody_asked(c, says):
@@ -390,9 +333,7 @@ def name_them(c):
     from recovery_controller import keep_report, observation
     try:
         finance = release.kept(observation(c, 'finance', 'finance-log', newer(c)))
-        asked = asked_in_vain(c, finance)
-        if whole(c.root):
-            keep_report(c.root, {**report(c.root), **asked})
+        keep_report(c.root, {**report(c.root), **asked_in_vain(c, finance)})
     except (Refused, OSError, ValueError, KeyError, TypeError):
         pass  # the look asks again
 
@@ -402,23 +343,17 @@ def compare_now(c):
     import provider_recovery
     from recovery_controller import business, judged, keep_report
     wanted, boot = scope(c.root), c.doc['boots']['finance']
-    door_asked(c)
     try:
         before = report(c.root)
-        if before.get('one_copy'):
-            before['made_anew'] = int(time.time())
     except Refused as exc:
         if str(exc) != advice.REPORT_IS_GONE:
             raise
-        before = {'books_until': lost_until(c.root), 'pages': [], 'made_anew': int(time.time()), 'anew': True}  # what cannot be known again counts as held: no word of a person is left
+        before = {'books_until': lost_until(c.root), 'pages': [], 'anew': True}
     books, new = judged(c, provider_recovery.transport_from_key(c.stripe_key, wanted['mode']), wanted, newer(c), time.time, SHOW, before['books_until'], before['pages'], before)
-    new.update({'look_again': before['look_again']} if before.get('look_again') else {})
-    new.update({'made_anew': before['made_anew']} if before.get('made_anew') and any(map(stands, new['pages'])) else {})
-    keep_report(c.root, {**new, 'business': before['business'] if 'business' in before else looked_at(lambda: business(c, books)), **asked_in_vain(c, books.kept, new)}, getattr(c, 'door_turn', 0))
-    c.door_turn, c.stuck, c.soon, c.watch_refused = 0, False, None, -AGAIN_AFTER  # from here on the door has our list
-    c.compared_with = [boot, books.end]
+    keep_report(c.root, {**new, **{k: before[k] for k in ('shut', 'door_is_good') if k in before}, 'business': before['business'] if 'business' in before else looked_at(lambda: business(c, books)), **asked_in_vain(c, books.kept)})
+    c.watch_refused, c.compared_with = -AGAIN_AFTER, [boot, books.end]
     door_hears(c)
-    new = report(c.root)  # Finance may have been read once more
+    new = report(c.root)
     return new, digest(new['disagree']) if new['disagree'] else 'none'
 
 
@@ -464,11 +399,16 @@ def yes(c, name):
     if boot != c.doc['boots']['finance']:
         raise Refused('Finance was started again since that check' + advice.CHECK_AGAIN)
     said = {'yes_to': name, 'at': int(time.time())}
-    door_hears(c)  # if it did not, Finance refuses the order that follows
-    publish(c.root / ASKED, canonical({**said, 'log_end': log_end}))
+    try:
+        turn = tell_door(c)['turn']
+    except NoAnswer:
+        raise Refused(DOOR_SILENT) from None
+    if yes_to(report(c.root)) != name:
+        raise Refused('the door of Finance holds another payment than that check knew' + advice.CHECK_AGAIN)
+    publish(c.root / ASKED, canonical({**said, 'log_end': log_end, 'turn': turn}))
     if finance_holds(c) is not False:  # nothing to be ended: a volume without a hold
         try:
-            ended = again(lambda: c.clients['finance'].call('/submit', order(c, name, log_end)))
+            ended = again(lambda: c.clients['finance'].call('/submit', order(c, name, log_end, turn)))
         except NoAnswer:
             raise Refused('Finance does not answer; the yes may still take effect. ' + advice.ASK_REPORT) from None
         except Refused:
@@ -531,26 +471,12 @@ def not_compared(c, now):
 
 
 def compared(c, value, names, now, **more):
-    """A real comparison was made. It ends the watch if no event can come any more, nothing is on its way, nothing differs, no invoice is held by its name, no money is left over,
+    """A real comparison was made. It ends the watch if no event can come any more, nothing is on its way, nothing differs, nothing stands under pages, no money is left over,
     and nothing of a payment stands in the books by hand: a refund or a dispute of it, months later, makes Finance book it once more, and nobody else would see that."""
     at = given(c.root)
-    held_names = set(door(value)['names']) - set(value.get('quiet', ()))  # also one of which there is nothing to do: its money may be given back later, and nobody else would see that
-    ends = not names and not is_open(value) and not held_names and not any(h.get('may_come_later') for h in value.get('by_hand', ())) and now > at + WATCHED and (not value['on_its_way'] or now > at + AT_MOST)
-    if ends and value.get('quiet'):  # after AT_MOST: nobody compares any more, so nobody would let them go
-        from recovery_controller import keep_report
-        keep_report(c.root, {**report(c.root), 'quiet': []})
-        door_hears(c)
+    ends = not names and not is_open(value) and not any(h.get('may_come_later') for h in value.get('by_hand', ())) and now > at + WATCHED and (not value['on_its_way'] or now > at + AT_MOST)
     publish(c.root / WATCH, canonical({'compared': now, 'first': None, 'differ': 0, 'over': now if ends else None, **more}))
     c.watch_why = None
-
-
-def wanted_soon(c, now):
-    if getattr(c, 'soon', None) is None:
-        try:
-            c.soon = now if report(c.root).get('since') else None  # also after a restart
-        except Refused:
-            return False
-    return c.soon is not None and not 0 <= now - c.soon < SOON
 
 
 def watch(c, now):
@@ -558,7 +484,7 @@ def watch(c, now):
     if not there(c.root / YES) or not c.stripe_key or over(c.root, now):
         return
     first, at = watching(c.root)['first'], last(c.root, now)
-    if first and 0 <= now - first['at'] < TWICE or not first and now - at < DAY and whole(c.root) and not wanted_soon(c, now) or 0 <= now - getattr(c, 'watch_refused', -AGAIN_AFTER) < AGAIN_AFTER:
+    if first and 0 <= now - first['at'] < TWICE or not first and now - at < DAY and len(twice.good(copies_of_the_report(c.root))) == 2 or 0 <= now - getattr(c, 'watch_refused', -AGAIN_AFTER) < AGAIN_AFTER:
         return
     worker = getattr(c, 'scheduled_worker', None)
     if not c.front.opened or worker is not None and worker.is_alive():
@@ -601,35 +527,33 @@ def notices(c, states=None, now=None):
 
 
 def about_names(c, states):
-    """The invoices that nobody is asked to pay, as long as one is: after the yes, after the 31 days, without a key. limit of INVOICES_ARE_HELD: 1, no comparison ends it; 2, no page is made for any invoice."""
+    """What stands about invoices and about the door, after the yes, after the 31 days, without a key. INVOICES_ARE_HELD: their money is here or can come in a way that Finance does not know."""
     from recovery_service import RESULT
-    stands_there, lost, value = ((states or {}).get('finance') or {}).get('held_invoices', {}), False, None
-    stands_there = {'count': 0, 'unread': True} if stands_there is None else stands_there
+    says = ((states or {}).get('finance') or {}).get('held_invoices', {})
 
     def add(word, rows, limit=0):
         names = sorted({f"{p['invoice']} {re.sub('[^A-Za-z0-9._:-]', '_', str(p['client'] or 'unknown'))[:128]} {(p['cents'] or 0) / 100:.2f}" for p in rows})  # one line that the observer does not take would silence the whole report
         return [{'word': word, 'member': 'finance', 'what': ','.join(names[:8]), 'used': len(names), 'limit': limit}] if names else []
+    out = []
     try:
-        if there(c.root / RESULT):
-            value = report(c.root)
-            pages, settled = value['pages'], [p for p in value['pages'] if p.get('settled')]
-            out = add('INVOICES_ARE_HELD', [p for p in pages if p.get('why') != LOOK and not nothing_to_do(p)], 2 if any(map(stands, pages)) else 0) + add('INVOICES_WHOSE_MONEY_DOES_NOT_ADD_UP', [p for p in pages if p.get('why') == LOOK]) + add('A_PAYMENT_IS_SETTLED_BY_A_PERSON', settled) + add('INVOICES_MAY_BE_FOR_THE_SAME_WORK', [{'invoice': n, **i} for n, i in held_by_name(value).items()]) + add('MONEY_BELONGS_TO_NO_INVOICE', [{**p, 'cents': p['left']} for p in value.get('surplus', ())])
-            said = max([p['settled']['at'] for p in settled if p['page'] in value.get('look_again', ())], default=0)
-            if value.get('look_again') and not getattr(c, 'stuck', False) and not 0 <= time.time() - said < 600:
-                out.append({'word': 'THE_SECOND_LOOK_IS_WAITED_FOR', 'member': 'finance', 'what': getattr(c, 'look_why', None), 'used': 0, 'limit': 0})
-            elif not value.get('one_copy') and getattr(c, 'differs', None) and not 0 <= time.time() - c.differs < SOON:
-                out.append({'word': 'THE_SECOND_LOOK_IS_WAITED_FOR', 'member': 'finance', 'what': getattr(c, 'look_why', None) if c.stripe_key else NO_KEY, 'used': 0, 'limit': 1})
-            if value.get('one_copy'):
-                out.append({'word': ONE_COPY, 'member': 'coordinator', 'what': None, 'used': 0, 'limit': 0})
-            if value.get('asked_unread') and not value.get('asked'):
-                out.append({'word': 'WHO_ASKED_FOR_A_PAGE_CANNOT_BE_READ', 'member': 'finance', 'what': None, 'used': 0, 'limit': 0})  # nothing is held now, but somebody may still wait for our word
-            out += add('WHO_ASKED_FOR_A_PAGE_CANNOT_BE_READ' if value.get('asked_unread') else 'CLIENTS_WERE_TOLD_THAT_WE_CONTACT_THEM', value.get('asked', ()), 1 if any(map(stands, pages)) else 0) + add('PAGES_CAN_STILL_BE_PAID', value.get('open_pages', ()), max([p['ends'] or 0 for p in value.get('open_pages', ())], default=0))
-            return out
+        if not there(c.root / RESULT):
+            return []
+        if says is None or says and not says['good']:
+            out.append({'word': 'THE_RECORD_AT_THE_DOOR_IS_NOT_WHOLE', 'member': 'finance', 'what': None, 'used': 0, 'limit': 0})
+        elif getattr(c, 'door_since', None) and not 0 <= time.time() - c.door_since < SOON:
+            out.append({'word': 'THE_DOOR_COULD_NOT_BE_TOLD', 'member': 'finance', 'what': c.door_why, 'used': 0, 'limit': 0})
+        value = report(c.root)
+        pages, lost = value['pages'], [p for p in value['pages'] if stands(p)]
+        out += add('A_PAYMENT_HAS_NO_INVOICE', lost) or ([{'word': 'A_PAYMENT_HAS_NO_INVOICE', 'member': 'finance', 'what': None, 'used': len(value['shut']), 'limit': 0}] if value.get('shut') else [])
+        out += add('INVOICES_ARE_HELD', [p for p in pages if p.get('why') != LOOK and not p.get('lost') and not nothing_to_do(p)]) + add('INVOICES_WHOSE_MONEY_DOES_NOT_ADD_UP', [p for p in pages if p.get('why') == LOOK])
+        out += add('A_PAYMENT_IS_SETTLED_BY_A_PERSON', [p for p in pages if p.get('settled')]) + add('MONEY_BELONGS_TO_NO_INVOICE', [{**p, 'cents': p['left']} for p in value.get('surplus', ())])
+        if value.get('asked_unread') and not value.get('asked'):
+            out.append({'word': 'WHO_ASKED_FOR_A_PAGE_CANNOT_BE_READ', 'member': 'finance', 'what': None, 'used': 0, 'limit': 0})
+        out += add('WHO_ASKED_FOR_A_PAGE_CANNOT_BE_READ' if value.get('asked_unread') else 'CLIENTS_WERE_TOLD_THAT_WE_CONTACT_THEM', value.get('asked', ())) + add('PAGES_CAN_STILL_BE_PAID', value.get('open_pages', ()), max([p['ends'] or 0 for p in value.get('open_pages', ())], default=0))
     except (Refused, OSError, ValueError, KeyError, TypeError, AttributeError):
-        lost = True  # then Finance's own word counts
-    if stands_there.get('count') or stands_there.get('unread') or stands_there.get('all'):
-        return [{'word': 'INVOICES_ARE_HELD', 'member': 'finance', 'what': None, 'used': stands_there['count'], 'limit': 0 if lost else 1}] if lost or value is None else []
-    return []
+        if says and says.get('count'):  # then the word of Finance itself counts
+            out.append({'word': 'A_PAYMENT_HAS_NO_INVOICE', 'member': 'finance', 'what': None, 'used': says['count'], 'limit': 0})
+    return out
 
 
 def about_money(c, states, now):

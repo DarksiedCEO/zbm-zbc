@@ -122,7 +122,7 @@ class OnePlace(unittest.TestCase):
     def test_the_runbook_says_the_same(self):
         """Where the runbook advises about one of these, it is word for word the text of the programs."""
         flat = " ".join(RUNBOOK.split())
-        for text in (advice.VOID.partition('. If no')[0] % {"who": "the service"}, advice.OLDER % {"who": "the service"}, advice.CANNOT_KNOW, advice.GIVE_KEY, advice.DISAGREE, advice.DIFFER, advice.HELD_INVOICES, advice.IS_ONE_OF_THESE_THE_SAME_WORK.removesuffix('. To go on'), advice.BEFORE_A_VOID, advice.STAY_HELD):
+        for text in (advice.VOID.partition('. If no')[0] % {"who": "the service"}, advice.OLDER % {"who": "the service"}, advice.CANNOT_KNOW, advice.GIVE_KEY, advice.DISAGREE, advice.DIFFER, advice.HELD_INVOICES, advice.WHOSE_IT_IS, advice.BEFORE_A_VOID, advice.NO_PAGE_YET.decode().split('"')[3]):
             self.assertIn(text, flat)
         for name in advice.VARIABLE.values():
             self.assertIn(name, flat)

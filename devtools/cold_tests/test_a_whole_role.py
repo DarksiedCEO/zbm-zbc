@@ -40,6 +40,7 @@ import left_in_order
 import log_reconcile
 import member_restore
 import money_hold
+import money_line
 import original_repair
 import owner
 import owner_rearm
@@ -543,7 +544,7 @@ class TheRecovery(Walk):
                         self.shift += 86400
                     self.assertFalse((self.base / "recover/recovery-locked.json").exists())
                     self.assertTrue(self.held())  # no restart, no backup and no command but the yes ends it
-                    self.assertEqual([n["word"] for n in after_recovery.notices(c)], ["NEW_MONEY_IS_HELD", "INVOICES_ARE_HELD"])
+                    self.assertEqual([n["word"] for n in after_recovery.notices(c)], ["NEW_MONEY_IS_HELD", "A_PAYMENT_HAS_NO_INVOICE"])
 
     def test_killed_after_a_recovery(self):
         """Without a clean stop a person opens, as ever."""
@@ -797,9 +798,9 @@ class TheRecovery(Walk):
                     return [n["word"] for n in after_recovery.notices(NS(root=root, stripe_key=stands[0].stripe_key))]
                 except admin_entrypoint.Refused as exc:
                     return str(exc)
-        nobody, needs = ["NOBODY_COMPARES_BOOKS_AND_STRIPE", "INVOICES_ARE_HELD"], "fixed distinct recovery inputs required"
+        nobody, needs = ["NOBODY_COMPARES_BOOKS_AND_STRIPE", "A_PAYMENT_HAS_NO_INVOICE"], "fixed distinct recovery inputs required"
         for steps in ((("recover", good), ("recover", None), ("coordinator", None), ("recover", None), ("recover", good)), (("recover", good), ("coordinator", good), ("coordinator", None), ("coordinator", good), ("recover", good))):
-            self.assertEqual([start(*x) for x in steps], [["INVOICES_ARE_HELD"] if x == ("recover", good) else nobody for x in steps])
+            self.assertEqual([start(*x) for x in steps], [["A_PAYMENT_HAS_NO_INVOICE"] if x == ("recover", good) else nobody for x in steps])
         self.assertEqual([start("recover", bad) for bad in ("", "typed wrong", "a")], [nobody] * 3)
         # a recovery that is not over needs it, and whoever is not root is told so as ever
         self.assertEqual([start("recover", key, over=lambda _: False) for key in (None, "", "a", good)], [needs] * 3 + ["recovers"])
@@ -1189,20 +1190,23 @@ class TheRecovery(Walk):
             self.assertEqual(self.gives(s)[0][0], "OPEN")
 
     def test_the_look_sends_the_list_again(self):
-        """Item 37. An older volume of Finance comes back, without the list or with another one: the next look brings it."""
+        """Item 37. Finance comes back on a volume without the record at its door: the next look says again what is lost. It counts as one that nobody can read, until a person heals it."""
         s = self.role()
         self.assertEqual(self.gives(s)[0][0], "OPEN")
         control = self.owners["finance"].root
-        good = money_hold.says(control)
-        self.assertEqual(good["count"], 1)
-        (control / money_hold.NAMED).unlink()
+        door = self.owners["finance"].line
+        good = door.says()
+        self.assertEqual((good["count"], good["good"]), (1, True))
         look = self_open.SelfOpen(s.co)
+        look.look()
+        for name in money_line.NAMES:
+            (control / name).unlink()
         for _ in range(3):
             self.assertEqual(look.look(), "FINE")
-        self.assertEqual(money_hold.says(control), good)
+        self.assertEqual((door.says()["shut"], door.says()["good"], door.says()["turn"] >= good["turn"]), (good["shut"], False, True))
         with patch.object(after_recovery, "somebody_asked") as asked:  # and it hears who was told that we contact him (item 40)
             look.look()
-        self.assertEqual(asked.call_args.args, (s.co, good))
+        self.assertEqual(asked.call_args.args, (s.co, door.says()))
 
     def test_a_copy_that_proves_nothing_and_six_new_volumes(self):
         """The mail LOCKED to its end: another copy, and six new empty volumes."""
@@ -1220,7 +1224,7 @@ class TheRecovery(Walk):
         s, seen, real = self.role(), [], five.coordinator.Coordinator.publish
 
         def publish(c):
-            seen.append((self.gates(c), money_hold.says(self.owners["finance"].root)))
+            seen.append((self.gates(c), self.owners["finance"].line.says()))
             return real(c)
         with patch.object(five.coordinator.Coordinator, "publish", publish):
             self.assertEqual(self.gives(s)[0][0], "OPEN")

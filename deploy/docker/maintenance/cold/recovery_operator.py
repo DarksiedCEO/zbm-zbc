@@ -71,9 +71,10 @@ def wait_result(client,request,*,clock=time.monotonic,sleep=time.sleep):
  raise Refused('recovery operator deadline; persistent service remains authoritative')
 
 def ask(client,words,*,sleep=time.sleep):
- """report | check | yes <what the last check names> | release | release-undo <invoice> | settled | settled-undo <payment or page>, each once more with the digest that it shows. The report is whole or none."""
+ """report | check | yes <what the last check names> | page <invoice> | void <invoice> | settled | settled-undo <payment or page> | line, each once more with the digest that it shows. The report is whole or none."""
  if words[0]=='yes':return again(lambda:client.call('/submit',{'kind':'recovery_yes','yes_to':words[1]}))
  if words[0]in WHAT:
+  if words[0]=='line':words=['line','line',*words[1:]]
   again(lambda:client.call('/submit',{'kind':'recovery_release','what':words[0],'name':words[1],'shown':words[2] if len(words)>2 else None}));end=time.monotonic()+4*SILENCE # a word compares first
   while True:
    v=again(lambda:client.call('/status',{'kind':'recovery_release'}))

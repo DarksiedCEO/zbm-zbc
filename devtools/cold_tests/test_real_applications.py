@@ -16,6 +16,7 @@ from unittest.mock import patch
 from urllib.parse import urlencode
 
 import _runtime_path  # noqa: F401
+import money_hold
 import b2_adapter
 import log_reconcile
 import original_repair
@@ -186,7 +187,7 @@ class Books(whole.TheRecovery):
     def opens(self, s):
         """-> the report. New money is held, and all else goes on, also the next backup."""
         self.assertEqual((s.state, s.why, self.w.noes), ("OPEN", None, []))
-        self.assertEqual((self.gates(s.co), self.held(), self.owners["finance"].front.refuses("POST", "/fin/v1/invoices")), ([True] * 6, True, True))
+        self.assertEqual((self.gates(s.co), self.held(), self.owners["finance"].front.decides("POST", "/fin/v1/invoices", b'{"request_id": "x"}', [])), ([True] * 6, True, money_hold.waiting(self.owners["finance"].root, "POST", "/fin/v1/invoices")))
         report = json.loads((self.base / "recover/recovery-report.json").read_bytes())
         self.a_day(s.co)
         self.assertTrue(self.held())

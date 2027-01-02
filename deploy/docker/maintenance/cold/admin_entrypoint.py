@@ -4,6 +4,7 @@ from pathlib import Path
 from datetime import datetime,timezone
 ROLES={'coordinator','observer','trigger','repair','recover','recover-trigger','recovery','test-alert'}
 REPAIRS={'inspect','retry-upload','finish-cleanup','recover-catalog','finish-repaired-run','reopen','end-backup'}
+SHOWN='[0-9a-f]{64}|from-[1-9][0-9]{0,5}' # the digest of what was shown, or the rows from there on
 ROOT={'coordinator','observer','recover'} # they own the volume's control folder
 OPENS={'inspect','reopen','end-backup'} # typed by a person, wherever that person is
 class Refused(ValueError):pass
@@ -21,7 +22,7 @@ def configuration(env,argv):
  run=argv[2] if len(argv)==3 and argv[:2]==['repair','end-backup'] and re.fullmatch('cold-[0-9a-f]{32}',argv[2]) else None
  if run:argv=argv[:2]
  if argv[0]=='recovery':
-  if argv[1:]not in (['report'],['check']) and not (len(argv)==3 and argv[1]=='yes' and re.fullmatch('[0-9a-f]{64}',argv[2])) and not (len(argv)in (3,4) and re.fullmatch({'release':'fin-inv-[0-9A-Z]{26}','settled':'(pi|cs)_[A-Za-z0-9_]{1,250}'}.get(argv[1].removesuffix('-undo'),'(?!)'),argv[2]) and (len(argv)==3 or re.fullmatch('[0-9a-f]{64}|from-[1-9][0-9]{0,5}',argv[3]))):raise Refused('fixed role/command required')
+  if argv[1:]not in (['report'],['check']) and not (len(argv)==3 and argv[1]=='yes' and re.fullmatch('[0-9a-f]{64}',argv[2])) and not (len(argv)in (3,4) and re.fullmatch({**dict.fromkeys(('page','void'),'fin-inv-[0-9A-Z]{26}'),**dict.fromkeys(('settled','settled-undo'),'(pi|cs)_[A-Za-z0-9_]{1,250}')}.get(argv[1],'(?!)'),argv[2]) and (len(argv)==3 or re.fullmatch(SHOWN,argv[3]))) and not (len(argv)in (2,3) and argv[1]=='line' and (len(argv)==2 or re.fullmatch(SHOWN,argv[2]))):raise Refused('fixed role/command required')
  elif len(argv)!=(2 if argv[0]in ('repair','test-alert') else 1) or (argv[0]=='repair' and argv[1]not in REPAIRS) or (argv[0]=='test-alert' and re.fullmatch('[1-9][0-9]{0,3}',argv[1])is None):raise Refused('fixed role/command required')
  role=argv[0];token=env.get('BACKUP_COORD_TOKEN','')
  if not re.fullmatch('[0-9a-f]{64}',token):raise Refused('dedicated coordination credential required')
