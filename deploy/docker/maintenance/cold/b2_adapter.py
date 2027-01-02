@@ -13,7 +13,7 @@ class Refused(RuntimeError):pass
 MEMBERS=('ledger','finance','legal','compliance','seo')
 BINARY=Path('/opt/zbm-maintenance/bin/restic')
 BINARY_SHA='20d4142678d0d95ec11a4759def1b73fd9190abc9ca19e4b62d067c0b387e639'
-BASE='s3:https://s3.us-west-004.backblazeb2.com/zbm-zbc-backups-20261101/restic/sets/'
+BASE='s3:https://s3.us-west-004.backblazeb2.com/zbm-gate5-practice-20270101/restic/sets/'
 MIB=1048576
 
 def operational_command(repo,args):
