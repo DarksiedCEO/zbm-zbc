@@ -117,7 +117,7 @@ WAYS = {
     'PAID_AND_SHOWN_OPEN': 'it is paid. Finance shows it as open because money for it was given back or disputed before, and does not see that what is here now pays it',
     'PAID_BY_HAND': 'it is paid by hand and still open in Finance, for an entry by hand settles no invoice: ask nobody for this money',
     'OPEN_PAGE_UNKNOWN': 'a page that Finance does not know is open at Stripe and can still be paid'}
-ENDS_UNPAID = 'Close it in the Stripe Dashboard, or it ends by itself a day after it was made at most; then it can do no harm, and the word opens the pages again'
+ENDS_UNPAID = 'Close it in the Stripe Dashboard, or it ends by itself a day after it was made at most; the next comparison then opens the pages again by itself, if nothing else stands: recovery check makes it at once'
 ENDS_BY_A_FACT = 'It ends when Finance shows the invoice paid, or when all of the money is back with the client at Stripe; after that he can be asked anew. A void does not end it'
 THE_LINE_FIRST = 'Something about this payment is not in the books yet: first do what its line under missing says, then recovery check. Give nothing back before that'
 NOTHING_TO_DO = 'Nothing is to be done, and nothing is to be given back. Finance has no way to show it as paid again, so it stays here and no page is made for it'
@@ -140,7 +140,7 @@ IS_IT_THE_SAME_WORK = 'you say: none of the payments under without_an_invoice an
 NOT_ANEW = 'Do not order this work anew while this payment stands. If you did, the new invoice is charged as well: void it, see before_a_void in the report, and do not send its page'
 # ---- the line (money_line.py). The first one is what a client hears, and stands only here
 NO_PAGE_YET = b'{"detail":"This invoice cannot be paid online yet, and nothing was charged. Please wait until we contact you before you pay it."}'
-EACH_IS_SETTLED = 'recovery report names each under shut and under pages. A page that is open can be closed in the Stripe Dashboard first. Then for each: recovery settled and its name, pi_ or cs_. It shows what it is about, and the open invoices that are most like it'
+EACH_IS_SETTLED = 'recovery report names each under shut and under pages. A page that is open can be closed in the Stripe Dashboard: then recovery check, and it shuts nothing any more. For each of the others: recovery settled and its name, pi_ or cs_. It shows what it is about, and the open invoices that are most like it'
 HEAL_THE_LINE = 'recovery line. It compares, shows all open invoices, and names the command that heals it'
 LOOK_AT_PAGES = '%d invoices stand under pages: their money is here or can come in a way that Finance does not show. '
 THE_LINE_IS_BAD = 'THE RECORD AT THE DOOR OF FINANCE IS NOT WHOLE: every payment page needs your word, and no new invoice can be ordered. recovery line heals it. '

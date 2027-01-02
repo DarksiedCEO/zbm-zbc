@@ -956,6 +956,24 @@ class EveryDay(real.Books):
                 self.assertEqual(named()[0], [])
                 self.same_books()
 
+    def test_a_lost_page_runs_out_and_nobody_has_paid(self):
+        """The one fact that opens by itself: Stripe says of exactly this page that it has run out unpaid."""
+        def order_and_page(t, r):
+            one = r.clients[0]
+            one.invoice = r.ordered("order-42", one)
+            one.session = r.page(one)
+        self.lived(1, 0, (pays,), (order_and_page,))
+        s, r = self.recovers(), self.w.real
+        self.assertEqual(self.names(self.opens(s)), [("OPEN_PAGE_UNKNOWN", r.clients[0].invoice)])
+        _, ask = self.asks(s)
+        self.assertEqual(ask("yes", ask("check")["yes_to"]), {"held": False})
+        anew = r.ordered("typed-anew", r.clients[0])
+        self.assertEqual(self.answers_for(anew), [HELD] * 2)
+        r.ask("stripe", "expires", r.clients[0].session)
+        self.assertEqual((ask("check")["report"]["shut"], self.answers_for(anew)), ([], [False] * 2))
+        self.gone_for_good("order-42", r.clients[0])
+        self.same_books()
+
     def test_a_lost_order_that_is_given_back_is_not_paid_twice(self):
         """Item 94. Finance does not know the invoice; its money goes back in full, by a refund or by a dispute that we lose. No word of an invoice that was paid with other money; and pages are made again when a person has said so."""
         for how in ((("refunds", 120000),), (("disputes",), ("dispute_ends", False))):

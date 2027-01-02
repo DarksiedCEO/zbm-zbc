@@ -1,6 +1,6 @@
 """The line (round 20, ADR 0062). After a recovery every invoice that stood in Finance's log before one place gets a payment page, a void, a cancel or a rejection only by Andre's word, for good; what was made after it is ordinary business.
 
-The record is a file of Finance's owner, kept twice. Nothing that a comparison finds ever opens this door: it only adds to ``shut`` (payments and pages at Stripe without an invoice: as long as one stands there is no page for anybody) and to
+The record is a file of Finance's owner, kept twice. Nothing that a comparison finds ever opens this door, but for one fact (``ends``): it only adds to ``shut`` (payments and pages at Stripe without an invoice: as long as one stands there is no page for anybody) and to
 ``numbers`` (those of lost invoices, refused for good). A word of a person opens, and each word names the turn of the record on which it was made, so one that comes late or twice does nothing. What stands here and cannot be read counts as
 "everything by word", never as "there was no recovery"."""
 import hmac
@@ -231,6 +231,14 @@ class Line:
             new, good = made or shut != set(v['shut']) or numbers != set(v['numbers']), twice.good(self.copies())
             if new or len(good) < 2 or good[0] != good[1]:  # or one copy is bad: each comparison makes it good again
                 v = self.keep({**v, 'shut': sorted(shut), 'numbers': sorted(numbers)}, int(new))
+            return self.says(v)
+
+    def ends(self, names):
+        """Pages of which Stripe itself says that they have run out and were never paid (recovery_books.ended). Nobody has paid, so nobody's work can be charged twice: the only thing that a comparison opens. It is no word: the line and ``settled`` stay, and late or twice it is as true as before."""
+        with self.lock:
+            v = self.record()
+            if v and v['turn'] and set(names) & set(v['shut']):
+                v = self.keep({**v, 'shut': sorted(set(v['shut']) - set(names))})
             return self.says(v)
 
     def word(self, body):

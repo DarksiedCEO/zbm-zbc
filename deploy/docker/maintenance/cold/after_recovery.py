@@ -246,7 +246,10 @@ def tell_door(c, seconds=30):
     from recovery_controller import tell_line
     with c.__dict__.setdefault('names_lock', threading.RLock()):  # the look and a person's command
         ask, value = {'member': 'finance', 'boot': c.doc['boots']['finance']}, report(c.root)
-        says = tell_line(lambda **more: again(lambda: c.clients['finance'].call('/submit', {**ask, **more}), seconds), of(c.root), seen(c.root), **found(value))
+        tell = lambda **more: again(lambda: c.clients['finance'].call('/submit', {**ask, **more}), seconds)
+        says = tell_line(tell, of(c.root), seen(c.root), **found(value))
+        if gone := [n for n in value.get('ended', ()) if n in says['shut']]:
+            says = tell(action='money-line', of=of(c.root), ended=gone)
         counted(c, says['turn'])
         marked(c, says)
         c.door_told, c.door_why, c.door_since = digest(found(value)), None, None

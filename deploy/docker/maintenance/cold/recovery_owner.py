@@ -184,11 +184,15 @@ def install(o):
 
     def the_line(body):
         """What a comparison has found, in as many orders as it takes: each only adds. Or a word of a person, in one."""
-        finds, word = {'of', 'above', 'shut', 'numbers'}, {'of', 'do', 'names', 'turn', 'shown', 'read_to', 'invoice'}
+        finds, ends, word = {'of', 'above', 'shut', 'numbers'}, {'of', 'ended'}, {'of', 'do', 'names', 'turn', 'shown', 'read_to', 'invoice'}
         v = {k: x for k, x in body.items() if k not in ('member', 'boot', 'action')}
         texts = lambda x: type(x) is list and all(type(n) is str and len(n) <= 300 for n in x)
-        if o.member != 'finance' or set(v) not in (finds, word) or type(v['of']) is not str:
+        if o.member != 'finance' or set(v) not in (finds, ends, word) or type(v['of']) is not str:
             raise Refused('money line context')
+        if set(v) == ends:
+            if not texts(v['ended']) or not all(re.fullmatch('cs_[A-Za-z0-9_]+', n) for n in v['ended']) or (line.record() or {}).get('of') != v['of']:
+                raise Refused('money line context')
+            return line.ends(v['ended'])
         if set(v) == finds:
             if type(v['above']) is not int or not texts(v['shut']) or not texts(v['numbers']):
                 raise Refused('money line context')

@@ -308,6 +308,61 @@ class Words(unittest.TestCase):
         self.assertEqual((said['shown']['payment'], said['shown']['read']), ([{'name': 'cs_open', 'made': None}], advice.IT_IS_GONE))
         self.assertEqual((s.says('settled', 'cs_open')['state'], s.report()['shut']), ('DONE', []))
 
+    def test_a_page_that_has_run_out_and_was_never_paid(self):
+        """Attack 36, the one exception. Only if Stripe says it of exactly this page; whatever else it answers, the door stays shut. Neither the line nor what he has settled moves."""
+        gone, intent = {'status': 'expired', 'payment_status': 'unpaid'}, {'id': 'pi_open', 'status': 'canceled', 'amount_received': 0}
+        for name, page, payment, opens in (('run out', gone, None, True), ('its payment was cancelled', {**gone, 'payment_intent': 'pi_open'}, intent, True), ('it can still be paid', {'payment_status': 'unpaid'}, None, False), ('it was paid', {**gone, 'payment_status': 'paid'}, None, False),
+                                           ('nobody says so', {'status': 'expired'}, None, False), ('it is done', {**gone, 'status': 'complete'}, None, False), ('another page', {**gone, 'id': 'cs_other'}, None, None), ('an empty answer', None, None, None), ('unknown', 404, None, False),
+                                           ('a payment that can come', {**gone, 'payment_intent': 'pi_open'}, {**intent, 'status': 'processing'}, False), ('a payment that has come', {**gone, 'payment_intent': 'pi_open'}, {**intent, 'amount_received': 5}, False),
+                                           ('a payment that says nothing', {**gone, 'payment_intent': 'pi_open'}, {'id': 'pi_open', 'status': 'canceled'}, False), ('a payment that Stripe does not know', {**gone, 'payment_intent': 'pi_open'}, 404, False)):
+            with self.subTest(name):
+                s = self.shop()
+                s.order()
+                s.lost('open', page='open', paid=False)
+                s.compares()
+                self.assertEqual((s.page(NEW), s.report()['shut'], s.report()['ended']), (409, ['cs_open'], []))
+                line, real = s.owner.line.record()['line'], s.x.call
+                listed = s.x.sessions['cs_open']
+                s.x.sessions['cs_open'] = {**listed, 'status': 'expired'}
+
+                def call(method, path, query=None):
+                    for kind, said in (('checkout/sessions/cs_open', {**listed, **page} if type(page) is dict else page), ('payment_intents/pi_open', payment)):
+                        if path == '/v1/' + kind:
+                            return ('http', 404, None) if said == 404 else ('ok', 200, said or {})
+                    return real(method, path, query)
+                s.x.call = call
+                self.assertEqual(s.compares(), 'REFUSED' if opens is None else 'COMPARED')
+                self.assertEqual((s.page(NEW), s.owner.line.record()['shut'], s.owner.line.record()['line'], s.owner.line.record()['settled']), (True, [], line, {}) if opens else (409, ['cs_open'], line, {}))
+                self.assertEqual(s.page(), 409)  # one of before, as ever
+
+    def test_a_page_that_has_run_out_opens_for_itself_only(self):
+        """Every payment stays, also one that was given back in full, and every other page. Late, twice and from an older coordinator it is as true; and it is no word for a payment or for another recovery."""
+        s = self.shop()
+        s.lost('open', page='open', paid=False)
+        s.lost('other', page='open', paid=False)
+        s.lost('back')
+        s.compares()
+        s.x.refund('back', DUE)
+        asked, real = [], s.x.call
+        s.x.call = lambda method, path, query=None: asked.append(path) or (('ok', 200, {**s.x.sessions['cs_open'], 'status': 'expired', 'payment_status': 'unpaid'}) if path.endswith('/cs_open') else real(method, path, query))
+        s.compares()  # it runs out while the lists are read: one reading says both, and the next one decides
+        self.assertEqual((s.report()['ended'], s.report()['shut'], [p for p in asked if '/sessions/pi_' in p]), ([], ['cs_open', 'cs_other', 'pi_back'], []))
+        s.x.call = real
+        s.x.sessions['cs_open'].update(status='expired', payment_status='unpaid')
+        s.compares()
+        self.assertEqual(s.report()['shut'], ['cs_other', 'pi_back'])
+        turn = s.owner.line.record()['turn']
+        self.assertEqual(s.submit('money-line', of=SET, ended=['cs_open'])['turn'], turn)
+        for more in ({'ended': ['pi_back']}, {'ended': ['cs_other', 'pi_back']}, {'ended': 'cs_other'}, {'ended': [5]}, {'ended': ['cs_other'], 'of': 'another'}, {'ended': ['cs_other'], 'x': 1}):
+            with self.assertRaisesRegex(Refused, 'money line context'):
+                s.submit('money-line', **{'of': SET, **more})
+        self.assertEqual(s.owner.line.record()['shut'], ['cs_other', 'pi_back'])
+        s.x.sessions['cs_other'].update(status='expired', payment_status='unpaid')
+        with patch.object(money_line.twice, 'save', side_effect=OSError(28, 'full')):
+            s.compares()
+        s.looks()  # it is sent again until it is heard
+        self.assertEqual(s.status()['held_invoices']['shut'], ['pi_back'])
+
     def test_settled_for_an_open_page_and_then_it_is_paid(self):
         """Attack 34. And the word for the payment takes its page out as well."""
         for first in (True, False):
@@ -797,7 +852,7 @@ class Business(Shop):
     def a_page_ends(self):
         for name in [n for n, how in self.stray.items() if how == 'open'][:1]:
             self.stray[name] = how = self.dice.choice(('complete', 'expired'))
-            self.x.sessions['cs_' + name]['status'] = how
+            self.x.sessions['cs_' + name].update(status=how, payment_status='paid' if how == 'complete' else 'unpaid')
             if how == 'complete':
                 self.x.pay(name, DUE, 0, book=False)
                 self.x.sessions['cs_' + name]['payment_intent'] = 'pi_' + name
@@ -810,6 +865,7 @@ class Business(Shop):
 
     def read(self):
         """Stripe and the books have been read for a comparison."""
+        self.shut -= {'cs_' + n for n, how in self.stray.items() if how == 'expired'}  # the one fact that opens
         self.shut |= {('pi_' if how == 'complete' else 'cs_') + n for n, how in self.stray.items() if how != 'expired'} - self.settled
         self.since, self.at_reading = [], {ONE: [self.x.sum(), self.x.undecided(), self.x.blocked, self.x.finance()], OTHER: [30000 if self.part else 0, False, False, 'issued']}
 
@@ -855,7 +911,7 @@ class Business(Shop):
     def takes_back(self):
         name = self.dice.choice(sorted(self.settled)) if self.settled else None
         if name and self.he_says('settled-undo', name):
-            self.shut, self.settled = self.shut | {name}, self.settled - {name}
+            self.shut, self.settled = (self.shut | {name}) - set(self.report().get('ended', ())), self.settled - {name}
 
     def heals(self):
         if not self.whole and self.he_says('line'):
@@ -875,6 +931,8 @@ class Business(Shop):
             for n, raw in self.kept[0].items():
                 (self.croot / n).write_bytes(raw)
             self.begins()
+            self.looks()  # what its report names shuts once more, also a page that has ended since: that only shuts
+            self.shut |= set(r.found(self.report())['shut']) - self.settled
 
     def a_bad_copy(self):
         good = self.owner.line.record()

@@ -11,7 +11,7 @@ there is no report.
 Finance books refunds as running totals, one key for each total, in the order in which it hears of them. So what it holds of one payment is compared
 with the sums of Stripe's lines about it (``lacks``). Which flow, which account on the other side, which
 invoice: that is judged by Finance's own checks when it starts, and not once more here. One thing is, ``pages``: does Finance know what a client has paid FOR? An
-payment or a page at Stripe without an invoice is told to the door of Finance (money_line), which then makes no page for anybody until a person has settled it. Nothing that is read here opens that door. How much of the money of
+payment or a page at Stripe without an invoice is told to the door of Finance (money_line), which then makes no page for anybody until a person has settled it. Nothing that is read here opens that door, but for one fact (ended). How much of the money of
 one invoice is here is a sum (``sums``), and that sum is the judge: not the status of a receipt or of a break.
 """
 from collections import defaultdict
@@ -773,6 +773,7 @@ def compare(books, stripe, account, live, now, accepted=None, named=(), works=Fa
     young = too_young(books, stripe, now, named) if works and not before.get('anew') else ()  # if no report says what was there before, no page is too young
     added = sums(books, stripe, missing, now, young, {p: n for n, f in before.get('seen', {}).items() for p in f['payments'] if p in stripe.gone}, by_entry)
     report['pages'] = sorted(pages(books, stripe, missing, named, added, young, report['backup_lines']), key=lambda p: not p['lost'])[:LISTED]  # those without an invoice before all others
+    report['ended'] = ended(stripe, report, before.get('shut', ()))
     report['log_end'] = books.end
     report['invoices'] = {n: of_one(books.kept['invoices'][n], added.get(n), stripe) for n in sorted(books.kept['invoices']) if re.fullmatch(OURS, n)}
     homeless = {p['payment'] for p in report['pages'] if p['lost']} - {None}
@@ -1050,6 +1051,19 @@ def of_one(rec, f, stripe):
 def name_of(p):
     """Of a row without an invoice: its payment if there is one, else its page. A word for a page is none for the payment that is made on it later."""
     return p['payment'] or p['page']
+
+
+def ended(stripe, report, shut):
+    """The one fact of a comparison that opens: a page that shuts the door, and of which Stripe says by its name that it has run out and nobody has paid on it. It cannot turn: nobody can pay on it any more. A list says nothing here, nor does a page that Stripe does not know; and no payment is ever one of these,
+    also not one that was given back in full."""
+    def never_paid(name):
+        s = stripe.one('/v1/checkout/sessions/' + name)
+        if s is None or (s.get('status'), s.get('payment_status')) != ('expired', 'unpaid'):
+            return False
+        payment = bare(s.get('payment_intent'))
+        p = stripe.one('/v1/payment_intents/' + payment) if payment else None
+        return not payment or p is not None and (p.get('status'), p.get('amount_received')) == ('canceled', 0)
+    return [n for n in shut if n.startswith('cs_') and n not in found(report)['shut'] and never_paid(n)]
 
 
 def found(report):

@@ -40,7 +40,7 @@ The four rules:
 - The line (2027-01-01; Andre's yes in chat, to "every invoice from before it needs one command from you before that client can pay online, and new invoices go through on their own"). An invoice that stood in Finance's log before the yes gets a payment page, a void, a cancel or
   a rejection only by a word of his, one word for one use within an hour (`recovery page`, `recovery void`), for good. While something of it is here or can still come there is no page, for Finance's page asks for the whole sum. What is made after the yes needs no word.
   While a payment, or a page that can still be paid, stands at Stripe without an invoice in Finance, no page is made for anybody, until he has said whose it is (`recovery settled`); all that was made until that word is then from before. Nothing that a comparison finds ever
-  opens the door: it only adds to what shuts. Finance's owner keeps the record of it, twice; what it cannot read counts as "all by word", never as "there was no recovery". None of this refuses the yes.
+  opens the door, except one: a lost page of which Stripe itself says by name that it is expired and was never paid. All else only adds to what shuts. Finance's owner keeps the record of it, twice; what it cannot read counts as "all by word", never as "there was no recovery". None of this refuses the yes.
 - A watch that cannot look says so, and only a comparison ends it. A yes is a word about one Finance and its log, and Finance's own supervisor checks both.
 - That Stripe keeps balance transactions listed for good: no such promise was found. If one were gone, the sum would not be the
   balance, and nothing opens. A run with Stripe TEST keys has to show the rest.

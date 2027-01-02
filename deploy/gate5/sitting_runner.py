@@ -3786,6 +3786,8 @@ def what_it_asks(key):
     if head == 'STORAGE' and rest in OWN_VOLUME:  # not a store of a client: round 35 (rt-counterfeit R35-CF4)
         return 'STORAGE', 'contact the coordinator of this project: the own volume of that service fills up. When it is full, ' + OWN_VOLUME[rest]
     word, advice = TROUBLES.get(head, ('UNKNOWN', 'nobody has judged this word: contact the coordinator of this project'))
+    if head == 'NEW_MONEY_IS_HELD' and rest.endswith(':NO_YES'):  # a mail of its own, with the opposite name
+        word = 'NEW MONEY IS NOT HELD'
     if head in DEPLOYS:
         advice += '. ' + UNDER_WAY_FIRST
     return {'OVERDUE': 'OVERDUE', 'MISSING': 'MISSING_TRIGGER'}.get(rest.rpartition(':')[2], word) if head == 'NO_BACKUP' else word, advice
