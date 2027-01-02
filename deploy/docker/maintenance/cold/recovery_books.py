@@ -22,7 +22,7 @@ import json
 import re
 import time
 
-from advice import THE_LOSS_BACK, BOTH_STAY, THE_LINE_FIRST, ASK_COMPLIANCE, ASK_WHOSE, HELD_BY_COMPLIANCE, IT_IS_NOT_DECIDED, IT_WAITS, LOOK_AT_IT, WON, LOST_FOR_GOOD, WHOSE, GIVE_IT_BACK_AGAIN, BANK_FIRST, NOTHING_TO_DO, MONEY_OF_A_VOID, BEFORE_A_VOID, BOOK_NOTHING, BRINGS_IT_TOO, BY_HAND, CLOSE_THE_PAGE, ENDS_BY_A_FACT, ENDS_UNPAID, ENDS_BY_THE_MONEY, NOT_ANEW, EVENT, ITS_INVOICE_IS_LOST, IT_STAYS, NEVER_BOOKED, LOOK_AT_THE_BANK, MAY_COME_LATER, NO_PAGE_AT_ALL, NOT_BY_HAND, ONE_ENTRY, PAID_TWICE, PAID_TWICE_NOT_BOOKED, PAYS_TWICE_SOON, THE_BANK_DECIDES, CLOSE_THE_BREAK, NOT_BOOKED_YET, SETTLED, TAKE_IT_BACK, WAYS
+from advice import ITS_NAME, LOOK_FIRST, NAME_OF_ANOTHER, FITS_SEVERAL, SUM_OF_ANOTHER, TAKE_IT_OUT, THE_LOSS_BACK, BOTH_STAY, THE_LINE_FIRST, ASK_COMPLIANCE, ASK_WHOSE, HELD_BY_COMPLIANCE, IT_IS_NOT_DECIDED, IT_WAITS, LOOK_AT_IT, WON, LOST_FOR_GOOD, WHOSE, GIVE_IT_BACK_AGAIN, BANK_FIRST, NOTHING_TO_DO, MONEY_OF_A_VOID, BEFORE_A_VOID, BOOK_NOTHING, BRINGS_IT_TOO, BY_HAND, CLOSE_THE_PAGE, ENDS_BY_A_FACT, ENDS_UNPAID, ENDS_BY_THE_MONEY, NOT_ANEW, EVENT, ITS_INVOICE_IS_LOST, IT_STAYS, NEVER_BOOKED, LOOK_AT_THE_BANK, MAY_COME_LATER, NO_PAGE_AT_ALL, NOT_BY_HAND, ONE_ENTRY, PAID_TWICE, PAID_TWICE_NOT_BOOKED, PAYS_TWICE_SOON, THE_BANK_DECIDES, CLOSE_THE_BREAK, NOT_BOOKED_YET, SETTLED, TAKE_IT_BACK, WAYS
 
 STRIPE_BALANCE = '1060'
 PAGES, ROWS = 100, 100  # of one list
@@ -32,6 +32,8 @@ SUMS = 20000  # that are tried for one entry by hand
 AGAIN = 29 * 86400  # seconds; so long Stripe sends an event again
 READING = 3600  # seconds; no comparison takes longer. A page younger than that may only be too young for the log that was read
 OLD_ONES = 'older than Finance'
+CORRECTION = 'corr'  # before the request_id of Andre's entry, in its key
+ANY_ACCOUNT = 'the account that it belongs to'  # Finance has none for a line of this kind
 CLOCKS = 600  # seconds between the clock of Stripe and that of Finance, at most
 SHOW = 'show'  # once the services are open a disagreement is shown, not refused
 PAID, GIVEN_BACK, FAILED, DISPUTED, PAID_OUT, OTHER = 'payment', 'refunds', 'failed payment', 'dispute', 'payout', 'other'
@@ -168,19 +170,25 @@ class Books:
             self.attempted.append(e['event_id'])
 
     def movements(self):
-        """-> {(what, whose, fee): cents}, {(line of Stripe, fee): cents}, [entries by hand]. An entry by hand and all its reversals are one thing with one sum; if that is nothing, it is not there."""
+        """-> {(what, whose, fee): cents}, {(line of Stripe, fee): cents}, [entries by hand]. An entry by hand and all its reversals are one thing with one sum; if that is nothing, it is not there.
+        name: the request_id of a correction. One that moves nothing on 1060 is there as well if it stands: it may carry the name of a line."""
         by_id, totals, exact, active, by_hand = {e['entry_id']: e for e in self.journal}, defaultdict(int), defaultdict(int), defaultdict(int), {}
         for e in self.journal:
             moved = sum(cents(line['debit']) - cents(line['credit']) for line in e['lines'] if line['account'] == STRIPE_BALANCE)
-            if e['entity'] != 'zbm' or not moved:
+            if e['entity'] != 'zbm':
                 continue
             first, sign = e, 1
             while first.get('reverses_entry_id') in by_id:  # a reversal belongs to what it takes back, however often
                 first, sign = by_id[first['reverses_entry_id']], -sign
             prefix, _, rest = first['idempotency_key'].partition('|')
             whose = rest.split('|')[0]
+            if not moved and prefix != CORRECTION:
+                continue
             if prefix not in KEYS or not whose:
-                n = by_hand.setdefault(first['entry_id'], {'entries': [], 'cents': 0, 'at': 0})
+                n = by_hand.setdefault(first['entry_id'], {'entries': [], 'cents': 0, 'at': 0, 'name': rest if prefix == CORRECTION else '', 'sides': defaultdict(int)})
+                for line in e['lines']:
+                    if line['account'] != STRIPE_BALANCE:
+                        n['sides'][f'{line["account"]} {line.get("subledger") or ""}'.strip()] += cents(line['debit']) - cents(line['credit'])
                 n['entries'].append(e['entry_id'])
                 n['cents'] += moved
                 n['at'] = max(n['at'], seconds(self.booked_at[e['entry_id']]))
@@ -194,7 +202,8 @@ class Books:
                 active[prefix.rstrip('u') if what in ONCE else first['idempotency_key'], whose, fee] += sign
         if any(n > 1 for n in active.values()):
             raise Refused('booked twice')
-        return {k: v for k, v in totals.items() if v}, {k: v for k, v in exact.items() if v}, [n for n in by_hand.values() if n['cents']]
+        by_hand = [{**n, 'sides': sides_of([n])} for n in by_hand.values()]
+        return {k: v for k, v in totals.items() if v}, {k: v for k, v in exact.items() if v}, [n for n in by_hand if n['cents'] or n['sides']]
 
     def heard(self, kind, names, since=None, status=None):
         """How many events of this kind about these things Finance has handled that could have booked a line, by what it wrote down of each. A time alone says nothing: a card
@@ -222,6 +231,11 @@ def bare(x):
     return x.get('id') if isinstance(x, dict) else x
 
 
+def whose_is(row):
+    """Whose a charge, a refund or a dispute is: its payment (Stripe.finds_the_payments); a charge without one is its own. What names neither stands for itself, and compare says whether that can be."""
+    return bare(row.get('payment_intent')) or bare(row.get('charge')) or row['id']
+
+
 class Short(Refused):
     """Something has to be there, Stripe itself says that it is, and its list does not show it. Such a reading is no word about anything: nothing is judged by it, and nothing changes (round 18)."""
 
@@ -231,12 +245,14 @@ class Stripe:
 
     def __init__(self, call, account, live, sleep=time.sleep):
         self.call, self.account, self.live = call, account, live
+        self.owner, self.asked = {}, {}  # finds_the_payments
         self.check_account()
         for n in range(READ_AGAIN):
             self.begun, self.gone = time.time(), set()
             self.lines = self.whole('/v1/balance_transactions')
             self.charges, self.refunds, self.disputes, self.payouts, self.sessions, self.payment_intents = (self.whole('/v1/' + x) for x in ('charges', 'refunds', 'disputes', 'payouts', 'checkout/sessions', 'payment_intents'))
             try:
+                self.finds_the_payments()
                 wrong, unnamed = self.adds_up()
                 if not wrong:
                     self.names_all()
@@ -247,10 +263,21 @@ class Stripe:
             sleep(2 * (n + 1))
         if wrong:
             raise wrong
+        for kind, name in unnamed:  # a line of money that its own thing does not name. Is the list late? The thing itself says it. If it says the same, it will never name that line (a later fee of a dispute), and that stops nothing
+            row, listed = self.one(f'/v1/{kind}/{name}'), getattr(self, kind)[name]
+            if row is None or self.says(row) != self.says(listed):
+                exc = Short('a list of Stripe is short; ask again')
+                exc.names = [name]
+                raise exc
         for name, states in STATES.items():
             if any(row.get('status') not in states for row in getattr(self, name).values()):
                 raise Refused('Stripe names a state that this program does not know')
         self.check_account()
+
+    @staticmethod
+    def says(row):
+        """Of a charge, a refund or a dispute: all that is read here and can change."""
+        return [row.get(k) for k in ('status', 'amount', 'amount_refunded', 'disputed')], [bare(row.get(k)) for k in ('balance_transaction', 'failure_balance_transaction')], sorted(map(bare, row.get('balance_transactions') or ()))
 
     def list_of(self, t):
         """The list that has to have the object of this line, or None."""
@@ -258,11 +285,13 @@ class Stripe:
         return next((getattr(self, name) for start, name in LISTS.items() if source.startswith(start)), None)
 
     def one(self, path):
-        """One thing by its name, whatever its list says; None if Stripe does not know it."""
+        """One thing by its name, whatever its list says; None only if Stripe says that it does not know it. An answer that is not this thing is no answer."""
         kind, status, value = self.call('GET', path, query=[])
-        if kind != 'ok' and status != 404:
+        if kind != 'ok' and status == 404:
+            return None
+        if kind != 'ok' or type(value) is not dict or value.get('id') != path.rpartition('/')[2]:
             raise self.unread(path, status)
-        return value if kind == 'ok' else None
+        return value
 
     def has(self, path):
         return self.one(path) is not None
@@ -273,7 +302,7 @@ class Stripe:
             exc = Short('a list of Stripe is short; ask again')
             exc.names = [row['id']]
             raise exc
-        self.list_named(kind)[row['id']] = row
+        self.list_named(kind)[row['id']] = self.with_its_payment(row) if kind in ('refunds', 'disputes') else row
 
     def list_named(self, kind):
         return {'charges': self.charges, 'refunds': self.refunds, 'disputes': self.disputes, 'checkout/sessions': self.sessions, 'payment_intents': self.payment_intents}[kind]
@@ -288,8 +317,36 @@ class Stripe:
                 self.gone.add(name)
 
     def asks_of(self, kind, **whose):
-        """What belongs to one payment, asked for by that."""
-        return [x for x in self.get('/v1/' + kind, [('limit', str(ROWS)), *whose.items()]).get('data') or () if all(bare(x.get(k)) == v for k, v in whose.items())]
+        """What belongs to one payment, asked for by that. Stripe may leave that field empty in the thing itself; a thing of another payment is no answer."""
+        rows = list(self.whole('/v1/' + kind, whose.items()).values())
+        if any(bare(x.get(k)) not in (None, v) for x in rows for k, v in whose.items()):
+            raise Refused('a list of Stripe is not whole')
+        return rows
+
+    def with_its_payment(self, row, charge=None):
+        """Stripe may leave payment_intent empty in a refund or a dispute. Its charge says it."""
+        charge = bare(row.get('charge')) or charge
+        if bare(row.get('payment_intent')) or not charge:
+            return row
+        self.expects('charges', charge)
+        return {**row, 'charge': charge, 'payment_intent': bare(self.charges.get(charge, {}).get('payment_intent'))}
+
+    def finds_the_payments(self):
+        """For each refund and dispute. One that does not name its charge either is asked for the other way round: of every charge that had money, the newest first, until each has its owner. A charge does not have to say that it has one: after a
+        refund that failed it says that nothing was given back. Each is asked once for the same names, however often the lists are read."""
+        for kind, rows in (('refunds', self.refunds), ('disputes', self.disputes)):
+            for name, row in list(rows.items()):
+                rows[name] = self.with_its_payment(row, self.owner.get(name))
+            nameless = {name for name, row in rows.items() if whose_is(row) == name}
+            for c in list(self.charges.values())[::-1]:
+                if nameless <= self.asked.get((kind, c['id']), set()) or c['status'] == 'failed' and not c.get('balance_transaction'):
+                    continue
+                self.asked[kind, c['id']] = set(nameless)
+                for row in self.asks_of(kind, charge=c['id']):
+                    if row['id'] in nameless:
+                        nameless.remove(row['id'])
+                        self.owner[row['id']] = c['id']
+                        rows[row['id']] = self.with_its_payment(row, c['id'])
 
     def names_all(self):
         """The lists vouch for each other. A line of money names its thing (adds_up); what has no line is named here: a charge by its payment and a payment by its charge and its page, a refund and a dispute by their charge, a page by the mark that
@@ -300,13 +357,13 @@ class Stripe:
             self.expects('payment_intents', bare(row.get('payment_intent')))
         disputed, back = {bare(d.get(k)) for d in self.disputes.values() for k in ('charge', 'payment_intent')}, defaultdict(int)
         for f in self.refunds.values():
-            back[bare(f.get('payment_intent')) or bare(f.get('charge'))] += f['amount'] if f['status'] not in NEVER else 0
+            back[whose_is(f)] += f['amount'] if f['status'] not in NEVER else 0
         for c in list(self.charges.values()):
             whose = bare(c.get('payment_intent')) or c['id']
             for kind, asks in (('disputes', c.get('disputed') is True and not {c['id'], whose} & disputed), ('refunds', type(c.get('amount_refunded')) is int and c['amount_refunded'] > back[whose])):
                 for row in self.asks_of(kind, charge=c['id']) if asks else ():
                     if row['id'] not in self.list_named(kind):
-                        self.takes(kind, row)
+                        self.takes(kind, {**row, 'charge': c['id']})
         paged = {bare(s.get('payment_intent')) for s in self.sessions.values()}
         for name, pi in self.payment_intents.items():
             mark = pi.get('metadata') or {}
@@ -329,7 +386,7 @@ class Stripe:
     def has_all_refunds_of(self, payment, books):
         """A refund that is not paid yet names no line, so nothing else shows that its list left it out: the payment itself says how much was given back, and each refund that Finance has heard of
         is asked for by its name. A list that is short is no word about the books."""
-        listed = sum(f['amount'] for f in self.refunds.values() if (bare(f.get('payment_intent')) or bare(f.get('charge'))) == payment and f['status'] not in NEVER)
+        listed = sum(f['amount'] for f in self.refunds.values() if whose_is(f) == payment and f['status'] not in NEVER)
         given_back = sum(c['amount_refunded'] for c in self.charges.values() if (bare(c.get('payment_intent')) or c['id']) == payment and type(c.get('amount_refunded')) is int)
         heard = {str(r.get('object_id')) for r in books.kept['stripe_events'].values()}
         if given_back > listed or any(name.startswith(('re_', 'pyr_')) and name not in self.refunds and self.has('/v1/refunds/' + name) for name in sorted(heard)):
@@ -355,10 +412,10 @@ class Stripe:
             raise Refused('there is money of another currency at Stripe')
         return sum(b['amount'] for b in rows)
 
-    def whole(self, path):
+    def whole(self, path, query=()):
         out, after = {}, None
         for _ in range(PAGES):
-            page = self.get(path, [('limit', str(ROWS)), *([('starting_after', after)] if after else [])])
+            page = self.get(path, [('limit', str(ROWS)), *query, *([('starting_after', after)] if after else [])])
             rows = page.get('data')
             if page.get('object') != 'list' or type(page.get('has_more')) is not bool or type(rows) is not list or page['has_more'] and not rows:
                 raise Refused('a list of Stripe is not whole')
@@ -372,7 +429,7 @@ class Stripe:
         raise Refused('a list of Stripe is longer than this recovery reads')
 
     def adds_up(self):
-        """-> (what is wrong with this reading or None, whether an object does not name its own line). Nothing was left out, nothing came in between, the other lists name no line that the list
+        """-> (what is wrong with this reading or None, {(list, name) of each thing that does not name its own line}). Nothing was left out, nothing came in between, the other lists name no line that the list
         of lines lacks, and each line's own object is in its list. A list that is short is no word about the books."""
         for t in self.lines.values():
             if t['currency'] != 'usd':
@@ -380,15 +437,15 @@ class Stripe:
             if type(t['amount']) is not int or type(t['fee']) is not int or t['net'] != t['amount'] - t['fee']:
                 raise Refused('a line of Stripe has another form')
         self.about = {}  # line -> (what, whose)
-        for rows, first, whose in ((self.charges, PAID, lambda r: bare(r.get('payment_intent')) or r['id']), (self.refunds, GIVEN_BACK, lambda r: bare(r.get('payment_intent')) or bare(r.get('charge')))):
+        for rows, first in ((self.charges, PAID), (self.refunds, GIVEN_BACK)):
             for row in rows.values():
                 for k, what in (('balance_transaction', first), ('failure_balance_transaction', FAILED if first == PAID else first)):
                     if row.get(k):
-                        self.about[bare(row[k])] = (what, whose(row))
+                        self.about[bare(row[k])] = (what, whose_is(row))
         self.about.update({bare(t): (DISPUTED, d['id']) for d in self.disputes.values() for t in d['balance_transactions']})
         if set(self.about) - set(self.lines) or self.balance() != sum(t['net'] for t in self.lines.values() if t['currency'] == 'usd'):
-            return Refused('the lists of Stripe do not add up to its balance'), False
-        unnamed = False
+            return Refused('the lists of Stripe do not add up to its balance'), ()
+        unnamed = set()
         for t in self.lines.values():
             rows, source = self.list_of(t), bare(t.get('source'))
             if t['currency'] != 'usd' or rows is None or t['id'] in self.about:
@@ -396,11 +453,11 @@ class Stripe:
             if source not in rows:
                 exc = Refused('a list of Stripe is short; ask again')
                 exc.names = [f'{source} of {t["id"]}']
-                return exc, False
+                return exc, ()
             what = DISPUTED if rows is self.disputes else TYPES.get(t['type'])
             if what:
-                unnamed = True
-                self.about[t['id']] = (what, source if what == DISPUTED else bare(rows[source].get('payment_intent')) or bare(rows[source].get('charge')) or source)
+                unnamed.add((next(name for start, name in LISTS.items() if source.startswith(start)), source))
+                self.about[t['id']] = (what, source if what == DISPUTED else whose_is(rows[source]))
         return None, unnamed
 
     def movements(self):
@@ -457,13 +514,56 @@ def lacks(rows, total):
     return found
 
 
-def match(by_hand, missing, ways):
-    """Andre's own entries for what Finance does not book by itself. -> (what they are for, those that are for nothing at Stripe). ``missing`` loses what an entry is for. ``ways``: lines that are on their way.
-    An entry cannot be for a line that is younger than itself. If the sums allow more than one answer, the louder one counts: rather something is missing than hidden."""
+def fits(side, other):
+    """Is this side of an entry the account (and the client) that a line of Stripe wants against 1060? ``other`` as in other_side."""
+    return other == ANY_ACCOUNT or side == other or other.endswith(WHOSE) and side.startswith(other[:-len(WHOSE)])
+
+
+def sides_of(entries):
+    """What entries by hand move on all accounts but 1060: {account and client: cents}, without what they take back among themselves."""
+    out = defaultdict(int)
+    for n in entries:
+        for side, moved in n['sides'].items():
+            out[side] += moved
+    return {side: moved for side, moved in out.items() if moved}
+
+
+def label(m):
+    """The name of a line in the request_id of its entry: that of Stripe. Payment and fee are two entries of one line."""
+    return m['id'] + ('-fee' if m['fee'] else '')
+
+
+def bare_name(name):
+    """Without the -2, -3 and so on of an entry that was booked anew."""
+    return re.fullmatch('(.*?)(-([2-9]|[1-9][0-9]+))?', name).group(1)
+
+
+def next_name(m, used):
+    """The first name of this line that no correction of Finance has: it takes each only once, also if the entry was taken back."""
+    return next(name for n in range(1, len(used) + 2) if (name := label(m) + (f'-{n}' if n > 1 else '')) not in used)
+
+
+def one_choice(rows, total):
+    """Is there exactly one choice of these rows that adds up to the total? rows: [(anything, cents)]."""
+    counts = {0: 1}
+    for _, moved in rows:
+        for so_far, ways in list(counts.items()):
+            if so_far + moved in counts or len(counts) < SUMS:
+                counts[so_far + moved] = min(2, counts.get(so_far + moved, 0) + ways)
+    return counts.get(total) == 1
+
+
+def match(by_hand, missing, ways, known=()):
+    """Andre's own entries for what Finance does not book by itself. -> (what they are for; those of which nobody can say it, [(entry, why, the lines that it may be for)]; those that are for nothing at Stripe).
+    ``missing`` loses what an entry is for. ``ways``: lines that are on their way. known: the names of all lines of Stripe.
+    The facts of an entry come first: its sum, its accounts and its client have to be those of the line. Among several that fit, its name says which one (request_id, see label). Without a name, and if more than one fits, nobody guesses. An entry without the name of a line cannot be for one that is younger than itself. Rather something is missing than hidden."""
     done, left, lines = [], [], [*missing, *ways]
 
     def can(n, m):
-        return m['at'] <= n['at'] + CLOCKS
+        return m['cents'] == n['cents'] and (m['other'] == ANY_ACCOUNT or len(n['sides']) == 1 and fits(*n['sides'], m['other']))
+
+    def might(n):
+        return [m for m in lines if can(n, m) and m['at'] <= n['at'] + CLOCKS]
 
     def take(entries, which, **more):
         done.append({'entries': [e for n in entries for e in n['entries']], 'cents': sum(n['cents'] for n in entries), 'for': [m['id'] for m in which], **more, 'of': entries, 'lines': which})
@@ -471,20 +571,29 @@ def match(by_hand, missing, ways):
             lines.remove(m)
             if m in missing:
                 missing.remove(m)
-    for n in sorted(by_hand, key=lambda n: n['at']):  # the oldest has the fewest to choose from
-        same = [m for m in lines if m['cents'] == n['cents'] and can(n, m)]
-        if same:
-            take([n], [min(same, key=lambda m: (m in ways, m.get('by') != 'hand', m['at']))])
+    open_lines, free = {label(m): m for m in lines}, []
+    for n in sorted(by_hand, key=lambda n: n['at']):
+        n['named'] = open_lines.get(n['name']) or open_lines.get(bare_name(n['name']))
+        if n['named'] in lines and can(n, n['named']):
+            take([n], [n['named']])
         else:
-            left.append(n)
+            (left if n['named'] or bare_name(n['name']).removesuffix('-fee') in known else free).append(n)
+
+    def sure_of(n):  # there is an entry for each line that it may be for
+        like = [x for x in free if x['sides'] == n['sides'] and might(x)]
+        return n in like and len(might(like[-1])) <= len(like)
+    while sure := next((n for n in free if sure_of(n)), None):
+        free.remove(sure)
+        take([sure], [min(might(sure), key=lambda m: m['at'])])
+    left = [n for n in [*left, *free] if n['cents'] or n['named'] in lines]
     for n in list(left):  # two that take each other back without saying so
-        other = next((x for x in left if x['cents'] == -n['cents']), None)
+        other = next((x for x in left if x is not n and not sides_of([x, n])), None)
         if n in left and other:
             left.remove(n)
             left.remove(other)
             take([n, other], [], cancel=True)
     for n in list(left):
-        back = next((d for d in reversed(done) if d['cents'] == -n['cents'] and d['lines'][0] not in ways), None)
+        back = next((d for d in reversed(done) if d['lines'] and not sides_of([*d['of'], n]) and d['lines'][0] not in ways), None)
         if back:
             done.remove(back)
             left.remove(n)
@@ -495,38 +604,51 @@ def match(by_hand, missing, ways):
             take([*back['of'], n], [], cancel=True)
 
     def several(entries):
-        """Several lines: only those that wait for a hand, or all of one thing."""
-        total, at = sum(n['cents'] for n in entries), max(n['at'] for n in entries)
+        """Several lines: all of one payment or thing; or of those that wait for a hand. Each account by itself. -> (the lines, is there no other choice), or None."""
+        at, groups = max(n['at'] for n in entries), defaultdict(list)
         there = [m for m in lines if m['at'] <= at + CLOCKS]
-        groups = defaultdict(list)
         for m in there:
             groups[m['what'], m['whose']].append(m)
-        for rows in ([m for m in there if m.get('by') == 'hand'], *groups.values()):
-            which = some([(m, m['cents']) for m in rows], total)
-            if which:
-                return [rows[i] for i in which]
-        return None
-    for n in list(left):
-        which = several([n])
-        if which:
-            take([n], which, adds_up=True)
-            left.remove(n)
-    which = several(left) if left else None
-    if which:
-        take(left, which, adds_up=True)
-        left = []
-    for d in done:
-        also = [m for m in missing if m['cents'] == d['cents'] and can(d['of'][0], m)]
-        if also:
-            d['could_also_be'] = [m['id'] for m in also][:LISTED]
-            for m in also:
-                m.setdefault('perhaps_booked_by', []).extend(d['entries'])
-    return done, left
+
+        def choice(rows):
+            which, sure = [], True
+            for side, moved in sides_of(entries).items():
+                of = [(m, m['cents']) for m in rows if m not in which and fits(side, m['other'])]
+                found = some(of, -moved)
+                if not found:
+                    return None
+                which, sure = [*which, *(of[i][0] for i in found)], sure and one_choice(of, -moved)
+            return which and (which, sure)
+        fit = [c for c in map(choice, groups.values()) if c] or [c for c in [choice([m for m in there if m.get('by') == 'hand'])] if c]
+        return (fit[0][0], fit[0][1] and len(fit) == 1) if fit else None
+
+    def no_line():
+        return [n for n in left if n in free and 'may_be' not in n]
+    for entries in (*([n] for n in no_line()), None):  # each by itself, then all that are left
+        entries = entries or no_line()
+        which, sure = entries and several(entries) or ((), False)
+        if sure:
+            take(entries, which, adds_up=True)
+            left = [n for n in left if n not in entries]
+        elif which:
+            for n in entries:
+                n['may_be'] = which
+    unclear, nothing = [], []
+    for n in left:
+        if n['named'] in lines:
+            unclear.append((n, NAME_OF_ANOTHER, [n['named']]))
+        elif may_be := n in free and might(n) or n.get('may_be'):
+            unclear.append((n, FITS_SEVERAL, may_be))
+        elif same := [m for m in lines if m['cents'] == n['cents'] and m['at'] <= n['at'] + CLOCKS]:
+            unclear.append((n, SUM_OF_ANOTHER, same))
+        else:
+            nothing.append(n)
+    return done, unclear, nothing
 
 
 def on_its_way(kind, what, whose, name, cents, differs, state, at, payment=None):
     """differs: Stripe's part minus the part of the books, now."""
-    return {'type': kind, 'what': what, 'whose': whose, 'id': name, 'payment': payment, 'cents': cents, 'differs': differs, 'state': state, 'at': at, 'do': BOOK_NOTHING}
+    return {'type': kind, 'what': what, 'whose': whose, 'fee': False, 'id': name, 'payment': payment, 'cents': cents, 'differs': differs, 'state': state, 'at': at, 'do': BOOK_NOTHING}
 
 
 def refunds_of(rest, total, loose):
@@ -546,11 +668,17 @@ def compare(books, stripe, account, live, now, accepted=None, named=(), works=Fa
     before = before or {}
     for kind, name in witnesses(books, before):
         stripe.expects(kind, name)
+    for row in (*stripe.refunds.values(), *stripe.disputes.values()):  # one that is older than Finance is about no payment of ours, and one that never moved money and never will is about none
+        lines = [row.get('balance_transaction'), row.get('failure_balance_transaction'), *(row.get('balance_transactions') or ())]
+        if not bare(row.get('payment_intent')) and bare(row.get('charge')) in (None, *stripe.gone) and row['created'] >= seconds(books.since) and (any(lines) or row['status'] not in (*NEVER, *CLOSED)):
+            exc = Refused('a refund or a dispute of Stripe names neither its payment nor a charge that Stripe knows, and no charge says that it is its own')
+            exc.names = [row['id']]
+            raise exc
     (totals, exact, by_hand), theirs, clients = books.movements(), stripe.movements(), payers(books, stripe)
     missing, disagree, ways, loose, gone_and_back = [], [], [], defaultdict(list), {}
     for f in stripe.refunds.values():
         if not f.get('balance_transaction'):
-            loose[bare(f.get('payment_intent')) or bare(f.get('charge'))].append(f)
+            loose[whose_is(f)].append(f)
     for key in sorted({*theirs, *totals, *((GIVEN_BACK, whose, False) for whose in loose)}):
         what, whose, fee = key
         rows, total, these = theirs.get(key, []), totals.get(key, 0), loose[whose] if what == GIVEN_BACK and not fee else []
@@ -588,9 +716,23 @@ def compare(books, stripe, account, live, now, accepted=None, named=(), works=Fa
                 missing = [m for m in missing if m not in both]
     one_way(missing)
     for whose, rows in gone_and_back.items():  # nothing is left of it at Stripe, but somebody has booked its going by hand: then its coming back is missing
-        if any(n['cents'] == moved and stripe.lines[line]['created'] <= n['at'] + CLOCKS for n in by_hand for line, moved in rows[:1]):
+        if any(n['cents'] == moved and stripe.lines[line]['created'] <= n['at'] + CLOCKS for n in by_hand if [*n['sides']] == ['1010'] for line, moved in rows[:1]):
             missing += [advised(row_of(stripe, PAID_OUT, whose, False, line, moved, None), None, stripe.lines[line]['created'], 0, now, clients) for line, moved in rows]
-    hand, nothing = match(by_hand, missing, [w for w in ways if w['differs'] == w['cents']])
+    for m in (*missing, *ways):
+        m.setdefault('other', other_side(m, clients))
+    used = {e['idempotency_key'].partition('|')[2] for e in books.journal if e['idempotency_key'].startswith(CORRECTION + '|')}
+    for m in (*missing, *came_and_went):
+        if m['by'] == 'hand':
+            m['request_id'] = next_name(m, used)
+            m['do'] = m['do'].replace(ITS_NAME, m['request_id'])
+    hand, unclear, nothing = match(by_hand, missing, [w for w in ways if w['differs'] == w['cents']], {*stripe.lines, *stripe.refunds})
+    for n, why, rows in unclear:  # it is in the books, and nobody can say for what: it goes out again, and until then its lines are missing
+        its, theirs_ = n['entries'][-1], [m for m in rows if m in missing]
+        for m in theirs_:
+            m['do'] = LOOK_FIRST % its + m['do']
+            m.setdefault('perhaps_booked_by', []).extend(n['entries'])
+        missing.append({'type': 'by hand, and not clear', 'what': 'by hand', 'whose': its, 'fee': False, 'id': its, 'source': None, 'payment': None, 'cents': -n['cents'], 'at': n['at'], 'by': 'hand',
+                        'do': why % (its, n['name'], ', '.join(f'{to_1060(moved)}'.replace('1060', side) for side, moved in {'1060': n['cents'], **n['sides']}.items() if moved), '; '.join(f'{m["id"]}: {in_figures(m["cents"], m["other"])}' for m in rows[:3])) + TAKE_IT_OUT % its})
     by_entry = {m['id'] for d in hand for m in d['lines']}
     for d in hand:
         d['may_come_later'] = any(m['payment'] or m['type'] == OLD_ONES for m in d['lines'])  # an event of tomorrow makes Finance read the whole payment, and then this is in the books twice
@@ -1165,7 +1307,7 @@ def earlier(missing, since):
     if not old:
         return None, missing
     total, name = sum(m['cents'] for m in old), digest([(m['id'], m['cents']) for m in old])
-    hand = ONE_ENTRY % to_1060(total)
+    hand = ONE_ENTRY % (to_1060(total), ITS_NAME)
     says = {'lines': len(old), 'cents': total, 'from': min(m['at'] for m in old), 'to': max(m['at'] for m in old), 'sha256': name, 'some_of_them': [{k: m[k] for k in ('type', 'id', 'cents', 'at')} for m in old[:20]],
             'what': 'these lines are older than the first line of the log of Finance'}
     one = {'type': OLD_ONES, 'what': OTHER, 'whose': None, 'fee': False, 'id': 'older-' + name[:16], 'source': None, 'payment': None, 'cents': total, 'at': says['to'], 'by': 'hand', 'do': f'{len(old)} lines are older than Finance itself: {hand}' + MAY_COME_LATER}
@@ -1191,7 +1333,7 @@ def other_side(m, clients):
         return '5030' if m['what'] == DISPUTED else '5020'
     if m['what'] in (PAID, GIVEN_BACK, FAILED):
         return '1100 client:' + (clients.get(m['whose']) or WHOSE)
-    return {DISPUTED: '1300', PAID_OUT: '1010'}.get(m['what']) or ('5020' if m['type'] in FEES else 'the account that it belongs to')
+    return {DISPUTED: '1300', PAID_OUT: '1010'}.get(m['what']) or ('5020' if m['type'] in FEES else ANY_ACCOUNT)
 
 
 def payers(books, stripe):
@@ -1206,9 +1348,13 @@ def payers(books, stripe):
 
 
 def in_two_lines(m, clients):
-    """The one entry, whole: both accounts, the sum, and the name at Stripe that goes into its notes."""
-    side, _, money = to_1060(m['cents']).split()
-    return BY_HAND % (f'{side} 1060 {money} and {"credit" if side == "debit" else "debit"} {other_side(m, clients)} {money}', m['id'])
+    """The one entry, whole: both accounts, the sum, and its name (ITS_NAME, which compare puts in)."""
+    return BY_HAND % (in_figures(m['cents'], other_side(m, clients)), ITS_NAME)
+
+
+def in_figures(cents, other):
+    side, _, money = to_1060(cents).split()
+    return f'{side} 1060 {money} and {"credit" if side == "debit" else "debit"} {other} {money}'
 
 
 def never_booked(m, totals, clients, stripe):
@@ -1253,7 +1399,7 @@ def heard_of(what, whose, line, moved, books, stripe):
         return 0
     if moved > 0:
         return books.heard('refund[.]failed', {source})
-    made = sum(f['created'] <= at for f in stripe.refunds.values() if (bare(f.get('payment_intent')) or bare(f.get('charge'))) == whose)
+    made = sum(f['created'] <= at for f in stripe.refunds.values() if whose_is(f) == whose)
     return books.heard('refund[.].*|charge[.]refund[.].*', {source}, at) or books.heard('charge[.]refunded', names) >= made or books.heard('charge[.]refunded', names, at + CLOCKS)
 
 
@@ -1290,7 +1436,7 @@ def told(key, line, moved, books, stripe, now, clients):
         po = stripe.payouts[whose]
         state, out = po['status'], [x['amount'] for x in stripe.lines.values() if bare(x.get('source')) == whose]
         if state in UNDER_WAY or state in NEVER and out == [moved]:  # it leaves when it is made and is booked when it arrives; or it has failed and is not back yet
-            return {**on_its_way(kind, what, whose, line, moved, moved, state, at), 'by': 'wait'}
+            return {**on_its_way(kind, what, whose, line, moved, moved, state, at), 'by': 'wait', 'fee': fee}
         event = 'payout.paid' if moved < 0 else 'payout.failed' if state == 'failed' else None  # Finance books no payout below zero, and none that was cancelled after the bank had shown it
         if type(po.get('arrival_date')) is int:
             at = max(at, min(po['arrival_date'], now))
@@ -1314,7 +1460,8 @@ def told(key, line, moved, books, stripe, now, clients):
             return {**m, 'by': 'hand', 'do': LOST_FOR_GOOD + ('' if taken_back(loss, turned) else THE_LOSS_BACK % (loss['entry_id'], money)) + in_two_lines(m, clients)}
         homeless = any((x.get('stripe') or {}).get('payment_intent') == payment and not x.get('invoice_id') for x in books.kept['receipts'].values())
         stays = BOTH_STAY % money if (took == '2070' or not loss and homeless) and not fee else ''
-        return {**m, 'by': 'hand', 'do': LOST_FOR_GOOD + in_two_lines(m if fee else {**m, 'fee': True} if took == '5030' else {**m, 'what': FAILED, 'whose': payment}, clients) + stays}
+        booked_as = m if fee else {**m, 'fee': True} if took == '5030' else {**m, 'what': FAILED, 'whose': payment}
+        return {**m, 'by': 'hand', 'other': other_side(booked_as, clients), 'do': LOST_FOR_GOOD + in_two_lines(booked_as, clients) + stays}
     if what == DISPUTED and state not in CLOSED and not heard and now - at >= AGAIN:
-        return {**on_its_way(kind, what, whose, line, moved, moved, state, at, payment), 'by': 'wait'}
+        return {**on_its_way(kind, what, whose, line, moved, moved, state, at, payment), 'by': 'wait', 'fee': fee}
     return advised(row_of(stripe, what, whose, fee, line, moved, payment), event, at, heard, now, clients)

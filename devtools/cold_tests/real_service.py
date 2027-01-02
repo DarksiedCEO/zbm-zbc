@@ -246,12 +246,22 @@ class Finance(Application):
     def checkout(self, invoice):
         return self.h.ok(self.h.post(f"/fin/v1/invoices/{invoice}/stripe-checkout", {"request_id": self.t.rid()}, caller="onboarding"))["checkout"]
 
-    def corrects(self, *lines):
-        """Andre books by hand: (account, subledger, debit, credit). A string is the note."""
-        notes = [x for x in lines if isinstance(x, str)]
-        lines = [x for x in lines if not isinstance(x, str)]
+    def correction(self, name, lines, minutes=0):
+        """-> (status, name of the entry or what Finance says to it). minutes: so much later by its clock."""
         day = (self.clock.now() - datetime.timedelta(hours=9)).date().isoformat()
-        return self.h.ok(self.h.post("/fin/v1/journal/zbm/corrections", {"request_id": "hand-" + "".join(chr(97 + int(n)) for n in str(time.time_ns())), "effective_date": day, "lines": [dict(zip(("account", "subledger", "debit", "credit"), x)) for x in lines], **({"notes": notes[0]} if notes else {})}, andre=self.t.ANDRE_TOKEN), 201)["entry"]["entry_id"]
+        days, self.clock.days = self.clock.days, self.clock.days - minutes / 1440
+        try:
+            r = self.h.post("/fin/v1/journal/zbm/corrections", {"request_id": name, "effective_date": day, "lines": [dict(zip(("account", "subledger", "debit", "credit"), x)) for x in lines], "notes": name}, andre=self.t.ANDRE_TOKEN)
+        finally:
+            self.clock.days = days
+        return r.status_code, r.json()["entry"]["entry_id"] if r.status_code == 201 else r.text
+
+    def corrects(self, *lines):
+        """Andre books by hand: (account, subledger, debit, credit). A string is the name that the line asks for; without one he takes any, as before."""
+        name = next((x for x in lines if isinstance(x, str)), None) or "hand-" + "".join(chr(97 + int(n)) for n in str(time.time_ns()))
+        status, said = self.correction(name, [x for x in lines if not isinstance(x, str)])
+        assert status == 201, (status, said)
+        return said
 
     def reverses(self, entry):
         day = (self.clock.now() - datetime.timedelta(hours=9)).date().isoformat()
@@ -380,6 +390,7 @@ class Stripe:
             if method == "GET" and at.path.removeprefix("/v1/") in self.LISTS:
                 q = dict(parse_qsl(at.query))
                 rows = list(reversed({"balance_transactions": self.balance_transactions, "charges": self.charges, "refunds": self.refunds_list, "disputes": self.disputes_list, "payouts": self.payouts_list, "checkout/sessions": self.sessions_list, "payment_intents": lambda: [{**pi, "created": self.born(name)} for name, pi in self.sim.pis.items()]}[at.path.removeprefix("/v1/")]()))  # the newest first
+                rows = [x for x in rows if all(x.get(k) == q[k] for k in ("charge", "payment_intent") if k in q)]  # asked for what belongs to one of them
                 after = next((n + 1 for n, x in enumerate(rows) if x["id"] == q.get("starting_after")), 0)
                 end = after + int(q.get("limit", 10))
                 return 200, {"object": "list", "url": at.path, "has_more": len(rows) > end, "data": rows[after:end]}

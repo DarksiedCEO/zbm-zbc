@@ -64,6 +64,8 @@ JUDGED = {
     **{("self_open.py", "judge", x): () for x in ("'STAYS_SHUT_' + IS_OLDER", "'STAYS_SHUT_' + word(Refused(older_volumes.UNREADABLE))", "'STAYS_SHUT_' + DEPLOYED", "self.waits_for_a_word()")},
     **{("self_open.py", "say", x): () for x in ("condition.TORN", "condition.BOTH")}, **{("log_reconcile.py", "say", x): () for x in ("'NOBODY_SAYS_WHETHER_ITS_VOLUME_IS_OLDER'", "'ITS_VOLUME_IS_OLDER'", "'ITS_VOLUME_COULD_NOT_BE_COMPARED'")},
     ("release.py", "why", "[{k: p[k] for k in ('invoice', 'payment', 'page', 'cents', 'made', 'why')} for p in value['pages'] if entry and p['page'] in entry['for'] and (not stands(p))]"): (),  # for the person's screen, no log
+    ("release.py", "why", "None"): (),  # works(): why nothing could be compared; it goes into the answer to the person, no log
+    ("release.py", "why", "NO_KEY if not c.stripe_key else None if after_recovery.compare_again(c) else c.why_not"): (),  # the same
     ("repair_cli.py", "why", "v['why'] or {'reason': 'it stays shut', 'member': None}"): ()}  # for the person's screen, no log
 ACTIONS = {"start", "verify", "publish", "close", "stop", "seal", "restart", "upload", "verify_remote", "cleanup", "retire"}  # what owner.dispatch takes: each is a word of its log
 

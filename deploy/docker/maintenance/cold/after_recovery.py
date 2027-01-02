@@ -92,7 +92,7 @@ def disagrees(root, value):
 REASONS = (  # how a refusal begins, and what is told. A test reads every refusal of recovery_books
     ('Stripe was not read', STRIPE_AWAY), (('a list of Stripe is', 'the lists of Stripe do not', 'the answers of Stripe change'), SHORT),
     (('the account of the request', 'the mode of the request'), OTHER_KEY),
-    (('Stripe names a state', 'a line of Stripe has another', 'there is money of another', 'the comparison does not', 'more is missing', 'books and Stripe disagree'), NEWS),
+    (('Stripe names a state', 'a refund or a dispute of Stripe names neither', 'a line of Stripe has another', 'there is money of another', 'the comparison does not', 'more is missing', 'books and Stripe disagree'), NEWS),
     (('the log of Finance', 'a line of Finance', 'the chain of', 'a ledger event twice', 'an entry of the journal', 'booked twice', 'money of another form', 'the ledger knows'), BOOKS))
 
 
@@ -445,6 +445,7 @@ def compare_again(c, before=None):
     except Exception as exc:  # noqa: BLE001 - it opens and shuts nothing
         said, c.why_not = {'state': 'REFUSED', 'why': str(exc)[:200] if isinstance(exc, (Refused, Refused_books)) else word(exc)}, reason(exc)
     c.check = said
+    return said['state'] == 'COMPARED'
 
 
 def yes(c, name):

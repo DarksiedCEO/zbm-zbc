@@ -318,6 +318,49 @@ class EveryDay(real.Books):
         with self.assertRaisesRegex(real_business.No, "FIN-02"):  # this test sees a refusal
             r.ask("finance", "corrects", ("1060", None, "7.00", "0.00"), ("2070", None, "0.00", "7.00"))
 
+    def test_the_entry_of_the_right_client(self):
+        """R46-REV-2. Two clients, the same price, both payments too old for an event; the line of the second one is done first. Each gets his own money in the books, whatever he did wrong on the way. And what Finance says to the same name twice."""
+        for wrong in (None, advice.NAME_OF_ANOTHER, advice.FITS_SEVERAL, advice.SUM_OF_ANOTHER):
+            with self.subTest(wrong=wrong):
+                self.doCleanups()
+                self.setUp()
+                self.lived(2, 0, (), (pays,))
+                with unittest.mock.patch.object(recovery_books, "AGAIN", 0):
+                    s, r = self.recovers(), self.w.real
+                    self.opens(s)
+                    c, ask = self.asks(s)
+                    a, b = r.clients
+                    lines = lambda: {m["do"].partition("client:")[2].split()[0]: m for m in ask("check")["report"]["missing"] if m["what"] == recovery_books.PAID and not m["fee"]}
+                    rows = lines()
+                    self.assertEqual(set(rows), {a.client, b.client})
+                    name, up, down = rows[b.client]["request_id"], ("1200.00", "0.00"), ("0.00", "1200.00")
+                    entry = [("1060", None, *up), ("1100", "client:" + (a if wrong else b).client, *down)]
+                    if wrong == advice.FITS_SEVERAL:  # a fee is booked to no client, and he has given it a name of his own
+                        name, entry = "fee-of-tuesday", [("5020", None, "35.10", "0.00"), ("1060", None, "0.00", "35.10")]
+                    elif wrong == advice.SUM_OF_ANOTHER:
+                        name, entry = "money-of-tuesday", [("1060", None, *up), ("4110", None, *down)]
+                    status, first = r.ask("finance", "correction", name, entry)
+                    self.assertEqual((status, rows[b.client]["request_id"]), (201, rows[b.client]["id"]))
+                    self.assertEqual(r.ask("finance", "correction", name, entry), [201, first])  # once more, or somebody else with the same token: the same entry
+                    for minutes, other, says in ((16, entry, "first used more than 15 minutes ago"), (0, [("1060", None, "1.00", "0.00"), ("1100", "client:" + b.client, "0.00", "1.00")], "already used with a different body")):
+                        status, said = r.ask("finance", "correction", name, other, minutes)
+                        self.assertEqual((status, says in said), (409, True), said)
+                    got = ask("check")["report"]
+                    if wrong:
+                        row, = [m for m in got["missing"] if m["id"] == first]
+                        self.assertIn({advice.NAME_OF_ANOTHER: f"credit 1100 client:{a.client} 1200.00, but the line whose name it carries is {name}: debit 1060 1200.00 and credit 1100 client:{b.client} 1200.00", advice.FITS_SEVERAL: "carries no name", advice.SUM_OF_ANOTHER: "only another line is missing"}[wrong], row["do"])
+                        self.assertEqual({k: m["request_id"] for k, m in lines().items()}, {k: m["id"] + ("-2" if wrong == advice.NAME_OF_ANOTHER and k == b.client else "") for k, m in rows.items()})
+                        self.assertEqual(sum(m["do"].startswith(advice.LOOK_FIRST.partition("%s")[0]) for m in got["missing"]), 1 if wrong == advice.NAME_OF_ANOTHER else 2)
+                    else:
+                        self.assertEqual(set(lines()), {a.client})
+                    for _ in range(4):
+                        got = ask("check")
+                        for m in got["report"]["missing"]:
+                            self.assertIn(self.does(m), ("hand", "back"))
+                    self.assertEqual((got["report"]["missing"], got["report"]["disagree"], ask("yes", got["yes_to"])), ([], [], {"held": False}))
+                self.same_books()
+                self.assertEqual({x.client: self.balances_of_finance("client:" + x.client).get("1100") for x in (a, b)}, {a.client: 0, b.client: 0})
+
     def test_booked_by_hand_and_then_the_event_after_all(self):
         """It was too late for an event, so the payment is booked by hand on the account of the client. He is not asked again. Then somebody has the event sent all the same: nobody says that he has paid twice, the entry is named and taken back, and his invoice is paid."""
         def through_an_unknown_page(t, r):
@@ -353,7 +396,7 @@ class EveryDay(real.Books):
     def does(self, line):
         """Exactly what stands at a line, and nothing else. -> which way it was."""
         r, do = self.w.real, line["do"]
-        sends = re.match(r"have Stripe send (the newest charge[.]dispute event|\S+) of (\S+) again", do)
+        sends = re.search(r"have Stripe send (the newest charge[.]dispute event|\S+) of (\S+) again", do)
         if sends:
             kind, whose = sends.groups()
             fits = [body for body in r.ask("stripe", "all_events") for e in [json.loads(body)] if whose in (e["data"]["object"]["id"], e["data"]["object"].get("payment_intent") if "dispute" not in e["type"] else None)
@@ -361,13 +404,17 @@ class EveryDay(real.Books):
             self.assertTrue(fits, do)
             self.assertEqual(r.deliver(fits[-1]), 200)
             return "event"
-        books = re.search(r"(debit|credit) 1060 (\S+?)(?: and (debit|credit) (the account that it belongs to|\d{4})(?: (client:\S+))? (\S+), with (\S+) in its notes)?, then recovery check", do)
+        books = re.search(r"(debit|credit) 1060 (\S+?)(?: and (debit|credit) (the account that it belongs to|\d{4})(?: (client:\S+))? (\S+))?, with request_id (\S+) and the same in its notes, then recovery check", do)
+        out = re.search(r"Take it back by a correction that reverses (\S+), then", do)
+        if out:
+            r.ask("finance", "reverses", out[1])
+            return "back"
         if books:
             side, money, _, other, client, same, name = books.groups()
-            self.assertEqual((same or money, name or line["id"]), (money, line["id"]))
+            self.assertEqual((same or money, name), (money, line["request_id"]))
             client = client and client.replace(advice.WHOSE, r.clients[0].client)  # the person has found it in the Dashboard
             both = (money, "0.00")[::1 if side == "debit" else -1]
-            r.ask("finance", "corrects", ("1060", None, *both), (other if other and other.isdigit() else "5020", client, *both[::-1]), *([name] if name else []))
+            r.ask("finance", "corrects", ("1060", None, *both), (other if other and other.isdigit() else "5020", client, *both[::-1]), name)
             return "hand"
         self.assertIn("brings this too", do)
         return "event"
@@ -799,6 +846,10 @@ class EveryDay(real.Books):
         self.soon(lambda: not after_recovery.under_way(c), 60)
         said = self.word(ask, "release", one.invoice)
         self.assertEqual((said["numbers"]["bank"], self.answers_for(one.invoice), "since" in ask("check")["report"]), (120000, [HELD] * 2, False))  # all of it is here now: his word is taken, and nobody is asked
+        c.stripe_key = None  # R46-NEM-1: he gives it again to see whether it is done, and nothing can be compared: it stands, and that is what he hears
+        said = ask("release", one.invoice)
+        self.assertEqual((said["state"], said["already"], said["next"]), ("DONE", "already done", advice.STANDS_UNCOMPARED % advice.NO_KEY + advice.GIVE_KEY))
+        c.stripe_key = key
 
     def test_what_finance_has_not_heard_holds_the_name(self):
         """Round 18, item 8. Paid by card and by wire. The card payment goes back, and the comparison comes before Finance hears it: shown paid, and held until it has heard, line by line; then it is open, all is here, and nobody gets a page."""
@@ -1767,12 +1818,14 @@ class EveryDay(real.Books):
         self.assertEqual([balances.get(n, 0) for n in ("1100", "1300", "2070")] + [balances["1060"]], [0, 0, 0, got["report"]["stripe_balance_cents"]])
         self.same_books()
 
-    def balances_of_finance(self):
+    def balances_of_finance(self, whose=None):
         r, out = self.w.real, {}
         t = r.tokens["finance"]
         journal = json.loads(r.route("finance", "GET", "/fin/v1/journal/zbm/entries", {"Authorization": "Bearer " + t["service"], "X-Andre-Approval-Token": t["andre"], "X-FIN-Caller-Token": t["callers"]["onboarding"]})[1])["entries"]
         for e in journal:
             for x in e["lines"]:
+                if whose and x.get("subledger") != whose:
+                    continue
                 out[x["account"]] = out.get(x["account"], 0) + recovery_books.cents(x["debit"]) - recovery_books.cents(x["credit"])
         return out
 

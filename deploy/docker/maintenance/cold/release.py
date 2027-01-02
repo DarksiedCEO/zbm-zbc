@@ -139,6 +139,15 @@ def about(value, what, name, finance):
     return facts, do
 
 
+def stands_here(value, what, name):
+    """Is this word written down already, and for all that it would be said for now? By the report alone, for that can be asked whatever is away."""
+    if what == 'settled':
+        rows = [p for p in value['pages'] if name in (p['payment'], p['page']) and p['lost']]
+        return bool(rows) and all(p.get('settled') for p in rows)
+    given = name in value.get('released', ()) if unexplained(value) else name in value.get('let_go', {}) or name in value.get('looked', {})
+    return what == 'release' and given and name not in held_by_name(value) and not any(p['invoice'] == name for p in value['pages'])
+
+
 def entry_of(name, rec, pages):
     return {'for': sorted(pages), 'client': rec['client_id'], 'cents': cents(rec['total']), 'rests': False}
 
@@ -180,27 +189,26 @@ def works(c, asked):
         value = after_recovery.report(c.root)
         if value.get('one_copy'):
             raise Refused(advice.ONE_COPY)
+        why = None
         if not undo:  # what lets something out is made of this moment: when he reads it, and when he says it
-            if not c.stripe_key:
-                raise Refused(advice.NOTHING_IS_LET_OUT % NO_KEY + advice.GIVE_KEY)
-            after_recovery.compare_again(c)
-            if c.check['state'] != 'COMPARED':
-                raise Refused(advice.NOTHING_IS_LET_OUT % c.why_not + TO_DO[c.why_not])
+            why = NO_KEY if not c.stripe_key else None if after_recovery.compare_again(c) else c.why_not
             value = after_recovery.report(c.root)
+            if why and not stands_here(value, what, name):
+                raise Refused(advice.NOTHING_IS_LET_OUT % why + TO_DO[why])
         try:
             finance = kept(observation(c, 'finance', 'finance-log', after_recovery.newer(c)))
         except (Refused, OSError):
-            if what != 'settled-undo':
+            if what != 'settled-undo' and not why:
                 raise
             finance = kept(b'')  # to take the word back only shuts the door, and that works also when its log cannot be read
-        facts, do = about(value, what, name, finance)
+        facts, do = about(value, what, name, finance) if not why else (None, None)
         if facts is None:
             if undo and not shown:
                 raise Refused(advice.NOTHING_TO_TAKE_BACK)
             on = max((p['settled']['at'] for p in value['pages'] if name in (p['payment'], p['page']) and p.get('settled')), default=0)
             if 0 < len(after_recovery.on_the_disk(c.root, value)) < 2:
                 keep_report(c.root, value)  # the disk had taken only one copy
-            said = {'state': 'DONE', 'already': 'already done' + (', on ' + after_recovery.utc(on) if on else '')}  # an answer was lost
+            said = {'state': 'DONE', 'already': 'already done' + (', on ' + after_recovery.utc(on) if on else ''), **({'next': advice.STANDS_UNCOMPARED % why + TO_DO[why]} if why else {})}  # an answer was lost
         else:
             sha, start = digest([what, name, {k: v for k, v in facts.items() if k not in ONLY_TO_READ}]), re.fullmatch(FROM, shown or '')
             if shown == sha:
@@ -218,7 +226,7 @@ def works(c, asked):
                     c.check = None  # a yes names what stands now
                 said = {'state': 'DONE', **({k: v for k, v in some(facts, what, name, 1).items() if k.startswith('stay_held')})}  # what was ordered since the showing he has not seen yet
             else:
-                said = {'state': 'SHOWN', 'shown': some(facts, what, name, int(start[1]) if start else 1), 'sha256': sha, 'next': (advice.IT_HAS_CHANGED if shown and not start else '') + advice.THEN_WITH_DIGEST % (what, name, sha)}
+                said = {'state': 'SHOWN', 'shown': some(facts, what, name, int(start[1]) if start else 1), 'sha256': sha, 'next': (advice.IT_HAS_CHANGED + (advice.IT_STANDS if stands_here(value, what, name) else '') if shown and not start else '') + advice.THEN_WITH_DIGEST % (what, name, sha)}
         if said['state'] == 'DONE':
             late = False
             try:

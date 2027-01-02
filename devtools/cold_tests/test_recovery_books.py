@@ -6,12 +6,16 @@ import json
 import random
 import re
 import sys
+import time
 import unittest
 from types import SimpleNamespace as NS
 from datetime import datetime, timezone
 
 import _runtime_path  # noqa: F401
+import advice
+import after_recovery
 import recovery_books as r
+from under_way import SILENCE
 
 DAY = 86400
 START = 1790960400
@@ -53,14 +57,15 @@ class Company:
     def book(self, key, cents, other='1100', memo=None, entity='zbm', reverses=None, mine='1060'):
         """Moves ``cents`` on Stripe's balance."""
         self.n += 1
-        money = f'{abs(cents) // 100}.{abs(cents) % 100:02d}'
-        sides = [(mine, None), (other, 'client:x' if other == '1100' else None)]
-        lines = [{'account': a, 'subledger': s, 'debit': money if (cents > 0) == (n == 0) else '0.00', 'credit': '0.00' if (cents > 0) == (n == 0) else money} for n, (a, s) in enumerate(sides)]
+        usd = lambda c: f'{abs(c) // 100}.{abs(c) % 100:02d}'
+        sides = [(mine, cents), *(other.items() if isinstance(other, dict) else [(other, -cents)])]
+        money = usd(sum(max(c, 0) for _, c in sides))
+        lines = [{'account': a.split()[0], 'subledger': (a + ' client:x' if a == '1100' else a).partition(' ')[2] or None, 'debit': usd(max(c, 0)), 'credit': usd(min(c, 0))} for a, c in sides]
         e = {'entry_id': f'je-{self.n}', 'entity': entity, 'lines': lines, 'memo_code': memo or key.split('|')[0], 'source': {'kind': 'receipt', 'id': key, 'on': '2026-10-02'},
              'idempotency_key': key, 'reverses_entry_id': reverses, 'approval_ref': None, 'prev_entry_sha256': self.heads.get(entity), 'ledger_event_id': f'le-{self.n}'}
         e['entry_sha256'] = self.heads[entity] = r.digest(e)
         seq = len(self.lines) + 1
-        says = {'entry_id': e['entry_id'], 'entity': entity, 'flow': e['memo_code'], 'total': money, 'content_sha256': r.digest({k: e[k] for k in r.CONTENT}), 'lines': 2,
+        says = {'entry_id': e['entry_id'], 'entity': entity, 'flow': e['memo_code'], 'total': money, 'content_sha256': r.digest({k: e[k] for k in r.CONTENT}), 'lines': len(lines),
                 'source_kind': 'receipt', 'source_id': key, 'rk': f'rk-{self.n}', 'seq': seq}
         self.event(e['ledger_event_id'], 'journal_entry_posted', e['entry_id'], says)
         self.write('journal', [['journal', e]], [{'event_id': e['ledger_event_id'], 'event_type': 'journal_entry_posted', 'rk': f'rk-{self.n}', 'payload_sha256': r.digest(says)}])
@@ -90,7 +95,7 @@ class Company:
     def refund(self, name, cents, book=True):
         rid = f're_{len(self.refunds) + 1}'
         tid = self.txn(-cents, 0, rid, 'refund')
-        self.refunds[rid] = {'id': rid, 'payment_intent': 'pi_' + name, 'balance_transaction': tid, 'failure_balance_transaction': None, 'status': 'succeeded', 'amount': cents, 'created': self.at}
+        self.refunds[rid] = {'id': rid, 'payment_intent': 'pi_' + name, 'charge': 'ch_' + name, 'balance_transaction': tid, 'failure_balance_transaction': None, 'status': 'succeeded', 'amount': cents, 'created': self.at}
         if book:
             self.book('F7r|' + tid, -cents)
         return rid
@@ -98,7 +103,7 @@ class Company:
     def dispute(self, name, cents, status='needs_response', book=True):
         did = 'du_' + name
         tid = self.txn(-cents, 1500, did, 'adjustment')
-        self.disputes[did] = {'id': did, 'payment_intent': 'pi_' + name, 'status': status, 'balance_transactions': [self.txns[tid]], 'created': self.at}
+        self.disputes[did] = {'id': did, 'payment_intent': 'pi_' + name, 'charge': 'ch_' + name, 'status': status, 'balance_transactions': [self.txns[tid]], 'created': self.at}
         if book:
             self.book('F7|' + tid, -cents, '1300')
             self.book('F7f|' + tid, -1500, '5030')
@@ -228,6 +233,11 @@ class ManyPayments(Any):
                 money, fee = x.report()['missing']
                 self.assertEqual([m['do'].startswith(r.LOST_FOR_GOOD) for m in (money, fee)], [final] * 2)
                 if final:
+                    for m in (money, fee):  # the entry that it asks for is the one that ends it
+                        x.book(f'corr|{r.label(m)}', m['cents'], side[7:] if m is money else '5030', memo='correction')
+                    self.assertEqual(x.report()['missing'], [])
+                    for m, e in ((money, x.n - 1), (fee, x.n)):
+                        x.book(f'corr|back-{e}', -m['cents'], side[7:] if m is money else '5030', memo='correction', reverses=f'je-{e}')
                     if took == '2070':  # Finance would take the same reversal a second time: whoever has made it is not told to make it again; if that was turned round too, he is
                         for wants in (False, True):
                             x.book(f'corr|{wants}', 30000 if not wants else -30000, '2070', memo='correction', mine='1300', reverses=loss if not wants else f'je-{x.n}')
@@ -344,7 +354,7 @@ class RunningTotals(Any):
         x.refund('c0', 10000, book=False)
         fin.hears()  # and it goes on with the next one
         self.assertEqual([m['cents'] for m in x.report()['missing']], [-40000])
-        x.book('corr|1', -40000, '4110', memo='correction')
+        x.book('corr|1', -40000, '1100', memo='correction')
         self.assertEqual((x.report()['missing'], x.report()['disagree']), ([], []))
 
     def test_any_history(self):
@@ -367,7 +377,7 @@ class RunningTotals(Any):
                 fin.hears()  # whatever came late, came at last
                 again = x.report()['missing']
                 for m in again:  # what Finance has lost for good, by hand
-                    x.book(f"corr|{m['id']}", m['cents'], '4110', memo='correction')
+                    x.book(f"corr|{m.get('request_id', r.label(m))}", m['cents'], m['other'], memo='correction')
                 self.assertEqual((x.report()['missing'], x.report()['disagree']), ([], []))
 
     def test_a_refund_that_stripe_has_not_paid_yet(self):
@@ -588,7 +598,7 @@ class Disagreements(Any):
         """No event brings it any more. If one comes nevertheless and Finance books it, it is there twice, and that is seen."""
         x = Company(1)
         x.pay('late', book=False)
-        x.book('corr|1', 150000, '5020', memo='correction')
+        x.book('corr|1', 150000, memo='correction')
         x.book('corr|2', -500, '5020', memo='correction')
         got = x.report()
         self.assertEqual((got['missing'], [h['for'] for h in got['by_hand']]), ([], [['txn_2'], ['txn_2']]))
@@ -745,8 +755,8 @@ class ShortLists(Any):
 class ByHandAndTime(Any):
     """R41-NEM-1."""
 
-    def by_hand(self, x, cents, reverses=None):
-        return x.book(f'corr|{x.n}', cents, '5020', memo='correction', reverses=reverses)
+    def by_hand(self, x, cents, reverses=None, other='1010'):
+        return x.book(f'corr|{x.n}', cents, other, memo='correction', reverses=reverses)
 
     def test_an_entry_and_its_reversal_are_nothing(self):
         for late in (0, 1):
@@ -784,7 +794,7 @@ class ByHandAndTime(Any):
 
     def test_an_entry_is_never_for_a_younger_line(self):
         x = Company(1)
-        self.by_hand(x, -1000)
+        self.by_hand(x, -1000, other='5020')
         x.at += 3600
         x.txn(-1000, 0, None, 'stripe_fee')
         got = self.refuses('disagree', x.report).report
@@ -795,11 +805,11 @@ class ByHandAndTime(Any):
         for _ in range(2):
             x.txn(-1000, 0, None, 'stripe_fee')
             x.at += 30 * DAY
-        entry = self.by_hand(x, -1000)
+        entry = self.by_hand(x, -1000, other='5020')
         got = x.report()
-        self.assertEqual(([(m['id'], m['perhaps_booked_by']) for m in got['missing']], [(h['for'], h['could_also_be']) for h in got['by_hand']]), ([('txn_3', [entry])], [(['txn_2'], ['txn_3'])]))
-        self.by_hand(x, -1000)
-        self.assertEqual((x.report()['missing'], [('could_also_be' in h) for h in x.report()['by_hand']]), ([], [False, False]))
+        self.assertEqual(([(m['id'], m.get('perhaps_booked_by'), m['cents']) for m in got['missing']], got['by_hand']), ([('txn_2', [entry], -1000), ('txn_3', [entry], -1000), (entry, None, 1000)], []))  # nobody guesses for which
+        self.by_hand(x, -1000, other='5020')
+        self.assertEqual((x.report()['missing'], [h['for'] for h in x.report()['by_hand']]), ([], [['txn_2'], ['txn_3']]))
 
     def test_one_that_is_on_its_way_was_booked_by_hand(self):
         x = Company(1)
@@ -827,11 +837,447 @@ class ByHandAndTime(Any):
         self.assertEqual((len(got['missing']), len(got['disagree'])), (2, 1))
 
 
+class TheEntryOfThisLine(Any):
+    """R46-REV-2: an entry by hand is for the line whose accounts, client and sum it has; its name (request_id) says which one of several. Before, it was for the oldest line of its sum, whoever the client was."""
+    A, B = 'fin-inv-' + 'A' * 26, 'fin-inv-' + 'B' * 26
+
+    def two(self, clients=('a', 'b'), fee=500):
+        """Payments of the same price that no event brings any more: txn_1 of the first client, txn_2 of the second."""
+        x = Company()
+        for name, client in zip((self.A, self.B), clients):
+            x.put('invoices', name, client_id=client, status='issued')
+        for n, name in zip('ab', (self.A, self.B)):
+            x.pay(n, 120000, fee, book=False)
+            x.sessions['cs_' + n] = {'id': 'cs_' + n, 'client_reference_id': name, 'status': 'complete', 'payment_intent': 'pi_' + n, 'amount_total': 120000, 'created': x.at, 'expires_at': x.at}
+            x.at += 60
+        x.at += 40 * DAY
+        return x
+
+    def missing(self, x, **names):
+        """-> {the name that a line asks for: the line}; and the sums are right, in whatever state."""
+        got = x.report(r.SHOW)
+        self.assertEqual(got['stripe_balance_cents'] - got['booked_balance_cents'], got['explained']['missing_cents'] + got['explained']['disagree_cents'])
+        self.assertNotIn(advice.ITS_NAME, json.dumps(got))
+        self.assertEqual([d['booked_cents'] for d in got['disagree']], names.get('disagree', []))
+        for m in got['missing']:
+            if 'not clear' not in m['type']:
+                self.assertEqual((m['by'] == 'hand', f'with request_id {m.get("request_id")} and the same in its notes' in m['do']), (m['by'] == 'hand', m['by'] == 'hand'))
+        return {m.get('request_id', r.label(m)): m for m in got['missing']}
+
+    def hand(self, x, name, cents=120000, other='1100 client:b', **more):
+        return x.book('corr|' + name, cents, other, memo='correction', **more)
+
+    def unclear(self, x, entry, lines, *says):
+        """The entry has a line of its own that takes it out again; the lines it may be for stay, and say: look at it first."""
+        got = self.missing(x)
+        self.assertEqual((got[entry]['type'], got[entry]['by']), ('by hand, and not clear', 'hand'))
+        for word in (entry, f'by a correction that reverses {entry}, then', *says):
+            self.assertIn(word, got[entry]['do'])
+        self.assertEqual({n for n, m in got.items() if m.get('perhaps_booked_by')}, set(lines))
+        for n in lines:
+            self.assertEqual((got[n]['perhaps_booked_by'], got[n]['do'].startswith(f'first look at the entry {entry}, ')), ([entry], True))
+        return got
+
+    def test_the_younger_client_first(self):
+        """Named, or without a name as before: B's entry is for B's line, and then A's for A's. Also the other way round."""
+        for first, second in (('b', 'a'), ('a', 'b')):
+            for named in (True, False):
+                with self.subTest(first=first, named=named):
+                    x = self.two()
+                    line = {'a': 'txn_1', 'b': 'txn_2'}
+                    self.assertEqual(set(self.missing(x)), {'txn_1', 'txn_1-fee', 'txn_2', 'txn_2-fee'})
+                    self.hand(x, line[first] if named else 'mine-1', other='1100 client:' + first)
+                    self.assertEqual(set(self.missing(x)), {line[second], 'txn_1-fee', 'txn_2-fee'})
+                    self.assertIn('credit 1100 client:%s 1200.00' % second, self.missing(x)[line[second]]['do'])
+                    self.hand(x, line[second] if named else 'mine-2', other='1100 client:' + second)
+                    self.assertEqual(set(self.missing(x)), {'txn_1-fee', 'txn_2-fee'})
+
+    def test_the_fee_of_the_younger_first(self):
+        x = self.two()
+        self.hand(x, 'txn_2-fee', -500, '5020')
+        self.assertEqual(set(self.missing(x)), {'txn_1', 'txn_1-fee', 'txn_2'})
+        self.hand(x, 'txn_1-fee', -500, '5020')
+        self.assertEqual(set(self.missing(x)), {'txn_1', 'txn_2'})
+
+    def test_a_fee_without_a_name_fits_two(self):
+        x = self.two()
+        entry = self.hand(x, 'mine-1', -500, '5020')
+        got = self.unclear(x, entry, ['txn_1-fee', 'txn_2-fee'], 'carries no name', 'txn_1: credit 1060 5.00 and debit 5020 5.00; txn_2: ')
+        self.assertEqual(set(got), {entry, 'txn_1', 'txn_1-fee', 'txn_2', 'txn_2-fee'})
+        self.hand(x, 'mine-2', -500, '5020')  # one for each: nothing is to be guessed
+        self.assertEqual(set(self.missing(x)), {'txn_1', 'txn_2'})
+
+    def test_two_payments_of_one_client(self):
+        x = self.two(('b', 'b'), 0)
+        entry = self.hand(x, 'mine-1')
+        self.unclear(x, entry, ['txn_1', 'txn_2'])
+        self.hand(x, 'mine-2', -120000, reverses=entry)
+        self.hand(x, 'txn_2')
+        self.assertEqual(set(self.missing(x)), {'txn_1'})
+
+    def test_an_entry_to_the_wrong_client(self):
+        """It carries A's name and credits B: it is neither for A's line nor for B's. Taken back, the next free name is asked for, as often as it is needed."""
+        x = self.two(fee=0)
+        for again in ('', '-2', '-3'):
+            entry = self.hand(x, 'txn_1' + again)
+            got = self.unclear(x, entry, [f'txn_1-{len(again) and int(again[1]) + 1 or 2}'], 'debit 1060 1200.00, credit 1100 client:b 1200.00, but the line whose name it carries is txn_1: debit 1060 1200.00 and credit 1100 client:a 1200.00')
+            self.assertIn('txn_2', got)
+            self.hand(x, 'back-' + entry, -120000, reverses=entry)
+        self.assertEqual(set(self.missing(x)), {'txn_1-4', 'txn_2'})
+        self.hand(x, 'txn_1-4', other='1100 client:a')
+        self.assertEqual(set(self.missing(x)), {'txn_2'})
+
+    def test_a_name_with_other_facts_closes_nothing(self):
+        for cents, other, says in ((12000, '1100 client:a', 'debit 1060 120.00, credit 1100 client:a 120.00'), (120000, '4110', 'credit 4110 1200.00'), (-120000, '1100 client:a', 'credit 1060 1200.00'), (120000, '1100 client:x', 'client:x')):
+            with self.subTest(other=other, cents=cents):
+                x = self.two(fee=0)
+                self.assertEqual(set(self.unclear(x, self.hand(x, 'txn_1', cents, other), ['txn_1-2'], says, 'txn_1: debit 1060 1200.00 and credit 1100 client:a 1200.00')), {'txn_1-2', 'txn_2', f'je-{x.n}'})
+        x = self.two(fee=0)  # not on 1060 at all
+        entry = self.hand(x, 'txn_1', 120000, '1100 client:a', mine='1010')
+        self.unclear(x, entry, ['txn_1-2'], 'debit 1010 1200.00')
+        self.hand(x, 'txn_1-2', other='1100 client:a')
+        self.assertEqual(set(self.missing(x)), {'txn_2'})
+
+    def test_without_a_name_to_a_client_who_has_no_such_line(self):
+        x = self.two(fee=0)
+        self.unclear(x, self.hand(x, 'mine-1', other='1100 client:c'), ['txn_1', 'txn_2'], 'only another line is missing')
+        x = self.two(fee=0)
+        self.hand(x, 'mine-1', 70000)  # of no line's sum: as before, it is for nothing at Stripe
+        self.assertEqual(set(self.missing(x, disagree=[70000])), {'txn_1', 'txn_2'})
+
+    def test_both_booked_twice(self):
+        """The second entry of a name goes to nobody else."""
+        x = self.two(('b', 'b'), 0)
+        self.hand(x, 'txn_1')
+        self.hand(x, 'txn_1-2')
+        self.assertEqual(set(self.missing(x)), {'txn_2', f'je-{x.n}'})
+
+    def test_a_name_with_a_typing_error(self):
+        """No line is called so: by its facts."""
+        x = self.two(fee=0)
+        self.hand(x, 'txn_22')
+        self.assertEqual(set(self.missing(x)), {'txn_1'})
+
+    def test_a_name_is_read_strictly(self):
+        x = self.two(('b', 'b'), 500)
+        for n in range(3, 24):
+            x.txn(-1, 0, None, 'stripe_fee')
+        line = {'id': 'txn_2', 'fee': False}
+        self.assertEqual([r.next_name(line, used) for used in (set(), {'txn_2'}, {'txn_2', 'txn_2-2', 'txn_2-4'}, {'txn_22', 'txn_2-fee', 'txn_2-02'}, {'txn_2-2'})], ['txn_2', 'txn_2-2', 'txn_2-3', 'txn_2', 'txn_2'])
+        for name, line in (('txn_2', 'txn_2'), ('txn_2-2', 'txn_2'), ('txn_2-10', 'txn_2'), ('txn_2-fee-3', 'txn_2-fee'), ('txn_22-2', 'txn_22'), ('txn_2-1', 'txn_2-1'), ('txn_2-02', 'txn_2-02'), ('txn_2-x', 'txn_2-x'), ('txn_2-2-2', 'txn_2-2'), ('', '')):
+            self.assertEqual(r.bare_name(name), line)
+        self.hand(x, 'txn_22', -1, '5020')
+        got = self.missing(x)
+        self.assertEqual(({'txn_2', 'txn_2-fee', 'txn_1'} <= set(got), 'txn_22' in got), (True, False))
+
+    def test_the_name_of_a_line_that_is_not_missing(self):
+        """Finance has booked it. Such an entry goes to no other line, with the fee as with the payment."""
+        for name, cents, other in (('txn_1', 120000, '1100 client:b'), ('txn_1-fee', -500, '5020')):
+            x = self.two(('b', 'b'))
+            x.book('F13|pi_a', 120000)
+            x.book('F13f|pi_a', -500, '5020')
+            entry = self.hand(x, name, cents, other)
+            got = self.missing(x)
+            self.assertEqual((set(got), got[entry]['do'].startswith(f'the entry {entry} (request_id {name}) is')), ({'txn_2', 'txn_2-fee', entry}, True))
+
+    def test_what_no_hand_has_to_book_is_no_part_of_one_entry(self):
+        """Two refunds whose events can still come, and the sum of both; and two entries with a name of their line, and the sum of it."""
+        x = self.two(('b', 'b'), 0)
+        for n in 'ab':
+            x.book(f'F13|pi_{n}', 120000)
+            x.refund(n, 100 if n == 'a' else 200, book=False)
+        self.hand(x, 'mine-1', -300)
+        self.assertEqual(set(self.missing(x, disagree=[-300])), {'txn_3', 'txn_4'})
+        x = self.two(fee=0)
+        for name, cents in (('txn_2', 100000), ('txn_2-2', 20000)):
+            self.hand(x, name, cents)
+        self.assertEqual(len(self.missing(x)), 4)
+
+    def test_a_payment_and_its_fee_in_one_entry(self):
+        x = self.two()
+        both = {'1100 client:b': -120000, '5020': 500}
+        self.hand(x, 'mine-1', 119500, both)
+        self.assertEqual(set(self.missing(x)), {'txn_1', 'txn_1-fee'})
+        x = self.two(('b', 'b'))
+        entry = self.hand(x, 'mine-1', 119500, both)
+        self.assertIn('more than one would fit', self.missing(x)[entry]['do'])
+        self.hand(x, 'mine-2', 119500, both)  # each by itself fits two
+        self.assertEqual(len(self.missing(x)), 6)
+        x = self.two(fee=0)  # the sum is right, and a part went elsewhere
+        entry = self.hand(x, 'txn_2', 120000, {'1100 client:b': -115000, '4110': -5000})
+        self.unclear(x, entry, ['txn_2-2'], 'credit 1100 client:b 1150.00, credit 4110 50.00')
+
+    def test_one_entry_for_some_of_many(self):
+        x = Company(1)
+        for cents in (-100, -200, -300, -700):
+            x.txn(cents, 0, None, 'stripe_fee')
+        entry = self.hand(x, 'mine-1', -900, '5020')
+        self.assertEqual(set(self.missing(x)), {'txn_2', 'txn_4'})
+        self.hand(x, 'mine-2', 900, '5020', reverses=entry)
+        entry = self.hand(x, 'mine-3', -1000, '5020')  # 300 and 700, or 100, 200 and 700
+        self.unclear(x, entry, ['txn_4', 'txn_5'])
+
+    def test_two_entries_that_are_not_each_other(self):
+        """The same sum there and back, but of two clients: that is nothing at Stripe and something in the books. And one that takes the other back without saying so."""
+        x = self.two(fee=0)
+        self.hand(x, 'mine-1', 70000, '1100 client:a')
+        self.hand(x, 'mine-2', -70000, '1100 client:b')
+        self.missing(x, disagree=[70000, -70000])
+        x = self.two(fee=0)
+        self.hand(x, 'txn_1', other='1100 client:a')
+        self.hand(x, 'mine-2', -120000, '1100 client:b')
+        self.assertEqual(set(self.missing(x, disagree=[-120000])), {'txn_2'})
+        x = self.two(fee=0)
+        self.hand(x, 'txn_1', other='1100 client:a')
+        self.hand(x, 'mine-2', -120000, '1100 client:a')
+        self.assertEqual(set(self.missing(x)), {'txn_1-2', 'txn_2'})
+
+    def test_two_entries_and_three_lines(self):
+        """The first one is older than two of them, so it is sure; the second is not."""
+        x = Company(1)
+        for n in (1, 2):
+            for _ in range(n):
+                x.txn(-500, 0, None, 'stripe_fee')
+            x.at += 3600
+            entry = self.hand(x, f'mine-{n}', -500, '5020')
+            x.at += 3600
+        self.assertEqual(set(self.missing(x)), {'txn_3', 'txn_4', entry})
+
+    def test_a_client_whom_the_books_do_not_know(self):
+        x = Company(1)
+        x.pay('late', 120000, 0, book=False)
+        x.at += 40 * DAY
+        self.assertIn(advice.WHOSE, self.missing(x)['txn_2']['do'])
+        entry = self.hand(x, 'txn_2', 120000, '5020')
+        self.unclear(x, entry, ['txn_2-2'])
+        self.hand(x, 'txn_2-2')
+        self.assertEqual(set(self.missing(x, disagree=[120000])), set())  # booked right before the wrong one was taken back: now that one is for nothing
+
+    def test_what_is_on_its_way_says_wait_all_the_same(self):
+        x = Company(2)
+        for n in (1, 2):
+            x.payout(700, book=False, status='in_transit', name=f'po_{n}')
+        entry = self.hand(x, 'mine-1', -700, '1010')
+        self.assertEqual(set(self.missing_(x)), {entry})
+        self.assertEqual({w['do'] for w in x.report()['on_its_way']}, {advice.BOOK_NOTHING})
+        x = Company(1)
+        x.payout(700, book=False, status='in_transit')
+        x.txns['txn_2'].update(fee=7, net=-707)
+        self.hand(x, 'txn_2-fee', -7, '5020')
+        self.assertEqual([(w['fee'], w['differs']) for w in x.report()['on_its_way']], [(False, -700), (True, 0)])
+        self.hand(x, 'mine-3', 7, '5020')  # taken back without saying so
+        self.assertEqual([d['booked_cents'] for d in x.report(r.SHOW)['disagree']], [7])
+
+    def missing_(self, x):
+        return {m['id']: m for m in x.report()['missing']}
+
+    def test_the_entry_that_stands_is_the_one_to_take_back(self):
+        """Taken back, and that taken back again: the last one is what Finance can turn round now."""
+        x = self.two(fee=0)
+        first = self.hand(x, 'txn_1')
+        back = self.hand(x, 'mine-1', -120000, reverses=first)
+        last = self.hand(x, 'mine-2', reverses=back)
+        self.assertIn(f'by a correction that reverses {last}, then', self.missing(x)[last]['do'])
+
+    def test_what_came_and_went_names_nothing_that_nobody_can_read(self):
+        x = self.two(fee=0)
+        x.charges['ch_a'].update(status='failed', failure_balance_transaction=x.txn(-120000, 0, 'ch_a', 'payment_failure_refund'))
+        self.assertEqual(set(self.missing(x)), {'txn_2'})
+        self.assertEqual(len(x.report()['came_and_went']), 2)
+
+    def test_all_that_is_older_has_a_name_too(self):
+        x = self.two()
+        x.at -= 90 * DAY
+        x.txn(700, 0, None, 'other')
+        x.at += 90 * DAY
+        (name, m), = [(n, m) for n, m in self.missing(x).items() if m['type'] == r.OLD_ONES]
+        self.assertEqual(name, m['id'])
+        entry = self.hand(x, name, 120000)  # with this name and the facts of another line
+        self.assertEqual(self.missing(x)[entry]['type'], 'by hand, and not clear')
+        self.assertIn('txn_2', self.missing(x))
+        self.hand(x, name + '-2', 700, {'3000': -500, '5020': -200})
+        self.assertNotIn(r.OLD_ONES, [m['type'] for m in self.missing(x).values()])
+
+
+class WhoseRefundIsIt(Any):
+    """Item 7 of round 19a (checker 22 on 5fe1b882): Stripe may leave payment_intent empty in a refund or a dispute."""
+    ONE = 'fin-inv-' + 'A' * 26
+
+    def one(self, kind, heard=True, under_way=False):
+        """Paid by our page, and then a refund or a dispute. -> (the business, its row at Stripe)"""
+        x = Company(1)
+        x.put('invoices', self.ONE, client_id='a', status='paid')
+        x.put('receipts', 'rct_a', invoice_id=self.ONE, status='matched', stripe={'payment_intent': 'pi_a'})
+        x.put('stripe_sessions', 'cs_a', invoice_id=self.ONE, status='complete', payment_intent='pi_a')
+        x.pay('a', 150000, 500, book=False)
+        x.book('F13|pi_a', 150000)
+        x.book('F13f|pi_a', -500, '5020')
+        x.sessions['cs_a'] = {'id': 'cs_a', 'client_reference_id': self.ONE, 'status': 'complete', 'payment_intent': 'pi_a', 'amount_total': 150000, 'created': x.at, 'expires_at': x.at}
+        x.at += 7200
+        if kind == 'refunds':
+            name = x.refund('a', 150000, book=heard)
+            x.charges['ch_a']['amount_refunded'] = 150000
+            if under_way:
+                x.txns.popitem()
+                x.refunds[name].update(balance_transaction=None, status='pending')
+        else:
+            name = 'du_a'
+            x.dispute('a', 150000, book=heard)
+            x.charges['ch_a']['disputed'] = True
+        return x, getattr(x, kind)[name]
+
+    def claims(self, x, kind, row):
+        """Only the charge says that it is its own."""
+        real = x.answer
+        x.answer = lambda path, q: {'object': 'list', 'data': [row] if q['charge'] == 'ch_a' else [], 'has_more': False} if path == '/v1/' + kind and 'charge' in q else real(path, q)
+
+    def test_it_is_found_through_its_charge(self):
+        """The report is the very same as with its name, whether Finance has heard of it or not: what is missing, and who is held."""
+        for kind in ('refunds', 'disputes'):
+            for heard in (True, False):
+                for without in (('payment_intent',), ('payment_intent', 'charge')):
+                    with self.subTest(kind=kind, heard=heard, without=without):
+                        x, row = self.one(kind, heard)
+                        whole = x.report()
+                        if not heard:
+                            self.assertTrue(self.ONE in r.door(whole)['names'] or self.ONE in whole['unheard'])
+                        row.update(dict.fromkeys(without))
+                        if len(without) == 2:
+                            self.claims(x, kind, row)
+                        got = x.report()
+                        self.assertEqual({k: v for k, v in got.items() if k != 'log_end'}, {k: v for k, v in whole.items() if k != 'log_end'})
+                        self.assertEqual(row['payment_intent'], None)  # what Stripe said is not written over
+
+    def test_one_that_came_back_is_found_too(self):
+        """Checker 22 on 41f66c58: its money is with us again, so its charge says that nothing was given back. It is asked all the same."""
+        x, row = self.one('refunds')
+        row.update(status='failed', failure_balance_transaction=x.txn(150000, 0, row['id'], 'refund_failure'))
+        x.charges['ch_a']['amount_refunded'] = 0
+        whole = x.report()
+        row.update(payment_intent=None, charge=None)
+        self.claims(x, 'refunds', row)
+        self.assertEqual({k: v for k, v in x.report().items() if k != 'log_end'}, {k: v for k, v in whole.items() if k != 'log_end'})
+
+    def test_how_often_stripe_is_asked(self):
+        """The largest store that may be allowed (8 MiB, capacity_policy.parse) holds about 500 paid invoices: 91 KB, and 16 KB for each (INTERFACE, item 97). Nobody claims a refund and a dispute, and the lists are read three times:
+        if each answer takes a whole second, it still ends while the command waits (4 * SILENCE, recovery_operator.ask). And it stops at the owner, the newest first."""
+        paid = (8192 - 91) // 16
+        x = Company(1)
+        for n in range(paid):
+            x.pay(f'n{n}', 20000, 0, book=False)
+            x.at += 60
+        x.charges['ch_declined'] = {**x.charges['ch_n0'], 'id': 'ch_declined', 'payment_intent': 'pi_declined', 'status': 'failed', 'balance_transaction': None}  # no money, so nothing to give back
+        x.refund('n9', 100, book=False)
+        x.dispute('n9', 100, book=False)
+        rows = [*x.refunds.values(), *x.disputes.values()]
+        for row in rows:
+            row.update(payment_intent=None, charge=None)
+        asked, real = [], x.call
+        x.call = lambda method, path, query=None: asked.append((path, dict(query or ()).get('charge'))) or real(method, path, query)
+        answer = x.answer
+        x.answer = lambda path, q: {**answer(path, q), 'pending': [{'amount': 1, 'currency': 'usd'}]} if path == '/v1/balance' and asked.count((path, None)) in (2, 3) else answer(path, q)  # the first two readings do not add up
+        self.refuses('names neither', x.report)
+        of_charges = [a for a in asked if a[1]]
+        self.assertEqual((len(of_charges), len(set(of_charges))), (2 * (paid + 1), 2 * (paid + 1)))  # each once for each kind, in all three readings together
+        self.assertEqual(asked.count(('/v1/balance_transactions', None)), 3 * -(-len(x.txns) // r.ROWS))
+        self.assertLess(len(asked), 4 * SILENCE)
+        del asked[:]
+        x.answer = lambda path, q: {'object': 'list', 'data': [row for row in rows if path.endswith(row['id'][:2] == 're' and 'refunds' or 'disputes')] if q['charge'] == f'ch_n{paid - 3}' else [], 'has_more': False} if 'charge' in q else answer(path, q)
+        x.stripe()
+        self.assertEqual(len([a for a in asked if a[1]]), 2 * 3)
+
+    def test_what_the_first_reading_found_is_known_in_the_second(self):
+        """And what comes in between is asked for too. The charge is a bank debit that bounced: it had money."""
+        for another in (False, True):
+            x, row = self.one('refunds')
+            x.charges['ch_a'].update(status='failed', failure_balance_transaction=x.txn(-150000, 0, 'ch_a', 'payment_failure_refund'))
+            row.update(payment_intent=None, charge=None)
+            real, readings, mine = x.answer, [], [row]
+
+            def answer(path, q):
+                if path == '/v1/refunds' and 'charge' in q:
+                    return {'object': 'list', 'data': mine if q['charge'] == 'ch_a' else [], 'has_more': False}
+                if path == '/v1/balance_transactions':
+                    readings.append(1)
+                    if len(readings) == 2 and another:
+                        x.refunds['re_2'] = {**row, 'id': 're_2', 'balance_transaction': None, 'status': 'pending'}
+                        mine.append(x.refunds['re_2'])
+                said = real(path, q)
+                return {**said, 'pending': [{'amount': 1, 'currency': 'usd'}]} if path == '/v1/balance' and len(readings) == 1 else said
+            x.answer = answer
+            self.assertEqual([(f['id'], f['payment_intent']) for f in x.stripe().refunds.values()], [(row['id'], 'pi_a'), ('re_2', 'pi_a')][:1 + another])
+            self.assertEqual(len(readings), 2)
+
+    def test_one_of_two_refunds_is_without_names(self):
+        x, row = self.one('refunds')
+        x.refunds['re_2'] = {**row, 'id': 're_2', 'balance_transaction': None, 'status': 'canceled'}
+        whole = x.report()
+        row.update(payment_intent=None, charge=None)
+        real, both = x.answer, [x.refunds['re_2'], row]
+        x.answer = lambda path, q: {'object': 'list', 'data': both if q['charge'] == 'ch_a' else [], 'has_more': False} if path == '/v1/refunds' and 'charge' in q else real(path, q)
+        self.assertEqual(x.report()['missing'], whole['missing'])
+
+    def test_one_that_was_made_while_the_lists_were_read(self):
+        """No list shows it, only its charge; and it names nobody."""
+        for without in (('payment_intent',), ('payment_intent', 'charge')):
+            x, row = self.one('refunds', False, under_way=True)
+            row.update(dict.fromkeys(without), created=int(time.time()))
+            x.hidden = {row['id']}
+            self.claims(x, 'refunds', row)
+            self.assertEqual([(w['id'], w['whose'], w['payment']) for w in x.report()['on_its_way']], [(row['id'], 'pi_a', 'pi_a')])
+
+    def test_its_charge_is_not_listed(self):
+        """It names a charge that the list left out: then the list is short, as ever."""
+        x, row = self.one('refunds')
+        row['payment_intent'] = None
+        x.hidden = {'ch_a'}
+        self.refuses('is short', x.report)
+
+    def test_neither_name_and_nobody_knows_it(self):
+        """In plain words, and never as whole."""
+        for kind, under_way in (('refunds', False), ('refunds', True), ('disputes', False)):
+            x, row = self.one(kind, under_way=under_way)
+            row.update(payment_intent=None, charge=None)
+            x.charges['ch_a'].pop('amount_refunded', None)  # nothing says whose it is
+            exc = self.refuses('^a refund or a dispute of Stripe names neither its payment nor a charge that Stripe knows', x.report)
+            self.assertEqual((exc.names, after_recovery.reason(exc)), ([row['id']], advice.NEWS))
+            row['charge'] = 'ch_nobody'  # Stripe says 404 to it
+            self.refuses('names neither', x.report)
+        x, row = self.one('refunds')  # it came back, but its money has moved
+        row.update(payment_intent=None, charge=None, status='failed', failure_balance_transaction=x.txn(150000, 0, row['id'], 'refund_failure'))
+        x.charges['ch_a'].pop('amount_refunded')
+        self.refuses('names neither', x.report)
+
+    def test_an_old_one_that_nobody_can_name_stops_nothing(self):
+        x = Company(1)
+        for kind in ('refunds', 'disputes'):
+            x.at -= 90 * DAY
+            x.pay('old' + kind, 20000, 0, book=False)
+            if kind == 'refunds':
+                row = x.refunds[x.refund('old' + kind, 20000, book=False)]
+            else:
+                x.dispute('old' + kind, 20000, 'lost', book=False)
+                row = x.disputes['du_old' + kind]
+            row.update(payment_intent=None, charge=None)
+            x.at += 90 * DAY
+        got = x.report()
+        self.assertEqual(([(m['type'], m['cents']) for m in got['missing']], got['disagree'], got['older_than_finance']['lines']), ([(r.OLD_ONES, -1500)], [], 5))
+
+    def test_one_that_never_moved_money_stops_nothing(self):
+        x = Company(1)
+        x.refunds['re_x'] = {'id': 're_x', 'payment_intent': None, 'charge': None, 'balance_transaction': None, 'failure_balance_transaction': None, 'status': 'canceled', 'amount': 5, 'created': x.at}
+        x.disputes['du_x'] = {'id': 'du_x', 'payment_intent': None, 'charge': None, 'status': 'warning_closed', 'balance_transactions': [], 'created': x.at}
+        x.put('stripe_disputes', 'du_x', status='warning_closed', finalized=True)
+        self.assertEqual((x.report()['missing'], x.report()['disagree']), ([], []))
+        x.refunds['re_x']['status'] = 'pending'
+        self.refuses('names neither', x.report)
+
+
 class EveryCondition(Any):
     """R41-CF-4: what the mutants of devtools' sweep over the comparison asked for."""
 
-    def hand(self, x, cents):
-        return x.book(f'corr|{x.n}', cents, '5020', memo='correction')
+    def hand(self, x, cents, other='5020'):
+        return x.book(f'corr|{x.n}', cents, other, memo='correction')
 
     def test_which_rows_the_books_lack(self):
         for rows, total, lacking in (([10, -5, -3, -2], 5, [2, 3]), ([-5, -3, 3], 0, [0, 1, 2]), ([10, -3, -4, -3], 4, [2, 3][:0] or [2]), ([-5], -5, []), ([-5], -4, None)):
@@ -844,8 +1290,8 @@ class EveryCondition(Any):
         x.payout(1000, book=False)
         x.at += DAY
         x.txn(-1000, 0, None, 'stripe_fee')
-        for n, left in enumerate((['txn_2', 'txn_3'], ['txn_2'])):
-            self.hand(x, -1000)
+        for n, (left, to) in enumerate(((['txn_2', 'txn_3'], '5020'), (['txn_2'], '1010'))):
+            self.hand(x, -1000, to) if not n else x.book('corr|txn_3', -1000, to, memo='correction')
             got = x.report()
             self.assertEqual([i for i in ('txn_2', 'txn_3', 'txn_4') if i in {m['id'] for m in (*got['missing'], *got['on_its_way'])}], left)
         self.assertEqual([w['differs'] for w in got['on_its_way']], [-1000])  # the one on its way comes last
@@ -863,7 +1309,7 @@ class EveryCondition(Any):
         x = Company(1)
         x.dispute('c0', 30000, book=False)
         x.at += 30 * DAY
-        entry = self.hand(x, -31500)
+        entry = self.hand(x, -31500, {'1300': 30000, '5030': 1500})
         got = x.report()
         self.assertEqual(([(m['type'], m['id']) for m in got['missing']], got['disagree'], [w['differs'] for w in got['on_its_way']]), ([('by hand, and on its way', entry)], [], [0, 0]))
 
@@ -875,7 +1321,7 @@ class EveryCondition(Any):
         x.at += DAY
         x.txn(-1000, 0, None, 'stripe_fee')
         got = x.report()
-        self.assertEqual(([(m['id'], m.get('perhaps_booked_by')) for m in got['missing']], got['by_hand'][0]['could_also_be']), ([('txn_3', [entry]), ('txn_4', None), ('txn_5', None)], ['txn_3']))
+        self.assertEqual([(m['id'], m.get('perhaps_booked_by')) for m in got['missing']], [('txn_2', [entry]), ('txn_3', [entry]), ('txn_4', None), (entry, None), ('txn_5', None)])
 
     def test_loose_refunds(self):
         def loose(x, n, cents, status, **more):
@@ -1132,6 +1578,13 @@ class EveryCondition(Any):
             x.txn(700, 0, 'po_1', 'payout_failure')
             got = x.report(r.SHOW)
             self.assertEqual((got['missing'], [(d['why'], d['booked_cents']) for d in got['disagree']]), ([], [('NOT_AT_STRIPE', -cents)]))
+        x = Company(1)  # the sum of the payout, and no payout: a refund that nobody knows at Stripe
+        x.payout(700, book=False, status='canceled')
+        x.book('corr|1', -700, '1100', memo='correction')
+        x.at += 700
+        x.txn(700, 0, 'po_1', 'payout_failure')
+        got = x.report(r.SHOW)
+        self.assertEqual((got['missing'], [d['booked_cents'] for d in got['disagree']]), ([], [-700]))
         x = Company(1)  # nobody has booked anything: nothing is left of it, and nothing is missing
         x.payout(700, book=False, status='canceled')
         x.txn(700, 0, 'po_1', 'payout_failure')
@@ -1254,7 +1707,7 @@ class EveryCondition(Any):
                 x.book('F13u|pi_p', 150000)
                 x.book('F13f|pi_p', -500, '5020')
             if by_hand:
-                x.book('corr|1', 150000, '1100')
+                x.book('corr|1', 150000, '1100 client:acme')
                 x.book('corr|2', -500, '5020')
             x.at += age
             if listed:

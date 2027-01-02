@@ -154,7 +154,7 @@
     },
     {
       "path": "svc_media.py",
-      "sha256": "bfac99cce130499fc22410b630059e8e33a83bb94a2e567b6b8dc132a458e0ab"
+      "sha256": "69a924fe82894e71867c45e3be48f1857ac02c68ae6ade1893ef52a1712cfa51"
     },
     {
       "path": "receipt_compatibility.py",

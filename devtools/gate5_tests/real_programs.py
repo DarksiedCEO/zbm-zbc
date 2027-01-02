@@ -748,11 +748,13 @@ class Sitting:
         self.seen[step, "the observer tells"] = event in r.said("observer")
         self.seen[step, "the due comes"] = [r.ended("backup-trigger", 5), json.loads(self.control_file("coordinator", "run.json").read_text()).get("schedule")]
         self.seen[step, "reopened"] = self.reopen()
-        asked, end = 0, time.monotonic() + 180  # it takes a few seconds; without an end a service that does not answer costs five seconds each time, two hours in all
+        asked, answered, end = 0, 0, time.monotonic() + 180  # it takes a few seconds; without an end a service that does not answer costs five seconds each time, two hours in all
         while asked < 1500 and time.monotonic() < end:
-            asked += r.get("seo", "/health?" + "x" * 400)[0] is not None
-        if asked < 1500:
-            self.differs(step, "seo does not answer: only %d of 1500 answers in 180 s" % asked)
+            asked += 1  # never more than 1500: a question that was not answered is not made good by another one
+            answered += r.get("seo", "/health?" + "x" * 400)[0] == 200  # an SEO that is shut prints nothing
+        if answered < 1500:
+            self.differs(step, "seo was not open all the time: %d open answers to %d questions, of 1500, in at most 180 s" % (answered, asked))
+        self.seen[step, "it was open all the time, and one log is turned over"] = [answered, max((f.stat().st_size for f in (r.volume("seo") / "control").glob("child-*.old.log")), default=0) > 65536]
         self.seen[step, "seo has printed more than the old limit, and its logs are bounded"] = [f.stat().st_size <= 131072 for f in sorted((r.volume("seo") / "control").glob("child-*.log"))].count(False)
         r.variables["backup-trigger"]["BACKUP_LAUNCH_ENABLED"] = "1"
         self.backup("a backup after it")

@@ -40,6 +40,7 @@ from intelligences import i01_journal as J
 from intelligences import i02_receivables as I2
 from intelligences import i06_tax as I6
 from ledger import derived_id
+from ports import StripePayment, StripeSession
 from service import Gather, InvalidReasons, Op, PostingRefused, Refused, rid, sha
 
 MEDIA_LABELS = {"broadcast_tv": "Broadcast TV", "cable_tv": "Cable TV", "streaming_tv": "Streaming TV",
@@ -273,40 +274,100 @@ class MediaMixin:
 
     def cancel_media_buy(self, request_id: str, buy_id: str) -> dict:
         """Andre cancels a buy the client has NOT paid: the invoice is voided (an issued one is reversed, F12c).
-        A paid buy is refused: refunding a media prepayment is not built."""
+        A paid buy is refused: refunding a media prepayment is not built. Refused too while the client can still pay
+        on a Stripe page of this invoice, or a payment made there is under way or here: it would be charged for
+        nothing, and the same work once more. Stripe itself is asked about each page that Finance has not noted as
+        ended, in the same turn in which pages are made, so none is made meanwhile."""
+        with self._stripe_turn("media buy cancel"):
+            with self.lock:
+                _, _, ent = self._idem("andre", request_id, f"media-buys/{buy_id}/cancel", None)
+                if ent:
+                    return ent["response"]
+                self.require_rules()
+                pages = self._pages_to_ask(self._buy_to_cancel(buy_id))
+            g = Gather(self, f"mbx-pages|{request_id}|{iso(self._now())}", "andre", buy_id)
+            ended = {s["session_id"]: self._page_has_ended(g, s) for s in pages}
+            with self.lock:
+                key, h, _ = self._idem("andre", request_id, f"media-buys/{buy_id}/cancel", None)
+                buy = self._buy_to_cancel(buy_id)
+                if self._pages_to_ask(buy) != pages:
+                    raise Conflict("a payment page of this buy changed meanwhile; nothing was cancelled, cancel again")
+                inv = self.db["invoices"][buy["invoice_id"]]
+                op = Op(self, f"mbx|{request_id}", "andre", buy_id, g)
+                for sid, how in ended.items():
+                    op.put("stripe_sessions", sid, {**self.db["stripe_sessions"][sid], **how})
+                entry_id = None
+                if inv["status"] == "issued":
+                    amt = M.D(inv["total"])
+                    try:
+                        e = self._post(op, "zbm", [J.dr("2120", amt, f"buy:{buy_id}"),
+                                                   J.cr("1100", amt, f"client:{inv['client_id']}")], "F12c",
+                                       {"kind": "media_buy", "id": buy_id}, f"F12c|{buy_id}", approval_ref=request_id)
+                    except PostingRefused as exc:
+                        raise InvalidReasons("cancellation posting refused", exc.reasons) from None
+                    entry_id = e["entry_id"]
+                op.put("invoices", inv["invoice_id"], {**inv, "status": "void", "decided_at": iso(self._now())})
+                new = {**buy, "status": "cancelled", "cancelled_at": iso(self._now())}
+                op.record(derived_id("mbx", buy_id), "media_buy_cancelled", "andre", buy_id,
+                          {"buy_id": buy_id, "invoice_id": inv["invoice_id"], "entry_id": entry_id},
+                          "Media buy cancelled before payment")
+                op.put("media_buys", buy_id, new)
+                resp = self._idem_add(op, key, h, {"media_buy": new, "entry_id": entry_id, "ledger_event_ids": op.events,
+                                                   "request_id": request_id})
+                self._commit(op)
+                return resp
+
+    def _buy_to_cancel(self, buy_id: str) -> dict:
+        buy = self.db["media_buys"].get(buy_id)
+        if buy is None:
+            raise NotFound("no such media buy")
+        if buy["status"] != "awaiting_payment":
+            raise Conflict(f"media buy is {buy['status']}: only an unpaid buy can be cancelled (refunding a media "
+                           "prepayment is not built)")
+        return buy
+
+    def _pages_to_ask(self, buy: dict) -> list[dict]:
+        return sorted((dict(s) for s in self.db["stripe_sessions"].values() if s["invoice_id"] == buy["invoice_id"]
+                       and s["status"] not in ("expired", "payment_failed")), key=lambda s: s["session_id"])
+
+    def _page_has_ended(self, g: Gather, page: dict) -> dict:
+        """What Finance notes of a page on which nothing of the client's money is, or can still come; else refused, and
+        Andre reads what he can do. No answer never lets the cancel through."""
+        port, sid = self.ports.stripe_in, page["session_id"]
+        a = g.call("stripe", "session", (sid,), lambda: port.session(sid), StripeSession(False))
+        if a.available and a.found and a.status == "expired":
+            return {"status": "expired", "expired_at": iso(self._now())}
+        if a.available and a.found and a.status == "open":
+            raise Conflict(f"the client can still pay this buy, on a page that is open until {page['expires_at']}. "
+                           "Nothing was cancelled. Tell the client not to pay it, and cancel again after that time")
+        pi = a.payment_intent
+        p = g.call("stripe", "payment", (pi,), lambda: port.payment(pi), StripePayment(False)) \
+            if a.available and a.found and a.status == "complete" and pi else StripePayment(False)
+        if not (p.available and p.found):
+            raise Unavailable("Stripe did not say whether the client has paid this buy. Nothing was cancelled, try "
+                              "again")
+        if p.status in ("requires_payment_method", "canceled"):
+            return {"status": "payment_failed", "payment_intent": pi}
+        if p.status != "succeeded":
+            raise Conflict("a payment of the client for this buy is under way at Stripe; a bank debit takes some "
+                           "business days. Nothing was cancelled. If it fails, cancel again then. If it arrives, the "
+                           "buy is paid")
         with self.lock:
-            key, h, ent = self._idem("andre", request_id, f"media-buys/{buy_id}/cancel", None)
-            if ent:
-                return ent["response"]
-            self.require_rules()
-            buy = self.db["media_buys"].get(buy_id)
-            if buy is None:
-                raise NotFound("no such media buy")
-            if buy["status"] != "awaiting_payment":
-                raise Conflict(f"media buy is {buy['status']}: only an unpaid buy can be cancelled (refunding a media "
-                               "prepayment is not built)")
-            inv = self.db["invoices"][buy["invoice_id"]]
-            op = Op(self, f"mbx|{request_id}", "andre", buy_id)
-            entry_id = None
-            if inv["status"] == "issued":
-                amt = M.D(inv["total"])
-                try:
-                    e = self._post(op, "zbm", [J.dr("2120", amt, f"buy:{buy_id}"),
-                                               J.cr("1100", amt, f"client:{inv['client_id']}")], "F12c",
-                                   {"kind": "media_buy", "id": buy_id}, f"F12c|{buy_id}", approval_ref=request_id)
-                except PostingRefused as exc:
-                    raise InvalidReasons("cancellation posting refused", exc.reasons) from None
-                entry_id = e["entry_id"]
-            op.put("invoices", inv["invoice_id"], {**inv, "status": "void", "decided_at": iso(self._now())})
-            new = {**buy, "status": "cancelled", "cancelled_at": iso(self._now())}
-            op.record(derived_id("mbx", buy_id), "media_buy_cancelled", "andre", buy_id,
-                      {"buy_id": buy_id, "invoice_id": inv["invoice_id"], "entry_id": entry_id},
-                      "Media buy cancelled before payment")
-            op.put("media_buys", buy_id, new)
-            resp = self._idem_add(op, key, h, {"media_buy": new, "entry_id": entry_id, "ledger_event_ids": op.events,
-                                               "request_id": request_id})
-            self._commit(op)
-            return resp
+            booked = next((r.get("status") for r in self.db["receipts"].values()
+                           if (r.get("stripe") or {}).get("payment_intent") == pi), None)
+        if booked == "charged_back":                     # the client's bank has taken it back, and that is final
+            return {"payment_intent": pi}
+        if p.amount_received is None or p.amount_refunded is None or M.D(p.amount_refunded) < M.D(p.amount_received):
+            raise Conflict("the client has paid this buy at Stripe. Nothing was cancelled. First look at this payment in "
+                           "the Stripe Dashboard: if it is disputed, give nothing back and wait until the "
+                           "dispute has ended: if it is lost, cancel again then; if it is won, the buy is paid. If it "
+                           "is not disputed, give all of it back there (Refund), and cancel again when Finance has "
+                           "booked that")
+        if booked != "refunded":
+            raise Conflict("the client's payment was given back at Stripe, and Finance has not booked that yet. "
+                           "Nothing was cancelled. Cancel again in a few minutes; if it says the same then, have "
+                           "Stripe send charge.refunded of this payment again (Dashboard, Developers, Events)")
+        return {"payment_intent": pi}
 
     # --- hooks called from the receivables code (svc_books) -----------------------------------------------------------
 

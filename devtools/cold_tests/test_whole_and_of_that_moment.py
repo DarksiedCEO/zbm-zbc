@@ -132,6 +132,142 @@ class Whole(unittest.TestCase):
         del x.sessions[page]
         self.assertEqual(r.door(look(x))['names'], [])
 
+    def test_an_answer_that_says_nothing(self):
+        """R46-BLA-1. A 200 without the thing that was asked for is no answer: it never means that the thing does not exist, and no list that is not whole means that nothing belongs to a payment."""
+        x = Life()
+        x.heard, x.known = False, 'issued'
+        x.does('an unknown page')
+        x.before, page = look(x), next(iter(x.sessions))
+        x.hidden, real = {page}, x.call
+        for said in (None, {}, [], 'x', {'id': 'cs_other', 'status': 'expired'}, {'object': 'list', 'data': []}):
+            x.call = lambda method, path, query=None: ('ok', 200, said) if path.endswith(page) else real(method, path, query)
+            with self.assertRaisesRegex(r.Refused, 'Stripe was not read', msg=str(said)):
+                look(x)
+        x = Life()
+        x.does('page')
+        x.charges['ch_p0'].update(amount_refunded=DUE)
+        real = x.call
+        look(x)  # asked, and Stripe says whole that there is none
+        for said in ({}, {'object': 'list', 'data': None, 'has_more': False}, {'object': 'list', 'data': []}, {'object': 'list', 'data': [], 'has_more': True}, {'object': 'list', 'data': {}, 'has_more': False}):
+            x.call = lambda method, path, query=None: ('ok', 200, said) if 'charge' in dict(query) else real(method, path, query)
+            with self.assertRaisesRegex(r.Refused, 'is not whole', msg=str(said)):
+                look(x)
+
+    def test_a_list_that_lags_behind_the_lines(self):
+        """R46-BLA-2. The list still shows the thing of a moment ago, at every reading, and a line of money says more. Asked for by its name the thing says so too: nothing is judged by that reading."""
+        for path, steps in (('/v1/refunds', ['page', ('refund', 'p0'), ('refund fails', 'p0')]), ('/v1/disputes', ['page', ('dispute', 'p0'), ('lost', 'p0'), ('won', 'p0')])):
+            for heard in (True, False):
+                x = Life()
+                for step in steps[:-1]:
+                    x.does(step)
+                was = copy.deepcopy(x)
+                x.heard, x.known = heard, x.inv['status']
+                x.does(steps[-1])
+                real = x.answer
+                look(x)
+                x.answer = lambda p, q: was.answer(p, q) if p == path and not set(q) & {'payment_intent', 'charge'} else real(p, q)
+                with self.assertRaisesRegex(r.Short, 'is short', msg=path):
+                    look(x)
+
+    def test_a_line_that_its_own_thing_never_names(self):
+        """An extra fee on a dispute: list and thing say the same, and will say it for ever. That stops nobody; and if the thing cannot be asked for, the reading is none."""
+        x = Life()
+        for step in ('page', ('dispute', 'p0')):
+            x.does(step)
+        x.txn(-700, 0, 'du_p0', 'adjustment')
+        got = look(x)
+        self.assertEqual([m['cents'] for m in got['missing']], [-700])
+        real = x.call
+        x.call = lambda method, path, query=None: ('http', 500, None) if path == '/v1/disputes/du_p0' else real(method, path, query)
+        with self.assertRaisesRegex(r.Refused, 'Stripe was not read'):
+            look(x)
+
+    def under_way(self, kind):
+        """Paid, and a refund or a dispute is there that no line of money names yet. Only its charge says that there is one. -> (life, its name)"""
+        x = Life()
+        x.does('page')
+        x.heard, x.known = False, 'paid'
+        if kind == 'refunds':
+            x.does(('refund under way', 'p0'))
+            name = x.paid['p0']['re'][0]
+            x.txns.pop(x.refunds[name]['balance_transaction'])
+            x.refunds[name]['balance_transaction'] = None
+        else:
+            name = 'du_p0'
+            x.disputes[name] = {'id': name, 'payment_intent': 'pi_p0', 'charge': 'ch_p0', 'status': 'warning_needs_response', 'balance_transactions': [], 'created': x.at}
+            x.charges['ch_p0']['disputed'] = True
+        return x, name
+
+    def test_a_refund_or_a_dispute_whose_charge_is_not_named(self):
+        """R46-CF-2. Stripe may leave the charge out of a refund or a dispute. It was asked for what belongs to this charge, so what it answers does; and an answer about another charge is none."""
+        for kind in ('refunds', 'disputes'):
+            x, name = self.under_way(kind)
+            getattr(x, kind)[name]['charge'] = None
+            x.hidden, real = {name}, x.answer
+            x.answer = lambda path, q: {'object': 'list', 'data': [getattr(x, kind)[name]], 'has_more': False} if path == '/v1/' + kind and 'charge' in q else real(path, q)
+            with self.assertRaisesRegex(r.Refused, 'is short', msg=kind):
+                look(x)
+            getattr(x, kind)[name]['charge'] = 'ch_other'
+            with self.assertRaisesRegex(r.Refused, 'is not whole', msg=kind):
+                look(x)
+
+    def test_each_witness_by_itself(self):
+        """R46-CF-1. What vouches for a list, one by one: here nothing else says that the row is missing."""
+        # the charge of a payment: a debit under way has no line of money
+        x = Life()
+        x.does('debit')
+        x.hidden = {'ch_p0'}
+        with self.assertRaisesRegex(r.Short, 'is short'):
+            look(x)
+        # what a charge says of itself
+        for kind in ('refunds', 'disputes'):
+            x, name = self.under_way(kind)
+            x.hidden = {name}
+            with self.assertRaisesRegex(r.Short, 'is short', msg=kind):
+                look(x)
+            x.charges['ch_p0'].update(amount_refunded=0, disputed=False)  # the field is what asks, and nothing else
+            look(x)
+        # a page that Finance has made, and that is open
+        x = Life()
+        x.put('stripe_sessions', 'cs_known', invoice_id=ONE, status='open')
+        x.sessions['cs_known'] = {'id': 'cs_known', 'client_reference_id': ONE, 'status': 'open', 'payment_intent': None, 'amount_total': DUE, 'created': x.at, 'expires_at': x.at + 86400}
+        look(x)
+        x.hidden = {'cs_known'}
+        with self.assertRaisesRegex(r.Short, 'is short'):
+            look(x)
+        # a payment that Finance has booked
+        x = Life()
+        x.does('page')
+        self.assertIn(('payment_intents', 'pi_p0'), set(r.witnesses(x.books(), {})))
+
+    def test_a_page_that_is_paid_while_the_lists_are_read(self):
+        """It was open when its list came; the payment that is read later carries the mark, and its page is asked for. The answer counts, and not the row of a moment ago."""
+        x = Life()
+        x.heard, x.known = False, 'issued'
+        x.does('page')
+        want, real = says(look(x)), x.answer
+        was = {**x.sessions['cs_p0'], 'status': 'open', 'payment_intent': None}
+        x.answer = lambda path, q: {'object': 'list', 'data': [was], 'has_more': False} if path == '/v1/checkout/sessions' and 'payment_intent' not in q else real(path, q)
+        self.assertEqual(says(look(x)), want)
+        self.assertEqual(r.door(look(x))['names'], [ONE])
+
+    def test_the_mark_of_the_other_company(self):
+        """Both companies may use one form of name; only a payment of this one stands for a page of ours."""
+        for entity in ('zbm', 'zbc'):
+            x = Life()
+            x.does('page')
+            del x.sessions['cs_p0']
+            real = x.payment_intents
+            x.payment_intents = lambda: {n: {**v, 'metadata': {'invoice_id': ONE, 'entity': entity}} if n == 'pi_p0' else v for n, v in real().items()}
+            self.assertEqual('pi_p0' in x.stripe().sessions, entity == 'zbm')
+
+    def test_each_field_that_can_change_is_compared(self):
+        """Checker 22 on e92fe1fc: a list lags in any one of them."""
+        row = {'id': 'x', 'status': 'succeeded', 'amount': 5, 'amount_refunded': 0, 'disputed': False, 'balance_transaction': 'txn_1', 'failure_balance_transaction': None, 'balance_transactions': [{'id': 'txn_1'}]}
+        self.assertEqual(r.Stripe.says(row), r.Stripe.says({**row, 'balance_transaction': {'id': 'txn_1'}, 'metadata': {'x': 1}}))
+        for k, v in (('status', 'failed'), ('amount', 6), ('amount_refunded', 5), ('disputed', True), ('balance_transaction', 'txn_2'), ('failure_balance_transaction', 'txn_2'), ('balance_transactions', [{'id': 'txn_1'}, {'id': 'txn_2'}])):
+            self.assertNotEqual(r.Stripe.says(row), r.Stripe.says({**row, k: v}), k)
+
     def test_money_that_was_seen_is_never_gone(self):
         """S3. A held name was judged by a payment, and Stripe knows neither it nor its page any more: the name stays, the row says why, and the comparison goes on for all others."""
         x = Life()
@@ -214,7 +350,7 @@ class Shop:
         self.croot, self.froot = (pathlib.Path(test.enterContext(tempfile.TemporaryDirectory())) for _ in range(2))
         (self.croot / 'recovery-selection.json').write_bytes(canonical({'scope': {'account': 'acct_x', 'mode': 'TEST', 'accepted': 'none'}}))
         (self.croot / 'recovery-service-result.json').write_bytes(b'{}')
-        (self.croot / after_recovery.YES).write_bytes(canonical({'yes_to': 'a' * 64, 'at': 1}))
+        (self.croot / after_recovery.YES).write_bytes(canonical({'yes_to': 'a' * 64, 'at': int(time.time())}))  # of now: 90 days after it nobody compares any more, and an ordinary debit holds nobody (after_recovery.compared)
         self.owner = NS(member='finance', boot='b', phase='OPEN', front=NS(opened=True, passed=0, since=lambda mark: True), child=NS(poll=lambda: None), source=self.froot, root=self.froot, env={}, dispatch=lambda *a: {'held_invoices': money_hold.says(self.froot)})
         install(self.owner)
         self.begins()
@@ -421,9 +557,13 @@ class OfThatMoment(unittest.TestCase):
 
     def test_random_lives(self):
         """Everything in any order. What the door lets out is laid beside what was true when it opened."""
-        for seed in range(250):
+        judged = 0
+        for seed in range(600):
             dice = random.Random(seed)
-            s, path, allowed = Shop(self), [], False
+            s, path = Shop(self), list(dice.choice((['a part by bank'], ['debit'], ['page', ('refund', 'p0'), ('refund fails', 'p0')], ['page'])))
+            for step in path:
+                s.x.does(step)
+            s.compares()  # so there is a list, and the door is shut for most of them: what is judged here is how it opens
             for _ in range(dice.randint(4, 12)):
                 x = s.x
                 can = [*x.possible(), *['compare'] * 2, 'release', 'release-undo', 'a new coordinator', 'look', *['short'] * bool(x.sessions)]
@@ -457,12 +597,14 @@ class OfThatMoment(unittest.TestCase):
                     x.does(step)
                     continue  # money that comes while the door is open is no fault of the door; the next look sees it
                 if s.page() and not was and x.finance() != 'paid':
+                    judged += 1
                     here, most = x.sum(), x.sum() + DUE * sum(p['under_way'] for p in x.paid.values())
                     looked = after_recovery.report(s.croot).get('looked', {}).get(ONE, {}).get('facts')
                     shown = looked and looked['stripe'] + looked['bank'] == here
                     self.assertTrue(most == 0 or shown and most < DUE, (seed, path, here, most, looked))
             shutil.rmtree(s.croot, ignore_errors=True)
             shutil.rmtree(s.froot, ignore_errors=True)
+        self.assertGreater(judged, 20)  # R46-CF-4: else it is green if no comparison ever succeeds
 
 
 class AtTheDoor(unittest.TestCase):
@@ -715,7 +857,7 @@ class Unheard(unittest.TestCase):
         x.heard, x.known = False, 'paid'
         x.does(('refund', 'p1'))
         x.at += 60
-        x.book('corr|by-hand', -DUE)
+        x.book('corr|by-hand', -DUE, '1100 client:acme')
         got = look(x)
         self.assertEqual((got['missing'], [d['may_come_later'] for d in got['by_hand']], got['unheard']), ([], [True], [ONE]))
         self.assertIn(ONE, r.door(got)['names'])
@@ -919,6 +1061,55 @@ class TheReport(unittest.TestCase):
                 s.c.unread = getattr(s.c, 'unread', 0) - 31  # for half a minute it is asked again at each look
                 InsideFinance.looks(None, s)
             self.assertEqual(bool(after_recovery.report(s.croot).get('one_copy')), times == 99)
+
+    def test_a_word_that_stands_is_never_denied(self):
+        """R46-NEM-1. His answer was lost, or he wants to see whether it is done: he gives the same command again, and at that moment nothing can be compared. He hears that it stands; and only of a word that stands."""
+        for what, name in (('release', OTHER), ('settled', 'pi_p0')):
+            for why in (advice.SHORT, advice.NO_KEY):
+                with self.subTest(what, why=why):
+                    s = self.lost()
+
+                    def breaks(on):
+                        s.x.hidden, s.c.stripe_key = {'cs_p0'} if on and why == advice.SHORT else set(), None if on and why == advice.NO_KEY else 'k'
+                    sha = s.word(what, name)['sha256']
+                    breaks(True)
+                    for shown in (None, sha):
+                        said = s.word(what, name, shown)
+                        self.assertEqual((said['state'], said['why'][:60]), ('REFUSED', (advice.NOTHING_IS_LET_OUT % why)[:60]))
+                    breaks(False)
+                    self.assertEqual(s.word(what, name, sha)['state'], 'DONE')
+                    breaks(True)
+                    for shown in (sha, None):
+                        said = s.word(what, name, shown)
+                        self.assertEqual((said['state'], said['already'][:12]), ('DONE', 'already done'), said)
+                        self.assertIn(why, said['next'])
+                        self.assertNotIn('everybody stays held', said['next'])
+                        self.assertEqual(s.page(OTHER), what == 'release')
+                    if what == 'release':  # what stands is another word than the one that he gives now
+                        self.assertEqual(s.word('settled', 'pi_p0', sha)['state'], 'REFUSED')
+                    breaks(False)
+                    self.assertEqual(s.says(what + '-undo', name)['state'], 'DONE')
+                    breaks(True)
+                    self.assertEqual(s.word(what, name, sha)['state'], 'REFUSED')
+
+    def test_what_counts_as_a_word_that_stands(self):
+        """Checker 22 on a27e822b. Of two pages of one payment one is not settled; or the invoice was let go for one payment and is held for another one since."""
+        row = {'invoice': ONE, 'payment': 'pi_p0', 'lost': True, 'cents': 1, 'made': 'd', 'why': 'x'}
+        one, two = {**row, 'page': 'cs_1', 'settled': {'at': 1}}, {**row, 'page': 'cs_2', 'settled': None}
+        self.assertEqual([release.stands_here({'pages': p}, 'settled', 'pi_p0') for p in ([one], [one, two], [])], [True, False, False])
+        value = {'pages': [], 'let_go': {OTHER: ['cs_1']}}
+        held = {'stay_held': {OTHER: {'for': ['cs_2'], 'client': 'acme', 'cents': 1, 'rests': False}}}
+        self.assertEqual([release.stands_here(v, 'release', OTHER) for v in (value, {**value, **held})], [True, False])
+
+    def test_another_digest_denies_no_word_either(self):
+        """He released on numbers; they have changed since, and he sends the old digest: what he said before is not undone by it, and he does not read that nothing was done."""
+        s = self.lost()
+        sha = s.word('release', OTHER)['sha256']
+        self.assertEqual(s.word('release', OTHER, sha)['state'], 'DONE')
+        said = s.word('release', OTHER, 'b' * 64)
+        self.assertEqual((said['state'], s.page(OTHER)), ('SHOWN', True))
+        self.assertIn(advice.IT_STANDS, said['next'])
+        self.assertNotIn(advice.IT_STANDS, s.word('settled', 'pi_p0', 'b' * 64)['next'])
 
     def test_the_disk_fails_in_the_middle_of_a_word(self):
         """R45-BLA-3. The first copy is written; the second and every read after it fail: nobody knows, and that is what he hears."""

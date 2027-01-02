@@ -89,7 +89,7 @@ class RealPrograms(unittest.TestCase):
     def test_one_command_opens_after_everything_that_shuts(self):
         self.assertEqual(self.of("after a failed backup"), {
             "seo killed": [1, False], "reopen names what comes first": [2, True, 4], "end-backup": [[0, "BACKUP_ENDED_COPY_IN_DOUBT"], 4], "then reopen": [0, True, "OPENED"],
-            "ledger killed": [1, False], "the observer tells": True, "the due comes": [None, None], "reopened": [0, True, "OPENED"], "seo has printed more than the old limit, and its logs are bounded": 0})
+            "ledger killed": [1, False], "the observer tells": True, "the due comes": [None, None], "reopened": [0, True, "OPENED"], "it was open all the time, and one log is turned over": [1500, True], "seo has printed more than the old limit, and its logs are bounded": 0})
 
 
 class TheGuardRace(unittest.TestCase):

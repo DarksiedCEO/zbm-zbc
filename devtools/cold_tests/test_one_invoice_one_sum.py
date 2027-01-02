@@ -39,7 +39,7 @@ class Life(Company):
         self.unbooked = {}
         self.media, self.paid, self.bank, self.blocked, self.heard, self.said = media, {}, [], False, True, []
         self.inv = {'status': 'issued', 'client_id': 'acme', 'total': '1500.00', **({'media_buy_id': 'fin-buy-1', 'kind': 'media_prepayment'} if media else {})}
-        self.rcts, self.brks, self.unknown, self.other, self.behind, self.before, self.written, self.keys = {}, {}, 0, 0, False, None, set(), set()
+        self.rcts, self.brks, self.unknown, self.other, self.behind, self.before, self.written, self.keys, self.on_2070 = {}, {}, 0, 0, False, None, set(), set(), set()
         self.buy = {'buy_id': 'fin-buy-1', 'status': 'awaiting_payment', 'vendor_paid': '0.00'} if media else None
         self.put('invoices', ONE, **self.inv)
 
@@ -289,13 +289,14 @@ class Life(Company):
             if how == 'won':
                 tid = self.txn(cents, -1500, 'du_' + name, 'adjustment')
                 d['balance_transactions'].append(self.txns[tid])
-                self.moves(('corr|' if before == 'lost' else 'F7a|') + tid, cents, '1100' if before == 'lost' else '1300')
-                self.moves(('corr|f' if before == 'lost' else 'F7af|') + tid, 1500, '5030')
+                self.moves(('corr|' if before == 'lost' else 'F7a|') + tid, cents, '1100 client:acme' if before == 'lost' and ('F7l|du_' + name) not in self.on_2070 else '1300')
+                self.moves((f'corr|{tid}-fee' if before == 'lost' else 'F7af|' + tid), 1500, '5030')
             if before != 'lost':  # what is lost is final for Finance
                 self.writes('stripe_disputes', {}, 'du_' + name, status=d['status'], finalized=how != 'won, not here')
                 if what == 'lost':
                     if self.heard:
                         self.book('F7l|du_' + name, -cents, '1100' if matched else '2070', mine='1300')
+                        self.on_2070 |= set() if matched else {'F7l|du_' + name}  # a correction takes it back to 1300 first (LOST_FOR_GOOD)
                     self.writes('receipts', self.rcts, 'rct_' + name, stripe={**rct.get('stripe', {}), 'charged_back': '%.2f' % (cents / 100)})
                     if matched and cents + self.given(name) == DUE:
                         self.writes('receipts', self.rcts, 'rct_' + name, status='charged_back')
@@ -507,7 +508,7 @@ class TheNightRun(unittest.TestCase):
         x = live(['debit', 'page', ('settles', 'p0'), ('refund', 'p0')], False, 3)
         self.assertEqual(len(look(x)['missing']), 1)
         x.at += 60
-        x.book('corr|by-hand', -DUE, '2070')
+        x.book('corr|by-hand', -DUE, '1100 client:acme')
         got = look(x)
         self.assertEqual((got['missing'], got['pages'], [(p['payment'], p['left']) for p in got['surplus']], got['unheard']), ([], [], [('pi_p0', 0)], [ONE]))
 

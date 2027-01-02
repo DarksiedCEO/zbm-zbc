@@ -1596,7 +1596,7 @@ class Yes(unittest.TestCase):
         shown = self.word("release", new)
         self.assertEqual((shown["state"], [shown["shown"][k] for k in ("client", "cents", "status", "made")], [p["payment"] for p in shown["shown"]["unexplained"]], self.door["free"]), ("SHOWN", ["acme", 120000, "issued", "2026-12-01"], ["pi_A"], []))
         self.assertTrue(shown["next"].endswith("recovery release %s %s" % (new, shown["sha256"])))
-        self.assertIn("NOTHING WAS DONE", self.word("release", new, SHA)["next"])
+        self.assertIn("this command has changed nothing", self.word("release", new, SHA)["next"])
         self.books(B=("acme", "1100.00", "issued"))  # it has changed since
         self.assertEqual((self.word("release", new, shown["sha256"])["state"], self.door["free"]), ("SHOWN", []))
         self.books(B=("acme", "1200.00", "issued"))
@@ -1661,7 +1661,7 @@ class Yes(unittest.TestCase):
         self.assertEqual((again["state"], len(again["shown"]["open_invoices"]), again["shown"]["and_more"], self.door["all"]), ("SHOWN", 4, 2, True))
         with patch.object(release, "SHOWN", 4):
             rest = self.word("settled", "pi_A", "from-5")
-        self.assertEqual((again["shown"]["the_rest"], len(rest["shown"]["open_invoices"]), "and_more" in rest["shown"], rest["sha256"], "NOTHING WAS DONE" in rest["next"]), ("the rest: recovery settled pi_A from-5", 2, False, again["sha256"], False))
+        self.assertEqual((again["shown"]["the_rest"], len(rest["shown"]["open_invoices"]), "and_more" in rest["shown"], rest["sha256"], "this command has changed nothing" in rest["next"]), ("the rest: recovery settled pi_A from-5", 2, False, again["sha256"], False))
         self.assertEqual((self.word("settled", "pi_A", again["sha256"])["state"], self.door["all"], self.door["names"]), ("DONE", False, [name]))
         once_more = self.word("settled", "pi_A", again["sha256"])  # its answer was lost
         self.assertRegex(once_more["already"], "^already done, on 20[0-9-]+ ")
